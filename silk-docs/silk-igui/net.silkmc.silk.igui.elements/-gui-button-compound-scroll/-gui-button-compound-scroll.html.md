@@ -1,0 +1,5 @@
+[silk-igui](../../index.html)/[net.silkmc.silk.igui.elements](../index.html)/[GuiButtonCompoundScroll](index.html)/GuiButtonCompoundScroll
+
+# GuiButtonCompoundScroll
+
+constructor(icon: [GuiIcon](../../net.silkmc.silk.igui/-gui-icon/index.html), compound: [GuiCompound](../../net.silkmc.silk.igui/-gui-compound/index.html)<\*>, reverse: [Boolean](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-boolean/index.html), speed: [Duration](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin.time/-duration/index.html), scrollDistance: [Int](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-int/index.html), scrollTimes: [Int](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-int/index.html))([source](https://github.com/SilkMC/silk/tree/main/silk-igui/src/main/kotlin/net/silkmc/silk/igui/elements/GuiButtonCompoundScroll.kt#L9))

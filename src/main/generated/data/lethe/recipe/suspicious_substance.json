@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "#": "minecraft:crying_obsidian",
+    "A": "minecraft:amethyst_shard",
+    "G": "minecraft:glowstone_dust"
+  },
+  "pattern": [
+    " G ",
+    "GAG",
+    "#G#"
+  ],
+  "result": {
+    "count": 16,
+    "id": "lethe:suspicious_substance"
+  }
+}

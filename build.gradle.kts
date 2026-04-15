@@ -17,6 +17,16 @@ repositories {
   // automatically.
   // See https://docs.gradle.org/current/userguide/declaring_repositories.html
   // for more information about repositories.
+
+  exclusiveContent {
+    forRepository {
+      maven {
+        name = "Modrinth"
+        url = uri("https://api.modrinth.com/maven")
+      }
+    }
+    filter { includeGroup("maven.modrinth") }
+  }
 }
 
 loom {
@@ -45,6 +55,7 @@ dependencies {
   implementation(
       "net.fabricmc:fabric-language-kotlin:${providers.gradleProperty("fabric_kotlin_version").get()}"
   )
+  implementation("maven.modrinth:silk:${providers.gradleProperty("silk_version").get()}")
 }
 
 tasks.processResources {
@@ -66,7 +77,12 @@ tasks.register("printClasspath") {
   }
 }
 
-kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_25 } }
+kotlin {
+  compilerOptions {
+    jvmTarget.set(JvmTarget.JVM_25)
+    freeCompilerArgs.add("-Xskip-prerelease-check")
+  }
+}
 
 java {
   // Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task

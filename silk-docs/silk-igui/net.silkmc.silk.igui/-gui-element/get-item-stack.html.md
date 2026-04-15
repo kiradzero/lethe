@@ -1,0 +1,5 @@
+[silk-igui](../../index.html)/[net.silkmc.silk.igui](../index.html)/[GuiElement](index.html)/getItemStack
+
+# getItemStack
+
+abstract suspend fun [getItemStack](get-item-stack.html)(slotIndex: [Int](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-int/index.html)): ItemStack([source](https://github.com/SilkMC/silk/tree/main/silk-igui/src/main/kotlin/net/silkmc/silk/igui/GuiElement.kt#L7))
