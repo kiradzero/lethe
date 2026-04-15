@@ -1,5 +1,0 @@
-[silk-igui](../../index.html)/[net.silkmc.silk.igui](../index.html)/[Gui](index.html)/Gui
-
-# Gui
-
-constructor(guiType: [GuiType](../-gui-type/index.html), title: Component, pagesByKey: [Map](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin.collections/-map/index.html)<[String](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-string/index.html), [GuiPage](../-gui-page/index.html)>, pagesByNumber: [Map](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin.collections/-map/index.html)<[Int](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-int/index.html), [GuiPage](../-gui-page/index.html)>, defaultPageKey: [String](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-string/index.html), eventHandler: [GuiEventHandler](../-gui-event-handler/index.html))([source](https://github.com/SilkMC/silk/tree/main/silk-igui/src/main/kotlin/net/silkmc/silk/igui/Gui.kt#L33))

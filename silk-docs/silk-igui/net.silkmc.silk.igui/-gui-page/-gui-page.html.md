@@ -1,5 +1,0 @@
-[silk-igui](../../index.html)/[net.silkmc.silk.igui](../index.html)/[GuiPage](index.html)/GuiPage
-
-# GuiPage
-
-constructor(key: [String](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-string/index.html), number: [Int](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-int/index.html), content: [Map](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin.collections/-map/index.html)<[Int](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-int/index.html), [GuiElement](../-gui-element/index.html)>, effectTo: [GuiPage.ChangeEffect](-change-effect/index.html)?, effectFrom: [GuiPage.ChangeEffect](-change-effect/index.html)?)([source](https://github.com/SilkMC/silk/tree/main/silk-igui/src/main/kotlin/net/silkmc/silk/igui/GuiPage.kt#L3))

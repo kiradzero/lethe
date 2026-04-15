@@ -1,5 +1,0 @@
-[silk-nbt](../../index.html)/[net.silkmc.silk.nbt.serialization.encoder](../index.html)/[NbtTagEncoder](index.html)/serializersModule
-
-# serializersModule
-
-open override val [serializersModule](serializers-module.html): SerializersModule([source](https://github.com/SilkMC/silk/tree/main/silk-nbt/src/main/kotlin/net/silkmc/silk/nbt/serialization/encoder/Tag.kt#L20))

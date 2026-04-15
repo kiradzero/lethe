@@ -1,5 +1,0 @@
-[silk-igui](../../index.html)/[net.silkmc.silk.igui](../index.html)/[GuiCompound](index.html)/GuiCompound
-
-# GuiCompound
-
-constructor(guiType: [GuiType](../-gui-type/index.html), slots: [GuiSlotCompound.SlotRange.Rectangle](../-gui-slot-compound/-slot-range/-rectangle/index.html), content: [AbstractGuiList](../../net.silkmc.silk.igui.observable/-abstract-gui-list/index.html)<[E](index.html), [List](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin.collections/-list/index.html)<[E](index.html)>>, iconGenerator: suspend ([E](index.html)) -> ItemStack, onClick: suspend (event: [GuiClickEvent](../../net.silkmc.silk.igui.events/-gui-click-event/index.html), element: [E](index.html)) -> [Unit](https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html)?)([source](https://github.com/SilkMC/silk/tree/main/silk-igui/src/main/kotlin/net/silkmc/silk/igui/GuiCompound.kt#L7))
