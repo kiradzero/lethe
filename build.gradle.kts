@@ -16,16 +16,12 @@ repositories {
   // Loom adds the essential maven repositories to download Minecraft and libraries from
   // automatically.
   // See https://docs.gradle.org/current/userguide/declaring_repositories.html
+  //
   // for more information about repositories.
 
-  exclusiveContent {
-    forRepository {
-      maven {
-        name = "Modrinth"
-        url = uri("https://api.modrinth.com/maven")
-      }
-    }
-    filter { includeGroup("maven.modrinth") }
+  maven {
+    name = "repo.pauli.fyiReleases"
+    url = uri("https://repo.pauli.fyi/releases")
   }
 }
 
@@ -55,7 +51,12 @@ dependencies {
   implementation(
       "net.fabricmc:fabric-language-kotlin:${providers.gradleProperty("fabric_kotlin_version").get()}"
   )
-  implementation("maven.modrinth:silk:${providers.gradleProperty("silk_version").get()}")
+  implementation("net.silkmc:silk-core:${providers.gradleProperty("silk_version").get()}")
+  implementation("net.silkmc:silk-commands:${providers.gradleProperty("silk_version").get()}")
+  implementation("net.silkmc:silk-game:${providers.gradleProperty("silk_version").get()}")
+  implementation("net.silkmc:silk-igui:${providers.gradleProperty("silk_version").get()}")
+  implementation("net.silkmc:silk-network:${providers.gradleProperty("silk_version").get()}")
+  implementation("net.silkmc:silk-persistence:${providers.gradleProperty("silk_version").get()}")
 }
 
 tasks.processResources {
