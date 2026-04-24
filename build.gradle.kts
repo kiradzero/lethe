@@ -3,7 +3,8 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
   id("net.fabricmc.fabric-loom")
   `maven-publish`
-  id("org.jetbrains.kotlin.jvm") version "2.3.20"
+  kotlin("jvm") version "2.3.20"
+  kotlin("kapt") version "2.3.20"
 }
 
 version = providers.gradleProperty("mod_version").get()
@@ -22,6 +23,16 @@ repositories {
   maven {
     name = "repo.pauli.fyiReleases"
     url = uri("https://repo.pauli.fyi/releases")
+  }
+
+  maven {
+    name = "wispForestReleases"
+    url = uri("https://maven.wispforest.io/releases")
+  }
+
+  maven {
+    name = "JitPack"
+    url = uri("https://jitpack.io")
   }
 }
 
@@ -57,6 +68,11 @@ dependencies {
   implementation("net.silkmc:silk-igui:${providers.gradleProperty("silk_version").get()}")
   implementation("net.silkmc:silk-network:${providers.gradleProperty("silk_version").get()}")
   implementation("net.silkmc:silk-persistence:${providers.gradleProperty("silk_version").get()}")
+  implementation("io.wispforest:owo-lib:${providers.gradleProperty("owo_version").get()}")
+  kapt("io.wispforest:owo-lib:${providers.gradleProperty("owo_version").get()}") // for owo-config
+  // include this if you don't want force your users to install owo
+  // sentinel will warn them and give the option to download it automatically
+  include("io.wispforest:owo-sentinel:${providers.gradleProperty("owo_version").get()}")
 }
 
 tasks.processResources {
@@ -65,14 +81,31 @@ tasks.processResources {
   filesMatching("fabric.mod.json") { expand("version" to version) }
 }
 
-tasks.withType<JavaCompile>().configureEach { options.release = 25 }
+tasks.withType<JavaCompile>().configureEach {
+  options.release = 25
+  options.compilerArgs.add("-Xlint:-options")
+}
 
 tasks.register("printClasspath") {
   doLast {
-    val classpath = sourceSets.main.get().compileClasspath
-    val paths = classpath.files.joinToString(separator = ":") { it.absolutePath }
+    val baseClasspath = sourceSets.main.get().compileClasspath.files
+
+    val loomConfigs =
+        listOf(
+            "minecraftCommonNamedCompile",
+            "minecraftClientOnlyNamedCompile",
+        )
+    val loomClasspath =
+        loomConfigs.mapNotNull { configurations.findByName(it) }.flatMap { it.files }
+
+    val classpath =
+        (baseClasspath + loomClasspath)
+            .distinctBy { it.absolutePath }
+            .filter { it.exists() }
+            .joinToString(":") { it.absolutePath }
+
     val outputFile = file("${rootProject.projectDir}/kotlinLspClasspath.sh")
-    outputFile.writeText("#!/bin/bash\necho \"$paths\"")
+    outputFile.writeText("#!/bin/bash\necho '$classpath'")
     outputFile.setExecutable(true)
     println("Classpath written to: ${outputFile.absolutePath}")
   }
@@ -82,6 +115,7 @@ kotlin {
   compilerOptions {
     jvmTarget.set(JvmTarget.JVM_25)
     freeCompilerArgs.add("-Xskip-prerelease-check")
+    freeCompilerArgs.add("-Xsuppress-version-warnings")
   }
 }
 
@@ -95,10 +129,18 @@ java {
   targetCompatibility = JavaVersion.VERSION_25
 }
 
-tasks.jar {
-  inputs.property("projectName", project.name)
+kapt {
+  javacOptions {
+    option("-nowarn", "") // Suppress source java version warning
+  }
+}
 
-  from("LICENSE") { rename { "${it}_${project.name}" } }
+val projectName = project.name
+
+tasks.jar {
+  inputs.property("projectName", projectName)
+
+  from("LICENSE") { rename { "${it}_$projectName" } }
 }
 
 // configure the maven publication
