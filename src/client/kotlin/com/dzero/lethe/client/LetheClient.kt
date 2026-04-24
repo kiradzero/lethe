@@ -14,7 +14,6 @@ object LetheClient : ClientModInitializer {
   private val CATEGORY =
       KeyMapping.Category.register(Identifier.fromNamespaceAndPath("lethe", "custom_category"))
 
-
   private val openScreenKey =
       KeyMappingHelper.registerKeyMapping(
           KeyMapping(
