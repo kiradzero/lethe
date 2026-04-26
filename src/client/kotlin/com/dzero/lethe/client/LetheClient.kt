@@ -1,6 +1,6 @@
 package com.dzero.lethe.client
 
-import com.dzero.lethe.client.gui.ExampleScreen
+import com.dzero.lethe.client.gui.SpellEditorScreen
 import com.mojang.blaze3d.platform.InputConstants
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
@@ -27,7 +27,7 @@ object LetheClient : ClientModInitializer {
   override fun onInitializeClient() {
     ClientTickEvents.END_CLIENT_TICK.register { client ->
       while (openScreenKey.consumeClick()) {
-        client.setScreen(ExampleScreen())
+        client.setScreen(SpellEditorScreen())
       }
     }
   }
