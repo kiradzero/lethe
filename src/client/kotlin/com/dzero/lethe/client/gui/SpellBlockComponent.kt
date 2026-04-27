@@ -1,107 +1,100 @@
 package com.dzero.lethe.client.gui
 
-import io.wispforest.owo.ui.core.CursorStyle
-import io.wispforest.owo.ui.core.Insets
-import io.wispforest.owo.ui.core.Sizing
-import io.wispforest.owo.ui.core.Surface
-import io.wispforest.owo.ui.core.VerticalAlignment
-import java.util.UUID
 import com.dzero.lethe.spell.NodePhase
 import com.dzero.lethe.spell.NodeType
-import io.wispforest.owo.ui.component.Components
-import io.wispforest.owo.ui.container.Containers
+import io.wispforest.owo.ui.component.UIComponents
+import io.wispforest.owo.ui.container.UIContainers
 import io.wispforest.owo.ui.container.DraggableContainer
 import io.wispforest.owo.ui.container.FlowLayout
-import io.wispforest.owo.ui.core.*
-import io.wispforest.owo.ui.event.MouseDown
+import io.wispforest.owo.ui.core.Color
+import io.wispforest.owo.ui.core.Insets
+import io.wispforest.owo.ui.core.Positioning
+import io.wispforest.owo.ui.core.Sizing
+import io.wispforest.owo.ui.core.Surface
+import io.wispforest.owo.ui.core.UIComponent
 import io.wispforest.owo.ui.event.MouseDrag
 import io.wispforest.owo.ui.event.MouseUp
-import net.minecraft.network.chat.Component as TextComponent
-
+import net.minecraft.network.chat.Component
+import java.util.UUID
+import kotlin.math.hypot
 
 class SpellBlockComponent(
-    val NodeType: NodeType,
-    private val canvas: FlowLayout,
-    private val onSelected: (SpellBlockComponent) -> Unit,
-    private val onChanged: () -> Unit,
+    val nodeType: NodeType,
+    val canvas: FlowLayout,
+    val onSnap: (block: SpellBlockComponent, target: SpellBlockComponent?) -> Unit = { _, _ -> },
 ) : DraggableContainer<FlowLayout>(
     Sizing.content(),
     Sizing.content(),
-    buildContent(nodeType)
+    buildContent(nodeType),
 ) {
-    var blockUUID: UUID = UUID.randomUUID()
-    val params: MutableMap<String, Int> = MutableMapOf()
-    var attachedAbove: SpellBlockComponent? = null
+
+    val blockUuid: UUID = UUID.randomUUID()
+    val params: MutableMap<String, Int> = mutableMapOf()
+
     var attachedBelow: SpellBlockComponent? = null
+    var attachedAbove: SpellBlockComponent? = null
 
     init {
         foreheadSize(0)
-        surface(NORMAL_SURFACE)
+        surface(Surface.PANEL)
         padding(Insets.of(3))
-        cursorStyle(CursorStyle.MOVE)
 
-        mouseDown().subscribe({ click, _ ->
-            if (click.button() == 0) {
-                onSelected(this@SpellBlockComponent)
+        mouseDrag().subscribe(MouseDrag { _, _, _ ->
+            val target = findNearestSnapTarget()
+            allBlocksOnCanvas().forEach { other ->
+                other.surface(if (other === target) HIGHLIGHT_SURFACE else Surface.PANEL)
             }
             false
         })
 
-        mouseDrag().subscribe({ _, _, _ ->
-            updateHighlightForSnapTarget()
-            false
-        })
-
         mouseUp().subscribe(MouseUp { click ->
-            clearAllHighlights()
-            handleDrop(click.x().toInt(), click.y().toInt())
+            allBlocksOnCanvas().forEach { it.surface(Surface.PANEL) }
+
+            if (!canvas.isInBoundingBox(click.x(), click.y())) {
+                detachAndRemove()
+            } else {
+                handleSnapOnDrop()
+            }
             true
         })
     }
 
-    private fun handleDrop(mouseX: Int, mouseY: Int) {
-        if (!canvas.isInBoundingBox(mouseX, mouseY)) {
-            removeFromCanvas()
-            onChanged()
-            return
-        }
+    // -- public helpers -----------------------------------------------------
 
+    fun allBlocksOnCanvas(): List<SpellBlockComponent> {
+        val acc = ArrayList<UIComponent>()
+        canvas.collectDescendants(acc)
+        return acc.filterIsInstance<SpellBlockComponent>()
+    }
+
+    // -- snap ---------------------------------------------------------------
+
+    private fun handleSnapOnDrop() {
         val target = findNearestSnapTarget()
         if (target != null) {
             performSnap(target)
         }
-        onChanged()
-    }
-
-    private fun removeFromCanvas() {
-        attachedAbove?.attachedBelow = null
-        attachedBelow?.attachedAbove = null
-        attachedAbove = null
-        attachedBelow = null
-        canvas.queue { canvas.removeChild(this) }
+        onSnap(this, target)
     }
 
     private fun findNearestSnapTarget(): SpellBlockComponent? {
-        val myCx = this.x() + this.width() / 2
+        val myTopX = this.x() + this.width() / 2
         val myTopY = this.y()
 
         var best: SpellBlockComponent? = null
-        var bestDist = SNAP_THRESHOLD.toDouble() + 1
+        var bestDist = SNAP_THRESHOLD.toDouble() + 1.0
 
-        canvas.collectDescendants(SpellBlockComponent::class.java).forEach { other ->
-            if (other === this) return@forEach
-            if (other === this.attachedBelow) return@forEach
-            if (other.attachedBelow != null) return@forEach
-            if (!phasesCompatible(other.nodeType.phase, this.nodeType.phase)) return@forEach
+        allBlocksOnCanvas().forEach { other ->
+            if (other === this || other.attachedBelow != null) return@forEach
 
-            val targetCx = other.x() + other.width() / 2
-            val targetBottomY = other.y() + other.height()
+            val targetX = other.x() + other.width() / 2
+            val targetY = other.y() + other.height()
 
-            val dist = Math.hypot(
-                (myCx - targetCx).toDouble(),
-                (myTopY - targetBottomY).toDouble()
+            val dist = hypot(
+                (myTopX - targetX).toDouble(),
+                (myTopY - targetY).toDouble(),
             )
-            if (dist < bestDist) {
+            if (dist < bestDist && phasesCompatible(other.nodeType.phase, this.nodeType.phase)) {
                 best = other
                 bestDist = dist
             }
@@ -111,68 +104,72 @@ class SpellBlockComponent(
 
     private fun performSnap(target: SpellBlockComponent) {
         attachedAbove?.attachedBelow = null
+
         this.attachedAbove = target
         target.attachedBelow = this
 
         xOffset = 0.0
         yOffset = 0.0
-        positioning(Positioning.absolute(
-            target.x() - canvas.x() + (target.width() - this.width()) / 2,
-            target.y() - canvas.y() + target.height() + 2
-        ))
+        positioning(
+            Positioning.absolute(
+                target.baseX(),
+                target.baseY() + target.height() + 2,
+            ),
+        )
     }
 
-    private fun updateHighlightForSnapTarget() {
-        val target = findNearestSnapTarget()
-        canvas.collectDescendants(SpellBlockComponent::class.java).forEach { other ->
-            if (other === this) return@forEach
-            other.surface(if (other === target) HIGHLIGHT_SURFACE else NORMAL_SURFACE)
+    private fun detachAndRemove() {
+        attachedAbove?.attachedBelow = null
+        attachedBelow?.let { below ->
+            below.attachedAbove = null
+        }
+        canvas.queue {
+            canvas.removeChild(this)
         }
     }
 
-    private fun clearAllHighlights() {
-        canvas.collectDescendants(SpellBlockComponent::class.java).forEach { other ->
-            if (other === this) return@forEach
-            other.surface(NORMAL_SURFACE)
-        }
-    }
-
-    fun setSelectedSurface(selected: Boolean) {
-        surface(if (selected) SELECTED_SURFACE else NORMAL_SURFACE)
-    }
+    // -- companion ----------------------------------------------------------
 
     companion object {
-        const val SNAP_THRESHOLD = 18
+        const val SNAP_THRESHOLD = 15
 
-        val NORMAL_SURFACE: Surface = Surface.PANEL
-        val HIGHLIGHT_SURFACE: Surface = Surface.PANEL.and(Surface.outline(0xffffaa00.toInt()))
-        val SELECTED_SURFACE: Surface = Surface.PANEL.and(Surface.outline(0xff44aaff.toInt()))
+        val HIGHLIGHT_SURFACE: Surface =
+            Surface.PANEL.and(Surface.outline(0xFFFFAA00.toInt()))
 
-        private fun buildContent(nt: NodeType): FlowLayout {
-            return Containers.horizontalFlow(Sizing.content(), Sizing.content())
-                .child(Components.box(Sizing.fixed(4), Sizing.fixed(14))
-                    .color(Color.ofRgb(phaseColor(nt.phase)))
-                    .fill(true))
-                .child(Component.label(TextComponent.literal(nt.id.removePrefix("lethe:")))
-                    .shadow(true))
-                .gap(5)
-                .padding(Insets.of(2))
-                .verticalAlignment(VerticalAlignment.CENTER)
-        }
+        // Lethe's NodePhase has no built-in color — table lives here:
+        private val PHASE_COLORS: Map<NodePhase, Int> = mapOf(
+            NodePhase.TRIGGER     to 0xFFE74C3C.toInt(),
+            NodePhase.CONDITION   to 0xFFF1C40F.toInt(),
+            NodePhase.EFFECT      to 0xFF3498DB.toInt(),
+            NodePhase.TARGET      to 0xFF2ECC71.toInt(),
+            NodePhase.TERMINATION to 0xFF9B59B6.toInt(),
+        )
 
-        fun phaseColor(phase: NodePhase): Int = when (phase) {
-            NodePhase.TRIGGER     -> 0xff4477
-            NodePhase.CONDITION   -> 0x4477ff
-            NodePhase.EFFECT      -> 0xff8844
-            NodePhase.TARGET      -> 0x44ff77
-            NodePhase.TERMINATION -> 0xaaaaaa
-        }
+        private fun phaseColor(phase: NodePhase): Color =
+            Color.ofArgb(PHASE_COLORS.getValue(phase))
 
-        fun phasesCompatible(targetPhase: NodePhase, droppedPhase: NodePhase): Boolean {
-            val t = targetPhase.ordinal
-            val d = droppedPhase.ordinal
+        private fun displayLabel(nt: NodeType): String =
+            nt.id.substringAfter(':')
+
+        private fun buildContent(nt: NodeType): FlowLayout =
+            UIContainers.horizontalFlow(Sizing.content(), Sizing.content()).apply {
+                gap(4)
+                padding(Insets.of(3))
+                child(
+                    UIComponents.box(Sizing.fixed(4), Sizing.fill(100))
+                        .color(phaseColor(nt.phase))
+                        .fill(true),
+                )
+                child(
+                    UIComponents.label(Component.literal(displayLabel(nt)))
+                        .shadow(true),
+                )
+            }
+
+        private fun phasesCompatible(targetPhase: NodePhase, droppedPhase: NodePhase): Boolean {
+            val t = targetPhase.order
+            val d = droppedPhase.order
             return d == t || d == t + 1
         }
     }
-
 }
