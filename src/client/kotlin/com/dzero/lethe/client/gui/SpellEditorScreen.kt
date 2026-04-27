@@ -5,12 +5,11 @@ import com.dzero.lethe.spell.NodePhase
 import com.dzero.lethe.spell.NodeType
 import com.dzero.lethe.spell.Spell
 import io.wispforest.owo.ui.base.BaseUIModelScreen
-import io.wispforest.owo.ui.component.UIComponents
 import io.wispforest.owo.ui.component.ButtonComponent
+import io.wispforest.owo.ui.component.UIComponents
 import io.wispforest.owo.ui.component.TextBoxComponent
 import io.wispforest.owo.ui.container.FlowLayout
 import io.wispforest.owo.ui.container.UIContainers
-import io.wispforest.owo.ui.core.Color
 import io.wispforest.owo.ui.core.CursorStyle
 import io.wispforest.owo.ui.core.Insets
 import io.wispforest.owo.ui.core.Positioning
@@ -21,7 +20,7 @@ import io.wispforest.owo.ui.core.VerticalAlignment
 import io.wispforest.owo.ui.event.MouseDown
 import net.minecraft.resources.Identifier
 import net.minecraft.world.InteractionHand
-import java.awt.TextComponent
+import net.minecraft.network.chat.Component
 
 class SpellEditorScreen(
     private val initialSpell: Spell? = null,
@@ -40,7 +39,16 @@ class SpellEditorScreen(
 
     private var selectedBlock: SpellBlockComponent? = null
 
-    override fun build(rootComponent: FlowLayout) {
+    override fun build(root: FlowLayout) {
+        palette  = root.childById(FlowLayout::class.java, "palette-column")
+        canvas   = root.childById(FlowLayout::class.java, "canvas")
+        inspector = root.childById(FlowLayout::class.java, "inspector-column")
+        spellNameField = root.childById(TextBoxComponent::class.java, "spell-name")
+
+        populatePalette()
+        bindInspectorDefault()
+
+        root.childById(ButtonComponent::class.java, "save-btn").onPress { saveSpell() }
 
         // initialSpell.?.let {loadSpell(it)}
     }
@@ -52,8 +60,8 @@ class SpellEditorScreen(
     }
 
     private fun buildPhaseHeader(phase: NodePhase): UIComponent {
-        return UIComponents.label(TextComponent.literal(phase.name))
-            .color(Color.ofRgb(SpellBlockComponent.phaseColor(phase)))
+        return UIComponents.label(Component.literal(phase.name))
+            .color(SpellBlockComponent.phaseColor(phase))
             .shadow(true)
             .margins(Insets.of(4, 1, 0, 0))
     }
@@ -61,15 +69,15 @@ class SpellEditorScreen(
     private fun buildPaletteEntry(nt: NodeType): UIComponent {
         val card = UIContainers.horizontalFlow(Sizing.fill(100), Sizing.content())
             .child(UIComponents.box(Sizing.fixed(4), Sizing.fixed(12))
-                .color(Color.ofRgb(SpellBlockComponent.phaseColor(nt.phase)))
+                .color((SpellBlockComponent.phaseColor(nt.phase)))
                 .fill(true))
-            .child(UIComponents.label(TextComponent.literal(nt.id.removePrefix("lethe:"))))
+            .child(UIComponents.label(Component.literal(nt.id.removePrefix("lethe:"))))
             .gap(5)
             .padding(Insets.of(2))
             .verticalAlignment(VerticalAlignment.CENTER)
             .surface(Surface.PANEL_INSET)
             .cursorStyle(CursorStyle.HAND)
-            .tooltip(TextComponent.literal(nt.description))
+            .tooltip(Component.literal(nt.description))
 
         card.mouseDown().subscribe(MouseDown { click, _ ->
             if (click.button() != 0) return@MouseDown false
@@ -84,7 +92,7 @@ class SpellEditorScreen(
         val block = SpellBlockComponent(
             nodeType = nt,
             canvas = canvas,
-            onSelected = ::selectedBlock,
+            onSelected = { selectedBlock = it },
             onChanged = ::onCanvasChanged
         )
         block.positioning(Positioning.absolute(
@@ -95,6 +103,14 @@ class SpellEditorScreen(
     }
 
     private fun onCanvasChanged() {
+
+    }
+
+    private fun bindInspectorDefault() {
+
+    }
+
+    private fun saveSpell() {
 
     }
 

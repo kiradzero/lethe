@@ -21,7 +21,9 @@ import kotlin.math.hypot
 class SpellBlockComponent(
     val nodeType: NodeType,
     val canvas: FlowLayout,
+    val onSelected: ((SpellBlockComponent?) -> Unit)? = null,
     val onSnap: (block: SpellBlockComponent, target: SpellBlockComponent?) -> Unit = { _, _ -> },
+    val onChanged: (() -> Unit)? = null,
 ) : DraggableContainer<FlowLayout>(
     Sizing.content(),
     Sizing.content(),
@@ -145,7 +147,7 @@ class SpellBlockComponent(
             NodePhase.TERMINATION to 0xFF9B59B6.toInt(),
         )
 
-        private fun phaseColor(phase: NodePhase): Color =
+        internal fun phaseColor(phase: NodePhase): Color =
             Color.ofArgb(PHASE_COLORS.getValue(phase))
 
         private fun displayLabel(nt: NodeType): String =
