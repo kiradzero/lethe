@@ -10,6 +10,7 @@ import io.wispforest.owo.ui.component.UIComponents
 import io.wispforest.owo.ui.component.TextBoxComponent
 import io.wispforest.owo.ui.container.FlowLayout
 import io.wispforest.owo.ui.container.UIContainers
+import io.wispforest.owo.ui.core.Color
 import io.wispforest.owo.ui.core.CursorStyle
 import io.wispforest.owo.ui.core.Insets
 import io.wispforest.owo.ui.core.Positioning
@@ -39,11 +40,22 @@ class SpellEditorScreen(
 
     private var selectedBlock: SpellBlockComponent? = null
 
+    val wires: MutableList<Wire> = mutableListOf()
+    var dragSourcePort: PortComponent? = null
+        private set
+    private val portIndex: MutableMap<PortID, PortComponent> = mutableMapOf()
+    private lateinit var wireOverlay: WireOverlay
+
+    fun findPort(id: PortID): PortComponent? = portIndex[id]
+
     override fun build(root: FlowLayout) {
-        palette  = root.childById(FlowLayout::class.java, "palette-column")
         canvas   = root.childById(FlowLayout::class.java, "canvas")
+        palette  = root.childById(FlowLayout::class.java, "palette-column")
         inspector = root.childById(FlowLayout::class.java, "inspector-column")
         spellNameField = root.childById(TextBoxComponent::class.java, "spell-name")
+
+        wireOverlay = WireOverlay(this)
+        canvas.child(wireOverlay)
 
         populatePalette()
         bindInspectorDefault()
@@ -53,6 +65,41 @@ class SpellEditorScreen(
         // initialSpell.?.let {loadSpell(it)}
     }
 
+    fun onPortMouseDown(port: PortComponent) {
+        if (port.portID.side != PortSide.OUTPUT) return
+        dragSourcePort = port
+    }
+
+    fun onPortMouseUp(port: PortComponent) {
+        val src = dragSourcePort
+        dragSourcePort = null
+        if (src == null) return
+        if (port.portID.side != PortSide.INPUT) return
+        if (port.portID.blockUUID == src.portID.blockUUID) return
+
+        wires.removeIf { it.to == port.portID }
+        wires.add(Wire(from=src.portID, to=port.portID))
+    }
+
+    fun removeAllWiresForBlock(block: SpellBlockComponent) {
+        wires.removeIf {
+                    it.from.blockUUID==block.blockUUID ||
+                    it.to.blockUUID == block.blockUUID
+        }
+    }
+
+    private fun registerBlockPorts(block: SpellBlockComponent) {
+        block.inputPorts.forEach { portIndex[it.portID] = it }
+        portIndex[block.outputPort.portID] = block.outputPort
+    }
+
+    private fun unregisterBlockPorts(block: SpellBlockComponent) {
+        block.inputPorts.forEach { portIndex.remove(it.portID) }
+        portIndex.remove(block.outputPort.portID)
+    }
+
+
+
     private fun populatePalette() {
         NodePhase.entries.forEach { phase -> palette.child(buildPhaseHeader(phase))
             ModNodeTypes.getByPhase(phase).forEach { nt -> palette.child(buildPaletteEntry(nt)) }
@@ -61,7 +108,7 @@ class SpellEditorScreen(
 
     private fun buildPhaseHeader(phase: NodePhase): UIComponent {
         return UIComponents.label(Component.literal(phase.name))
-            .color(SpellBlockComponent.phaseColor(phase))
+            .color(Color.ofRgb(SpellBlockComponent.phaseColor(phase)))
             .shadow(true)
             .margins(Insets.of(4, 1, 0, 0))
     }
@@ -69,7 +116,7 @@ class SpellEditorScreen(
     private fun buildPaletteEntry(nt: NodeType): UIComponent {
         val card = UIContainers.horizontalFlow(Sizing.fill(100), Sizing.content())
             .child(UIComponents.box(Sizing.fixed(4), Sizing.fixed(12))
-                .color((SpellBlockComponent.phaseColor(nt.phase)))
+                .color(Color.ofRgb(SpellBlockComponent.phaseColor(nt.phase)))
                 .fill(true))
             .child(UIComponents.label(Component.literal(nt.id.removePrefix("lethe:"))))
             .gap(5)
@@ -89,17 +136,13 @@ class SpellEditorScreen(
     }
 
     private fun spawnBlockOnCanvas(nt: NodeType, x: Int, y: Int) {
-        val block = SpellBlockComponent(
-            nodeType = nt,
-            canvas = canvas,
-            onSelected = { selectedBlock = it },
-            onChanged = ::onCanvasChanged
-        )
-        block.positioning(Positioning.absolute(
-            x.coerceAtLeast(4),
-            y.coerceAtLeast(4)
-        ))
-        canvas.child(block)
+        val block = SpellBlockComponent(nt, this)
+        block.positioning(Positioning.absolute(x, y))
+        canvas.queue {
+            val overlayIndex = canvas.children().indexOf(wireOverlay)
+            canvas.child(overlayIndex.coerceAtLeast(0), block)
+        }
+        registerBlockPorts(block)
     }
 
     private fun onCanvasChanged() {
