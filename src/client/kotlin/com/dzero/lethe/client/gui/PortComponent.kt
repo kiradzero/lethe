@@ -6,7 +6,6 @@ import io.wispforest.owo.ui.core.OwoUIGraphics
 import io.wispforest.owo.ui.core.Sizing
 import io.wispforest.owo.ui.event.MouseDown
 import io.wispforest.owo.ui.event.MouseUp
-import net.minecraft.client.input.MouseButtonEvent
 
 enum class PortSide { INPUT, OUTPUT }
 data class PortID(val blockUUID: String, val name: String, val side: PortSide)

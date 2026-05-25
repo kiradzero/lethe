@@ -90,15 +90,13 @@ class SpellEditorScreen(
 
     private fun registerBlockPorts(block: SpellBlockComponent) {
         block.inputPorts.forEach { portIndex[it.portID] = it }
-        portIndex[block.outputPort.portID] = block.outputPort
+        block.outputPorts.forEach { portIndex[it.portID] = it }
     }
 
     private fun unregisterBlockPorts(block: SpellBlockComponent) {
         block.inputPorts.forEach { portIndex.remove(it.portID) }
-        portIndex.remove(block.outputPort.portID)
+        block.outputPorts.forEach { portIndex.remove(it.portID) }
     }
-
-
 
     private fun populatePalette() {
         NodePhase.entries.forEach { phase -> palette.child(buildPhaseHeader(phase))
@@ -108,7 +106,6 @@ class SpellEditorScreen(
 
     private fun buildPhaseHeader(phase: NodePhase): UIComponent {
         return UIComponents.label(Component.literal(phase.name))
-            .color(Color.ofRgb(SpellBlockComponent.phaseColor(phase)))
             .shadow(true)
             .margins(Insets.of(4, 1, 0, 0))
     }
@@ -116,7 +113,6 @@ class SpellEditorScreen(
     private fun buildPaletteEntry(nt: NodeType): UIComponent {
         val card = UIContainers.horizontalFlow(Sizing.fill(100), Sizing.content())
             .child(UIComponents.box(Sizing.fixed(4), Sizing.fixed(12))
-                .color(Color.ofRgb(SpellBlockComponent.phaseColor(nt.phase)))
                 .fill(true))
             .child(UIComponents.label(Component.literal(nt.id.removePrefix("lethe:"))))
             .gap(5)
@@ -158,4 +154,6 @@ class SpellEditorScreen(
     }
 
 
-}
+
+
+    }

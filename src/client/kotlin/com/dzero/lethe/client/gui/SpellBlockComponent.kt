@@ -6,11 +6,13 @@ import io.wispforest.owo.ui.component.UIComponents
 import io.wispforest.owo.ui.container.DraggableContainer
 import io.wispforest.owo.ui.container.FlowLayout
 import io.wispforest.owo.ui.container.UIContainers
+import io.wispforest.owo.ui.core.Color
+import io.wispforest.owo.ui.core.CursorStyle
 import io.wispforest.owo.ui.core.HorizontalAlignment
 import io.wispforest.owo.ui.core.Insets
-import io.wispforest.owo.ui.core.OwoUIGraphics
 import io.wispforest.owo.ui.core.Sizing
 import io.wispforest.owo.ui.core.Surface
+import io.wispforest.owo.ui.core.UIComponent
 import io.wispforest.owo.ui.core.VerticalAlignment
 import net.minecraft.network.chat.Component
 import java.util.UUID
@@ -21,73 +23,55 @@ class SpellBlockComponent(
 ) : DraggableContainer<FlowLayout>(
     Sizing.fixed(BLOCK_WIDTH),
     Sizing.content(),
-    buildBody(),
+    buildShell(nodeType),
 ) {
-
     val blockUUID: String = UUID.randomUUID().toString()
     val params: MutableMap<String, Int> = mutableMapOf()
 
     val inputPorts: List<PortComponent>
-    val outputPort: PortComponent
+    val outputPorts: List<PortComponent>
 
     init {
-        foreheadSize(HEADER_HEIGHT)
+        // We don't use the library's forehead — we override childAt() below
+        // so we can have a real header child instead of a "padding-eats-top" hack.
+        foreheadSize(0)
         surface(Surface.PANEL)
+        cursorStyle(CursorStyle.MOVE)
 
-        val body = this.child()  // child of DraggableContainer
+        val shell = this.child()
+        val inputsCol = shell.childById(FlowLayout::class.java, "inputs-col")!!
+        val outputsCol = shell.childById(FlowLayout::class.java, "outputs-col")!!
 
-        // build the three columns lazily into the prepared body
-        val inputsColumn = body.childById(FlowLayout::class.java, "inputs-col")!!
-        val outputsColumn = body.childById(FlowLayout::class.java, "outputs-col")!!
-
-        // input ports — one per known input name (defaults from node type)
-        val inputNames = inputNamesFor(nodeType)
-        inputPorts = inputNames.map { name ->
+        inputPorts = inputsFor(nodeType).map { name ->
             val port = PortComponent(PortID(blockUUID, name, PortSide.INPUT), editor)
-            inputsColumn.child(port)
+            inputsCol.child(buildPortRow(port, name, alignLeft = true))
             port
         }
 
-        // single output port
-        outputPort = PortComponent(PortID(blockUUID, "out", PortSide.OUTPUT), editor)
-        outputsColumn.child(outputPort)
+        outputPorts = outputsFor(nodeType).map { name ->
+            val port = PortComponent(PortID(blockUUID, name, PortSide.OUTPUT), editor)
+            outputsCol.child(buildPortRow(port, name, alignLeft = false))
+            port
+        }
     }
 
-    override fun draw(
-        graphics: OwoUIGraphics,
-        mouseX: Int,
-        mouseY: Int,
-        partialTicks: Float,
-        delta: Float,
-    ) {
-        // header band (filled with phase color)
-        graphics.fill(
-            this.x(),
-            this.y(),
-            this.x() + this.width(),
-            this.y() + HEADER_HEIGHT,
-            phaseColor(nodeType.phase),
-        )
-        // header title text
-        graphics.drawText(
-            Component.literal(displayLabel(nodeType)),
-            (this.x() + 4).toFloat(),
-            (this.y() + 3).toFloat(),
-            1.0f,
-            0xFFFFFFFF.toInt(),
-        )
-        super.draw(graphics, mouseX, mouseY, partialTicks, delta)
+    /** Drag only when cursor is in the header band. Below it, route to children. */
+    override fun childAt(x: Int, y: Int): UIComponent? {
+        if (this.isInBoundingBox(x.toDouble(), y.toDouble()) && y - this.y() < HEADER_HEIGHT) {
+            return this
+        }
+        return super.childAt(x, y)
     }
 
-    /** Detach all wires touching this block and remove it from the canvas. */
     fun deleteFromCanvas(canvas: FlowLayout) {
         editor.removeAllWiresForBlock(this)
         canvas.queue { canvas.removeChild(this) }
     }
 
     companion object {
-        const val BLOCK_WIDTH = 120
+        const val BLOCK_WIDTH = 140
         const val HEADER_HEIGHT = 14
+        const val PORTS_COL_W = 64
 
         private val PHASE_COLORS: Map<NodePhase, Int> = mapOf(
             NodePhase.TRIGGER to 0xFFE74C3C.toInt(),
@@ -97,45 +81,91 @@ class SpellBlockComponent(
             NodePhase.TERMINATION to 0xFF9B59B6.toInt(),
         )
 
-        fun phaseColor(phase: NodePhase): Int = PHASE_COLORS.getValue(phase)
-        private fun displayLabel(nt: NodeType): String = nt.id.substringAfter(':')
+        private fun displayLabel(nt: NodeType): String =
+            nt.id.substringAfter(':')
 
-        /**
-         * Hard-coded inputs per node type.
-         * Replace with NodeType-driven schema when you add it to NodeType.kt.
-         */
-        private fun inputNamesFor(nt: NodeType): List<String> = when (nt.phase) {
+        // -- TEST schemas: multiple in / out per phase ------------------------
+        private fun inputsFor(nt: NodeType): List<String> = when (nt.phase) {
             NodePhase.TRIGGER -> emptyList()
-            NodePhase.CONDITION -> listOf("trigger")
-            NodePhase.EFFECT -> listOf("when")
+            NodePhase.CONDITION -> listOf("trigger", "extra")
+            NodePhase.EFFECT -> listOf("when", "modifier")
             NodePhase.TARGET -> listOf("effect")
             NodePhase.TERMINATION -> listOf("target")
         }
 
-        private fun buildBody(): FlowLayout =
-            UIContainers.horizontalFlow(Sizing.fixed(BLOCK_WIDTH), Sizing.content()).apply {
-                padding(Insets.of(HEADER_HEIGHT + 2, 4, 2, 2))
-                gap(4)
-                horizontalAlignment(HorizontalAlignment.LEFT)
-                verticalAlignment(VerticalAlignment.TOP)
+        private fun outputsFor(nt: NodeType): List<String> = when (nt.phase) {
+            NodePhase.TRIGGER -> listOf("fired")
+            NodePhase.CONDITION -> listOf("ok", "fail")
+            NodePhase.EFFECT -> listOf("done")
+            NodePhase.TARGET -> listOf("scope")
+            NodePhase.TERMINATION -> listOf("end")
+        }
+        // ---------------------------------------------------------------------
 
+        private fun buildShell(nt: NodeType): FlowLayout =
+            UIContainers.verticalFlow(Sizing.fixed(BLOCK_WIDTH), Sizing.content()).apply {
+                gap(0)
+
+                // HEADER: drag handle, fixed height — this is where childAt() returns `this`
                 child(
-                    UIContainers.verticalFlow(Sizing.fixed(8), Sizing.content()).apply {
-                        id("inputs-col")
-                        gap(4)
+                    UIContainers.horizontalFlow(
+                        Sizing.fixed(BLOCK_WIDTH),
+                        Sizing.fixed(HEADER_HEIGHT),
+                    ).apply {
+                        surface(Surface.flat(PHASE_COLORS.getValue(nt.phase)))
+                        verticalAlignment(VerticalAlignment.CENTER)
                         horizontalAlignment(HorizontalAlignment.LEFT)
+                        padding(Insets.of(0, 0, 4, 4))
+                        child(
+                            UIComponents.label(Component.literal(displayLabel(nt)))
+                                .shadow(true)
+                                .color(Color.WHITE),
+                        )
                     },
                 )
+
+                // BODY: two columns of port-rows (no spacer — fixed widths sum to BLOCK_WIDTH)
                 child(
-                    UIComponents.spacer(100),  // grow middle to push output column right
-                )
-                child(
-                    UIContainers.verticalFlow(Sizing.fixed(8), Sizing.content()).apply {
-                        id("outputs-col")
-                        gap(4)
-                        horizontalAlignment(HorizontalAlignment.RIGHT)
+                    UIContainers.horizontalFlow(Sizing.fixed(BLOCK_WIDTH), Sizing.content()).apply {
+                        padding(Insets.of(3, 3, 3, 3))
+                        gap(2)
+                        verticalAlignment(VerticalAlignment.TOP)
+
+                        child(
+                            UIContainers.verticalFlow(Sizing.fixed(PORTS_COL_W), Sizing.content()).apply {
+                                id("inputs-col")
+                                gap(2)
+                                horizontalAlignment(HorizontalAlignment.LEFT)
+                            },
+                        )
+                        child(
+                            UIContainers.verticalFlow(Sizing.fixed(PORTS_COL_W), Sizing.content()).apply {
+                                id("outputs-col")
+                                gap(2)
+                                horizontalAlignment(HorizontalAlignment.RIGHT)
+                            },
+                        )
                     },
                 )
+            }
+
+        private fun buildPortRow(
+            port: PortComponent,
+            label: String,
+            alignLeft: Boolean,
+        ): FlowLayout =
+            UIContainers.horizontalFlow(Sizing.fixed(PORTS_COL_W), Sizing.fixed(10)).apply {
+                gap(3)
+                verticalAlignment(VerticalAlignment.CENTER)
+                horizontalAlignment(if (alignLeft) HorizontalAlignment.LEFT else HorizontalAlignment.RIGHT)
+
+                if (alignLeft) {
+                    child(port)
+                    child(UIComponents.label(Component.literal(label)))
+                } else {
+                    child(UIComponents.label(Component.literal(label)))
+                    child(port)
+                }
             }
     }
 }
