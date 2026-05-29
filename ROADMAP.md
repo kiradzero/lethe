@@ -1,145 +1,284 @@
-# Lethe Mod — Development Roadmap & Guide
+# Lethe — Design & Development Roadmap
 
-## ✅ Completed (Phase 1)
-| File | Purpose |
-|---|---|
-| `src/main/kotlin/com/dzero/lethe/Lethe.kt` | Mod initializer with `MOD_ID = "lethe"` |
-| `src/main/kotlin/com/dzero/lethe/item/ModItems.kt` | Item registry (minimal, ready for expansion) |
-| `src/main/kotlin/com/dzero/lethe/spell/NodePhase.kt` | 5-phase DAG structure (TRIGGER → CONDITION → EFFECT → TARGET → TERMINATION) |
-| `src/main/kotlin/com/dzero/lethe/spell/Spell.kt` | Spell data class with node graph, serializable via Codec |
-| `src/main/kotlin/com/dzero/lethe/spell/NodeType.kt` | Node type registry with all spell building blocks |
-| `src/main/kotlin/com/dzero/lethe/spell/SpellRuntime.kt` | Core execution engine (traverses DAG, applies nodes) |
+## Vision
 
-## 🚧 In Progress
-- [ ] **SpellFocus item** — holds a spell and triggers execution on right-click/attack
-- [ ] **Data component** — stores spell in item via `DataComponentType`
-- [ ] **Trigger bindings** — `AttackEntityCallback` etc. to activate spells
-- [ ] **UI** — Scratch-style visual editor (Phase 3)
-- [ ] **Language system** — word discovery, scroll generation
-- [ ] **Mana system** — multiple resource types with attachments
+Lethe is a magic mod for Minecraft in which spells are not chosen from a
+prebuilt list, but are _constructed_ by the player as sigils: nested magical
+circles with glyphs. The geometry of the sigil is the grammar of the language
+itself — relationships between elements are defined not by wires the player
+manually routes, but by rules of nesting and ordering. The goal is a system
+with a generative core: a small set of primitives whose combinations create
+depth, instead of a linearly growing list of prebuilt abilities.
+
+Two mechanics around which everything else is built, and which should provide
+the greatest reward:
+
+1. Exploring the world remains interesting even on repeated playthroughs.
+2. Spell experimentation is an endless sandbox with no “correct answer”.
+
+## Core design principles
+
+**Sigil = typed expression.** Each circle contains one head glyph and its
+arguments (nested circles). A glyph has a type and a signature: what it
+accepts in child circles and what it returns. Compiling a sigil is type
+checking and lowering into an executable representation, not merely traversing
+a graph.
+
+**Geometry carries meaning.** Circle inside circle nesting = “argument”
+relationship. Clockwise order = order of application within scope. A satellite
+circle (touching the outer one) = a condition attached to a specific branch,
+not to the spell as a whole. The player has few degrees of freedom compared to
+wires, so the structure is read unambiguously and does not degenerate into
+spaghetti.
+
+**Scope model, from outside to inside:**
+`condition → target → effect → scalar`.
+The target is an outer wrapper, not a leaf: it resolves into a set of entities
+or positions, and effects are then applied inside that context. The tree
+mirrors the data-dependency graph, and evaluation proceeds naturally from root
+to leaves. A condition wraps what it gates; “scope” and “gate” become one
+mechanism. Effects are siblings inside the target wrapper, while numeric and
+mathematical nodes are the deepest leaves.
+
+**Inversion of “fancier = cheaper.”** A condition narrows the request to reality,
+so it reduces structural complexity ξ. Consequence: a tightly constrained spell
+looks like a large, complex mandala, but is cheap and stable; a crude
+unconditional spell is a small circle, but expensive and unstable. Masters draw
+complex sigils not for beauty, but because constraints earn a discount. This is
+the system’s redstone moment: depth lies in the skill of _constraining_ a spell,
+not piling on complexity.
+
+**Separation of axes: structure is gated by skill, magnitude by mana.**
+Structural complexity ξ depends only on form (number and type of effects,
+target width, depth of effect composition, discount from conditions) and does
+not depend on numeric parameters. Stability φ = θ/ξ catches the player on
+shape complexity, not on raw power. Therefore a weak mage can cast a powerful
+but _simple_ spell (if they have enough mana), but cannot assemble a tricky
+multi-effect conditional sigil — that one will drift apart.
+
+## Key quantities
+
+**ξ (structural complexity).** The sum of the base contributions of effects,
+adjusted for the width of their target and the depth of effect composition,
+divided by the product of discounts from conditions. Technical nodes (numbers,
+math) do not contribute to ξ. Depth for ξ is measured by effects nested inside
+other effects, not by target/condition wrappers. There is no floor: no spell
+means no ξ. At the start, low ξ is naturally compensated by low θ.
+
+**μ (mana).** Two-part. The structural part grows superlinearly with ξ (so
+conditions reduce it as well — that is exactly how a “condition makes a spell
+cheaper” works). The magnitude part depends on numeric parameters (power,
+duration, range) and does not depend on conditions — you always pay it.
+Consequence: you can stack conditions, suppress drift, and make a structurally
+complex spell stable, but you will still hit mana limits in power and duration.
+This closes the exploit “free mega-spell via stacked conditions” without
+artificial thresholds.
+
+**θ (mage mastery).** Implemented as a vanilla Minecraft Attribute. Lethe
+modifies it in three ways: console command, status effect, equipment. The
+attribute’s leveling itself is not Lethe’s concern: other mods in the modpack
+(RPG trees, etc.) handle that. There is no growth “from casting.”
+
+**φ (harmony) and drift.** φ = θ/ξ. The probability of drift falls sharply when
+harmony is low. The drift effect is discrete in tiers: low φ causes magnitude
+shift; very low φ adds a misfire chance; extremely low φ adds negative status
+effects. This keeps the system from collapsing into either total chaos or total
+determinism; the “interesting” corridor is a narrow band of medium φ.
+
+## Formulas
+
+All constants below are tuning placeholders, to be calibrated in playtest;
+only the _shapes_ are load-bearing. Decimals use a dot.
+
+### Structural complexity ξ
+
+    ξ = ( Σ_e  base_e · breadth(target_e) · (1 + λ·(depth_e − 1)) ) / Π_c (1 + sel_c)
+
+- `base_e` — per-effect base weight (heal cheaper than teleport, etc.).
+- `breadth(target)` — width of the effect’s scope: self = 1.0, single = 1.5,
+  area ∝ volume, all-in-area = large. Wider scope, higher ξ.
+- `depth_e` — nesting depth of effects inside effects (rare in v1); λ ≈ 0.3
+  means each extra composition level adds ~30% to that effect’s weight.
+  target/condition wrappers do NOT count toward depth.
+- `sel_c` — selectivity of a condition, the discount lever: each condition
+  divides ξ. night ≈ 0.5 (halves uptime → ×0.67 on ξ), hp<20% ≈ 0.8.
+- No floor: with no spell, ξ = 0. Technical (number/math) subtrees contribute
+  nothing to ξ.
+
+### Mana μ (two-part)
+
+    μ = κ · ξ^α  +  Σ_e  mag_cost(power_e, duration_e, range_e, …)
+
+- Structural part `κ · ξ^α`, α ≈ 1.4 — superlinear, so stacking structure bites
+  and conditions (which lower ξ) also lower this part. κ is the global mana dial.
+- Magnitude part `Σ mag_cost(...)` — depends only on numeric parameters, never
+  on conditions; always paid. This is what blocks the “free mega-spell via
+  stacked conditions” exploit.
+- OPEN: the exact form of `mag_cost` is the one undecided number, fixed at M2.
+  Working assumption: each numeric parameter contributes superlinearly on its
+  own value, e.g. `c · value^q` with q ≈ 1.2, summed per effect.
+
+### Harmony φ and drift
+
+    φ = θ / ξ
+    P(drift) = exp(−(φ / 0.25)^4)
+
+- φ depends only on structure (θ vs ξ), never on magnitude — this is the
+  skill-vs-mana axis split. Reference points: φ = 0.5 → P ≈ 1.1e-7 (effectively
+  deterministic), φ = 0.25 → P ≈ 0.368, φ = 0.15 → P ≈ 0.878 (near-certain
+  drift). The interesting corridor is roughly φ ∈ (0.2, 0.45); the quartic makes
+  the cliff steep, so lowering the exponent or the 0.25 scale widens the
+  experimentation band.
+
+Drift severity is tiered by φ band (thresholds tunable); P(drift) above is the
+chance any drift occurs, the band selects what kind:
+
+    φ ≥ ~0.30   no drift in practice
+    ~0.20–0.30  tier 1 — magnitude shift (e.g. power 10 → 7)
+    ~0.12–0.20  tier 2 — magnitude shift + misfire chance
+    < ~0.12     tier 3 — the above + negative status effects on caster/target
+
+## Glyph types (4)
+
+These are not execution phases, but expression types; “order” exists only so
+the compiler can assemble IR into real effects unambiguously.
+
+- **target** — the spell’s scope and also its delivery method:
+  self, look target, nearest/all in radius, by coordinates, etc.
+- **effect** — what happens to the target: healing, damage, speed impulse,
+  burning, teleportation, etc.
+- **condition** (optional) — a gate: night, low/full health, sneaking, etc.
+- **technical** — utility nodes. Split into two sublayers: _values_ (Greek-type
+  numbers 1/5/10…, summed into a quantity, and math +−×÷, sin, exp — they
+  return a scalar) and _meta_ (the sigil-embedding glyph). They affect only the
+  magnitude part μ; they do not contribute to ξ.
+
+## Activation and items
+
+There are no TRIGGER and TERMINATION phases — they turned out to be unnecessary.
+Each effect has a duration parameter; instant ones end immediately. The default
+behavior is to cast immediately from the editor. If a sigil contains the meta
+glyph for embedding, then instead of casting the sigil is written onto the item
+in hand; _when_ such an item activates (use, attack, …) is determined by the
+item itself and its slots, not by the glyph. Different items will have different
+numbers of sigil slots — that is for the future.
+
+## Progression and unlocking
+
+Knowledge of the language (which combination does what) lives in the player’s
+head and is not mechanically transferred — nothing transfers between worlds. In
+each new world, the set of unlocked glyphs resets; the set of unlocked glyphs
+is stored in per-world save data, server-authoritatively and shared by all
+players on the server — cooperative deciphering comes for free. You cannot cast
+an unopened glyph (analogous to redstone: you may know all the mechanics, but
+without blocks you cannot build anything — knowledge only speeds up writing).
+There is no shuffling of glyph forms between worlds — relearning symbols is
+exhausting.
+
+In the core, all glyphs are unlocked only via console command. Rich unlock
+sources (deciphering mini-game as a core mechanic, drops from dungeon bosses,
+advancements, etc.) are designed later and in any case invoke the same unlock
+mechanism as the command — therefore the core does not depend on them.
+
+## Architectural principle: backend first, UI last
+
+The entire core is tested with console commands before a single circle is drawn.
+This matches the principle “in the core, everything goes through the command”
+and means the visual editor is a pure frontend on top of a proven IR, with no
+risk to the logic. The pipeline is: sigil frontend → IR (typed tree) → runtime.
+Casting is server-authoritative from the start.
 
 ---
 
-## How to Build & Run
-```bash
-# Compile
-./gradlew build
+## Modules
 
-# Run data generation (when ready)
-./gradlew runDatagen
+### M0 — Takedown and typed IR
 
-# Launch client
-./gradlew runClient
-```
+Remove the old wire editor and its model entirely (keep owo-lib for ordinary
+menus, but not for the canvas). Define glyph types and kinds of return values.
+Describe a glyph declaration: identifier, type, what it returns, the schema of
+expected arguments, base contribution to ξ. Create a glyph registry. Rewrite the
+spell representation as a recursive tree “head + arguments” with serialization.
+Register the initial v1 dictionary (declarations without execution logic).
+Done when the project builds, the registry returns the full dictionary, and the
+spell tree serializes and deserializes without loss.
 
----
+### M1 — Compiler, runtime, console casting
 
-## Step-by-Step Implementation Guide
+The compiler translates an untyped tree into a tree of scopes with checks: all
+glyphs are known; arity and argument value kinds match the schema; technical
+nodes appear only as arguments; the embedding meta-glyph is top-level; there is
+at least one effect; for v1, exactly one target. The scalar evaluator reduces
+technical subtrees to numbers (protection against division by zero and
+overflow). The runtime executes: it checks conditions, resolves the target,
+applies effects in clockwise order; server-authoritatively. A text S-expression
+parser and the `cast` / `inspect` commands provide a full gameplay testbed
+without UI or items. Done when a spell with a target really affects the server,
+and an invalid one produces a clear compilation error.
 
-### Step A: SpellFocus Item (1–2 hours)
-**File:** `src/main/kotlin/com/dzero/lethe/item/SpellFocusItem.kt`
-```kotlin
-class SpellFocusItem(settings: Item.Properties) : Item(settings) {
-  override fun useOn(context: UseOnContext): InteractionResult {
-    val player = context.player ?: return InteractionResult.PASS
-    val level = context.level
-    val hand = context.hand
-    return activate(player, level, hand)
-  }
+### M2 — Metrics and stability
 
-  override fun use(level: Level, player: Player, hand: InteractionHand): InteractionResult {
-    return activate(player, level, hand)
-  }
+Implement ξ and μ calculations according to the formulas above as pure
+functions over the tree. Add reading of θ from the attribute. On cast: compute
+ξ → μ, deduct mana, roll drift from φ, and apply the discrete drift effect on
+top of the result. `inspect` shows ξ/μ/φ and the drift chance. This is also
+where the shape of the magnitude cost is fixed (the single open numerical
+solution — approved before implementation).
 
-  private fun activate(player: Player, level: Level, hand: InteractionHand): InteractionResult {
-    val stack = player.getItemInHand(hand)
-    // Look up spell from data component
-    val spell = stack.get(SpellDataComponents.SPELL_COMPONENT)?.spell
-    spell?.let { execute(it, player, level) }
-    return InteractionResult.SUCCESS
-  }
-}
-```
-Register in `ModItems.kt`:
-```kotlin
-val SPELL_FOCUS = registerItem("spell_focus") { SpellFocusItem(it) }
-```
+### M3 — Lexicon and unlock gate
 
-### Step B: Data Component (1–2 hours)
-**File:** `src/main/kotlin/com/dzero/lethe/item/SpellDataComponents.kt`
-```kotlin
-object SpellDataComponents {
-  val SPELL_COMPONENT: DataComponentType<SpellComponent>
-    get() = DataComponents.registerSimple(
-      "lethe:spell",
-      SpellComponent.CODEC
-    )
-}
+Per-world set of unlocked glyphs in server save data, shared by the server.
+Casting an unopened glyph is forbidden with a clear message. Commands for
+unlocking, unlocking everything, and resetting. This is the entire progression
+for v1.
 
-data class SpellComponent(val spell: Spell) {
-  companion object {
-    val CODEC: Codec<SpellComponent> = Codec.record(
-      { SpellComponent(Spell.CODEC.fieldOf("spell").forGetter { it.spell }) },
-      { it.spell }
-    )
-  }
-}
-```
-Use in `SpellFocusItem` to read/write spells via `stack.set(SpellDataComponents.SPELL_COMPONENT, SpellComponent(spell))`.
+### M4 — Focus and storing a sigil on an item
 
-### Step C: Trigger Hooks (2–4 hours)
-**File:** `src/main/kotlin/com/dzero/lethe/event/SpellEvents.kt`
-```kotlin
-object SpellEvents {
-  fun register() {
-    // Melee attack trigger
-    LivingAttackCallback.EVENT.register { source, attacker, _ ->
-      attacker as? Player ?: return@register
-      val level = source.level()
-      val stack = attacker.getItemBySlot(EquipmentSlot.MAINHAND)
-      stack.get(SpellDataComponents.SPELL_COMPONENT)?.let { comp ->
-        SpellRuntime.execute(comp.spell, attacker, level)
-      }
-    }
+A focus item stores spell IR in a data component. Item activation reads the
+component and executes it through the runtime; immediate casting versus writing
+to an item is determined by the presence of the embedding meta-glyph. The type
+of activation is defined by the item.
 
-    // Item use trigger (right-click)
-    UseItemCallback.EVENT.register { player, level, hand ->
-      val stack = player.getItemInHand(hand)
-      stack.get(SpellDataComponents.SPELL_COMPONENT)?.let { comp ->
-        SpellRuntime.execute(comp.spell, player, level)
-        return@register InteractionResult.SUCCESS
-      }
-      InteractionResult.PASS
-    }
-  }
-}
-```
-Register in `Lethe.onInitialize()`:
-```kotlin
-override fun onInitialize() {
-  SpellEvents.register()
-}
-```
+### M5 — Sigil editor (the largest module)
 
-### Step D: Mana System (2–4 hours)
-**File:** `src/main/kotlin/com/dzero/lethe/mana/ManaSystem.kt`
-```kotlin
-object ManaTypes {
-  val ARCANE = ManaType("arcane")
-  val VITAL = ManaType("vital")
-}
+A custom screen with manual rendering (not owo): place circles, nest them
+(nesting = argument), arrange along an arc (application order), drop a glyph
+into a circle, satellite = branch condition. Live readout of ξ/μ/φ/drift chance
+and type-error highlighting directly in the editor. Diagram compilation into IR
+and writing to a focus. A pure frontend on top of the proven core; broken into
+sub-steps: rendering and dragging circles → nesting into a tree → sorting
+clockwise into argument order → compilation. May be postponed indefinitely
+without blocking gameplay.
 
-class ManaAttachment(private val type: ManaType) {
-  fun get(player: LivingEntity): Int { ... }
-  fun set(player: LivingEntity, value: Int) { ... }
-}
-```
-Attach to players/items as needed. Modify spell cost to consume specific mana types.
+### M6 — Unlock sources (design now, implementation later)
 
-### Step E: Spell Editor UI (4–8 hours)
-Build a custom `Screen` with a grid of node blocks. Drag-and-drop to connect nodes, validate graph structure, then save as a `Spell` JSON via `Spell.CODEC`.
+Deciphering as a core mechanic plus secondary channels (dungeons, advancements,
+etc.). All lead into the same unlock mechanism as the command from M3.
+
+### M7 — Network hardening
+
+Casting and drift rolls on the server (determinism and anti-cheat). Sync the set
+of unlocked glyphs to the client for highlighting in the editor. PvP and claim
+logic — later.
 
 ---
 
-## Immediate Next Action
-Tell me which step to start with (A, B, C, D, or E) and I'll create the file immediately.
+## Extensibility
+
+- Mana: one pool in v1, but the mana type is immediately an extensible key — a
+  second pool can be added in code without rewriting.
+- Multiple targets per spell — v2 (the scope model is already ready: multiple
+  top-level target wrappers, each with its own effects).
+- Recursion and self-referential subtrees — v2/v3 (in v1 the tree has finite
+  depth, otherwise drift × recursion creates an uncontrollable ξ explosion).
+
+## Non-goals (for now)
+
+- Shuffling glyph forms between worlds.
+- Transferring any progress between worlds.
+- An active “forgetting” mechanic in the game (Lethe is the initial state, not
+  a process). A possible future amnesia effect that forbids casting when a
+  specific glyph is present is a documented non-goal.
+- PvP balance and claim-aware damage filtering.
+- Overchannel and other ways to spend mana to temporarily raise θ.
+
