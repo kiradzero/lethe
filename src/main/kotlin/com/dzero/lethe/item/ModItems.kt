@@ -15,6 +15,8 @@ object ModItems {
 
   val SUSPICIOUS_SUBSTANCE = register("suspicious_substance", ::Item, Item.Properties())
 
+  val FOCUS = register("focus", ::FocusItem, Item.Properties().stacksTo(1))
+
   private fun <T : Item> register(
       name: String,
       itemFactory: (Item.Properties) -> T,
@@ -31,6 +33,7 @@ object ModItems {
   fun initialize() {
     CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.INGREDIENTS).register { creativeTab ->
       creativeTab.accept(ModItems.SUSPICIOUS_SUBSTANCE)
+      creativeTab.accept(ModItems.FOCUS)
     }
   }
 }

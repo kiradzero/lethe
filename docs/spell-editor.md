@@ -1,0 +1,300 @@
+# Spell Editor — Specification
+
+A node-graph spell editor where the graph is an expression tree rendered as
+circles. The visual layout is purely cosmetic; all semantics live in the tree
+structure and in per-glyph metadata.
+
+---
+
+## 1. Core model
+
+A spell is a **tree** of nodes. There is exactly one **root** node plus a
+constellation of child nodes wired to it. Each node corresponds to one
+sub-expression; the root's inner circle holds the spell's effect(s).
+
+### Node kinds
+
+- **Root node** — drawn as two concentric circles (see §3). Always present,
+  always exactly one. Its inner circle holds an ordered list of *effect* glyphs.
+  The root **always** owns a triangle (target slot), because an effect always
+  needs a subject.
+- **Regular node** — drawn as a single circle. Holds one expression: one *head*
+  glyph plus optional *modifier* glyphs and an optional triangle.
+
+### Slots inside a node
+
+A node can contain three kinds of slot:
+
+1. **Glyph area** (the circle interior text region) — holds one or more glyphs.
+2. **Triangle** (target slot) — optional; holds exactly one *target* glyph
+   (`self`, `area`, …). Present only when the node's glyph needs a subject.
+   The root always has it.
+3. **Sprouted child circles** — see below. Not authored by the user directly.
+
+### Sprouting (this is the central mechanic)
+
+The user **never places child circles manually**. When a glyph is dropped into a
+node, the glyph's metadata declares its required inputs (arity + types). The
+editor immediately **sprouts** one empty child circle per unfilled input,
+connected by a line. The user fills those children, which may themselves sprout
+further children, and so on.
+
+- A node is **closed** when every sprouted input is filled with a
+  type-compatible expression.
+- The spell is **ready** when every node is closed and no empty sprouts remain.
+- Example: dropping `plus` (binary) into a node sprouts two children. Dropping
+  `mul` sprouts two. Dropping `teleport` (needs a `vec3`) sprouts one.
+
+### Connection origin
+
+A connection line starts **from the slot that owns the requirement**, not always
+from the circle body:
+
+- An effect/operation glyph sitting in the circle's glyph area → line starts at
+  the **circle edge**.
+- A target glyph in the triangle that itself needs a parameter (e.g. `area`
+  needs a radius) → line starts at the **triangle**, not the circle.
+
+So in the heal example, the `10` (radius) node connects to the `area` triangle,
+while `minus` connects to the `heal` circle.
+
+---
+
+## 2. Glyph composition and roles
+
+Multiple glyphs can live in one circle's glyph area. Their role is determined
+**entirely by metadata** (already implemented), in two categories:
+
+- **Modifier glyphs** — co-build a *single* expression inside one node. Order
+  among them is **irrelevant**, but completeness is enforced. Example:
+  `get` + `coords` + (triangle:`self`) together mean "get self's coords". `get`
+  is a generic accessor; the accompanying glyph (`coords`, `view_direction`,
+  `health`, `max_health`, …) selects what is read; the triangle supplies the
+  subject.
+  - Missing a required companion is a **compile error**. E.g. `view_direction`
+    in a circle without `get` and without a `self` triangle is invalid — all
+    three are mandatory together.
+- **Effect glyphs** — independently applicable actions. Only meaningful in the
+  **root inner circle**, where they form an **ordered list** (e.g. `heal` then
+  `ignite`). Order is the code application order.
+
+The editor distinguishes "second glyph = second effect" from "second glyph =
+modifier of the first" by reading this metadata kind. No structural disambiguation
+needed.
+
+---
+
+## 3. Root geometry — the double circle
+
+```
+        ┌─ outer circle (open by default; closing it = finalize/save)
+        │   ┌─ gap / "embed slot" — unique to root
+        │   │   ┌─ inner circle (closed; holds ordered effect list)
+        │   │   │      ┌─ triangle (always present on root) = target
+        ▼   ▼   ▼      ▼
+     (  (   (  heal   △self  ) ... ) ... )
+```
+
+- **Inner circle**: closed. Contains the ordered effect glyph list + the root
+  triangle.
+- **Gap** between inner and outer: a structural slot that **only the root has**.
+  - Empty gap → the spell is a **bare castable** (cast directly).
+  - Drop the `embed` meta-glyph + an activation glyph (e.g. `use`) into the gap
+    → the spell becomes **write-to-item** (embedded; triggers on item `use`).
+  - `embed` is a real placeable glyph; it simply lives in this dedicated slot
+    rather than free on the canvas.
+- **Outer circle**: **open (a visible arc gap) while editing**. The user
+  **closes the arc** to finalize the spell. Closing the outer circle is the
+  "save"/commit interaction — there is no separate save button. An open outer
+  circle = work in progress.
+
+---
+
+## 4. Argument order (correctness-critical)
+
+### Source of truth
+
+Order is the **slot index assigned at sprout time** — i.e. which sprouted child
+the user filled. It is **drag-invariant**: moving a circle for readability must
+never change meaning. Do **not** derive argument order from spatial position
+(angle, left/right half), because:
+
+- Both operands of `minus` are `number`; a live type check cannot catch a swap.
+  `minus(current, max)` is type-valid but silently heals negative. Spatial-as-truth
+  produces exactly this silent logic bug.
+- Layout angles are arbitrary (chosen for legibility), so semantics must not
+  depend on them.
+
+### Display of order
+
+- Show an **always-visible ordinal marker** at the point where each child's
+  connection enters its parent: pips (1 dot = arg0/lhs, 2 dots = arg1/rhs) or a
+  small digit.
+- Show this marker **only for glyphs flagged non-commutative** in metadata
+  (`minus`, `div`, the `teleport` vector input, …). Commutative glyphs (`plus`,
+  `mul`) render no marker. This keeps the canvas almost marker-free — in the heal
+  example only `minus` is annotated.
+- **Hover** on a connection reveals the full role name (e.g. `lhs`/`rhs`,
+  `minuend`/`subtrahend`). Hover is a secondary layer, never the only signal.
+- Sprout stubs **may** appear in canonical clock positions as a hint (arg0 at
+  top, then clockwise) with a faint "home" ghost, but home position is purely
+  cosmetic and carries no meaning.
+
+### Effect order in the root
+
+The same ordinal mechanism applies recursively to the ordered effect list in the
+root inner circle (`heal` before `ignite`). With no timer/await system yet, all
+effects apply simultaneously from the player's view, so order is currently
+cosmetic — but it is stored, and the same ordinal display/source-of-truth should
+be reused once timers land. One ordering mechanism for both arguments and effects.
+
+---
+
+## 5. Validation — live
+
+Type checking runs **live** as the user edits, not deferred to commit.
+
+- Each sprouted input has a declared type (`teleport` wants `vec3`, `mul` wants
+  `number`, `heal` magnitude wants `number`, `area` wants a radius `number`, …).
+  A node's input is satisfied only when the child expression returns a
+  compatible type.
+- Required-companion rules (§2) are checked live: a modifier without its
+  mandatory partners is flagged immediately.
+- Closing the outer circle should be blocked (or warn) while any node is open,
+  any sprout empty, or any type mismatch exists.
+
+---
+
+## 6. Worked examples (use as fixtures / acceptance tests)
+
+### Example A — AoE heal for missing health
+
+"Heal every entity within radius 10 by (max_health − current_health)."
+
+- Root: inner circle effect = `heal`; root triangle = `area`; `area` triangle
+  connects to a `10` node (radius).
+- `heal` magnitude input connects to a `minus` node (non-commutative → ordinal
+  markers shown).
+  - `minus` arg0 (lhs/minuend) = a node with `get` + `max_health` + triangle
+    `self`.
+  - `minus` arg1 (rhs/subtrahend) = a node with `get` + `health` + triangle
+    `self`.
+- Second effect added later: `ignite` for 5 seconds → `ignite` is a second entry
+  in the root's ordered effect list, with a `5` node as its duration input.
+- Gap contains `embed` + `use` → write-to-item.
+
+### Example B — directional self-teleport
+
+"Teleport self 10 blocks along view direction."
+
+Authoring trace (illustrates sprouting order):
+
+1. Editor opens: outer arc (open) + inner circle + central triangle only.
+2. Put `self` in the triangle (teleport acts on me).
+3. Drop `teleport` into the inner circle → it sprouts **one** empty child (needs
+   a `vec3`).
+4. Into that child drop `plus` → sprouts two children, a and b.
+5. Child a: drop `get` + `coords` + triangle `self` → "self's coords". Closed.
+6. Child b: drop `mul` → sprouts b1, b2.
+   - b1: `10`.
+   - b2: `get` + `view_direction` + triangle `self`.
+7. All nodes closed, no empty sprouts → spell ready.
+8. To reuse it: drop `embed` + `use` into the gap, then close the outer circle.
+
+---
+
+## 7. Implementation checklist
+
+- [ ] Tree data model: node = { glyphs[], triangle?, inputs[] }; inputs carry a
+      fixed index (sprout order) = argument source of truth.
+- [ ] Glyph metadata drives: arity + input types, commutative flag, role kind
+      (effect | modifier | head | target | meta), required-companion sets.
+- [ ] Auto-sprout empty child circles on glyph drop; auto-prune on glyph removal.
+- [ ] Connection origin = owning slot (circle edge vs triangle).
+- [ ] Root double-circle with: inner effect list, gap/embed slot, open outer arc;
+      closing the arc = finalize, gated on full validation.
+- [ ] Live type checker + companion-completeness checker; inline error markers.
+- [ ] Ordinal markers on connections, rendered only for non-commutative parents;
+      hover tooltips with role names.
+- [ ] Drag = layout only; never mutates semantics.
+- [ ] Example A and Example B reproducible as the two test fixtures.
+
+---
+
+# Conditions — Addendum
+
+Two distinct condition types. Do not conflate them.
+
+## Type 1 — Spell-level gate (cost modifier)
+
+Attached to the **root node only**, in a dedicated slot separate from the gap
+(embed slot) and the inner circle.
+
+**Semantics**: a boolean predicate that gates the entire spell. If the condition
+is false at cast time, the spell does not fire. Because the spell is less
+universal, each condition attached reduces its mana/resource cost — this feeds
+the ξ selectivity term in M2 cost calculation. Multiple conditions stack
+(all must be true; each one further reduces cost).
+
+**Glyphs**: built-in contextual predicates with no inputs. Examples: `if_night`,
+`if_low_health`, `if_raining`. They return nothing to the graph — they are pure
+gates. Metadata role = `SPELL_CONDITION`, returns = `BOOL`, arity = 0 (no
+sprouted children).
+
+**Visual**: a dedicated attachment ring or tab on the root outer circle, visually
+distinct from the gap. The user drops one or more `SPELL_CONDITION` glyphs there.
+Order among them is irrelevant (all are ANDed). The cost reduction indicator
+should update live as conditions are added/removed.
+
+**Model field**: `root.spell_conditions: GlyphId[]`
+
+## Type 2 — Programmatic condition node (bool expression)
+
+A regular single-circle node in the tree, like any other node. Returns `BOOL`.
+Can be used anywhere a `BOOL` value is accepted — e.g. as input to an effect
+that conditionally applies, or composed into larger boolean expressions.
+
+**Arity**: exactly 3 children, sprouted in this order:
+
+| Index | Role | Type | Notes |
+|-------|------|------|-------|
+| 0 | lhs (a) | any comparable type | left operand |
+| 1 | operator | `COMPARE_OP` | a literal operator glyph: `>`, `<`, `=`, `>=`, `<=`, `in` |
+| 2 | rhs (b) | same type as lhs | right operand |
+
+**Operator child**: `COMPARE_OP` glyphs are literals — they have no further
+inputs (arity = 0). They are non-numeric so ordinal markers are not needed on
+their connection, but the parent `condition` node IS non-commutative (lhs ≠ rhs
+for `>`, `<`, `in`), so ordinal markers on the lhs and rhs connections are
+**required**. The operator slot (index 1) should be visually distinct (e.g.
+smaller circle, or diamond) to signal it holds an operator, not a value.
+
+**Metadata**: role = `HEAD`, returns = `BOOL`, arity = 3, non-commutative = true.
+
+**Composability**: because it returns `BOOL`, it can be:
+- An input to another `condition` node (boolean logic via `and`/`or` glyphs if
+  those exist, or nested comparisons).
+- An input to any effect glyph that accepts a `BOOL` guard parameter.
+- NOT usable as a `SPELL_CONDITION` (Type 1) — those are root-only
+  zero-arity gates, not graph nodes.
+
+## M2 / ξ impact
+
+Type 1 conditions are the **only** ones that affect ξ selectivity. Type 2
+conditions are ordinary value nodes; they affect cost only through normal
+complexity pricing (node count, depth), not through selectivity.
+
+When computing ξ: count the number of `SPELL_CONDITION` glyphs in
+`root.spell_conditions`. Each one contributes a selectivity factor. Type 2
+`condition` nodes in the tree do not contribute to ξ.
+
+## Validation rules (live)
+
+- `SPELL_CONDITION` glyphs may only be placed in `root.spell_conditions`. Placing
+  them in a regular circle is a type error.
+- `COMPARE_OP` glyphs may only be placed in the operator slot (index 1) of a
+  `condition` node. Placing them elsewhere is a type error.
+- lhs and rhs of a `condition` node must have compatible comparable types (live
+  check). `in` operator additionally requires rhs to be a collection/range type.
+- A `condition` node is closed only when all three child slots are filled and
+  type-compatible.

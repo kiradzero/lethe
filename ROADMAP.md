@@ -241,14 +241,45 @@ of activation is defined by the item.
 
 ### M5 — Sigil editor (the largest module)
 
-A custom screen with manual rendering (not owo): place circles, nest them
-(nesting = argument), arrange along an arc (application order), drop a glyph
-into a circle, satellite = branch condition. Live readout of ξ/μ/φ/drift chance
-and type-error highlighting directly in the editor. Diagram compilation into IR
-and writing to a focus. A pure frontend on top of the proven core; broken into
-sub-steps: rendering and dragging circles → nesting into a tree → sorting
-clockwise into argument order → compilation. May be postponed indefinitely
-without blocking gameplay.
+Full editor spec: `docs/spell-editor.md`. The editor is a node-graph where the
+graph is an expression tree drawn as circles; layout is purely cosmetic and all
+semantics live in the tree plus per-glyph metadata. The central mechanic is
+**sprouting**: the user drops a glyph, its metadata's arity+input-types
+auto-sprout exactly the empty child circles it needs, recursively, until every
+node is closed (all inputs filled with type-compatible expressions). Argument
+order is the **slot index assigned at sprout time**, never spatial position —
+dragging is layout-only and must not change meaning; ordinal pips are shown only
+for non-commutative parents. Each node may carry a **triangle** target slot
+(`self`/`area`/…); the root always has one. The root is a **double circle**:
+inner = ordered effect list + triangle, the gap between inner and outer = the
+embed slot (`embed` + activation → write-to-item), and the outer arc is **open
+while editing — closing it is the commit**, gated on full live validation
+(type + required-companion checks). Live ξ/μ/φ/drift readout throughout. Glyphs
+drawn with line primitives (bespoke art later).
+
+This is **not** a pure frontend on the current IR: the spec needs a richer glyph
+metadata model than M0 shipped, so M5 extends the backend first, keeping the
+"backend before UI" discipline by proving the richer IR through the console
+before any pixel is drawn. Sub-steps:
+
+- **M5.0** — glyph metadata model: typed value inputs (`number`, `vec3`) beyond
+  the coarse glyph type, return types, a commutative flag, a role kind
+  (effect|modifier|head|target|meta), and required-companion sets. Extend
+  `GlyphDef`/`GlyphRegistry`.
+- **M5.1** — new glyphs and a `vec3` value type: the `get` accessor family
+  (`coords`, `view_direction`, `health`, `max_health`), `minus`/`div`, and a
+  vec3-typed `teleport`. Extend the compiler's expression evaluator. Done when
+  Examples A and B from the spec compile and run from `/cast` as S-expr fixtures.
+- **M5.2** — editor Screen scaffold + render spike (verify the MC 26.x line/arc
+  GUI primitives with javap before committing to a rendering approach).
+- **M5.3+** — sprouting, triangle slots, slot-index argument order with ordinal
+  pips, live validation, the double-circle with outer-arc commit; then the
+  **casting paper** (on-use editor that casts and is consumed only on success),
+  then the **spellbook** (full editor holding many named spells, no casting,
+  shows discovered glyphs). Copy a spell from the spellbook onto an item (e.g. a
+  focus) is later.
+
+May be postponed indefinitely without blocking gameplay.
 
 ### M6 — Unlock sources (design now, implementation later)
 

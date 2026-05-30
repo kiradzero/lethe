@@ -1,0 +1,59 @@
+package com.dzero.lethe.spell.runtime
+
+import com.dzero.lethe.spell.compiler.CompiledSigil
+import net.minecraft.util.RandomSource
+
+// Discrete drift, selected by the φ band once a drift roll has fired (P(drift) decides whether
+// it fires; this decides what kind). Pure over the tree + an injected RandomSource so the server
+// stays authoritative and deterministic for a given seed.
+object Drift {
+
+    enum class Tier { NONE, MINOR, MODERATE, SEVERE }
+
+    // sigil: magnitude-shifted spell to actually cast; misfired: drop the cast entirely;
+    // casterDebuff: SEVERE tier additionally punishes the caster (applied by SpellCaster).
+    data class Result(
+        val tier: Tier,
+        val sigil: CompiledSigil,
+        val misfired: Boolean,
+        val casterDebuff: Boolean,
+    )
+
+    // Band thresholds (tunable). NONE is unreachable here because the caller only invokes apply()
+    // after a positive P(drift) roll; kept for completeness and the "φ very high" path.
+    fun tierFor(phi: Double): Tier = when {
+        phi.isInfinite() -> Tier.NONE
+        phi >= 0.20 -> Tier.MINOR
+        phi >= 0.12 -> Tier.MODERATE
+        else -> Tier.SEVERE
+    }
+
+    fun apply(sigil: CompiledSigil, tier: Tier, rng: RandomSource): Result {
+        val (center, half, misfireChance, debuff) = profile(tier)
+        if (tier == Tier.NONE)
+            return Result(Tier.NONE, sigil, misfired = false, casterDebuff = false)
+
+        val misfired = misfireChance > 0.0 && rng.nextDouble() < misfireChance
+        // Magnitude factor jittered within [center−half, center+half].
+        val factor = (center + (rng.nextDouble() * 2.0 - 1.0) * half).coerceIn(0.0, 1.0)
+        return Result(tier, scaleMagnitudes(sigil, factor), misfired, debuff)
+    }
+
+    private data class Profile(
+        val center: Double, val half: Double, val misfireChance: Double, val debuff: Boolean,
+    )
+
+    private fun profile(tier: Tier): Profile = when (tier) {
+        Tier.NONE     -> Profile(1.0, 0.0, 0.0, false)
+        Tier.MINOR    -> Profile(0.7, 0.1, 0.0, false)
+        Tier.MODERATE -> Profile(0.5, 0.1, 0.25, false)
+        Tier.SEVERE   -> Profile(0.3, 0.1, 0.5, true)
+    }
+
+    private fun scaleMagnitudes(sigil: CompiledSigil, factor: Double): CompiledSigil {
+        val t = sigil.target
+        return CompiledSigil(
+            t.copy(effects = t.effects.map { it.copy(magnitude = it.magnitude * factor) }),
+        )
+    }
+}

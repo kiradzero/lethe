@@ -1,6 +1,5 @@
 package com.dzero.lethe.client
 
-import com.dzero.lethe.client.gui.SpellEditorScreen
 import com.mojang.blaze3d.platform.InputConstants
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
@@ -14,10 +13,11 @@ object LetheClient : ClientModInitializer {
   private val CATEGORY =
       KeyMapping.Category.register(Identifier.fromNamespaceAndPath("lethe", "custom_category"))
 
-  private val openScreenKey =
+  // Keybinding reserved for the sigil editor (M5); no-op until then.
+  private val openEditorKey =
       KeyMappingHelper.registerKeyMapping(
           KeyMapping(
-              "key.lethe.open_example_screen",
+              "key.lethe.open_sigil_editor",
               InputConstants.Type.KEYSYM,
               GLFW.GLFW_KEY_G,
               CATEGORY,
@@ -25,9 +25,9 @@ object LetheClient : ClientModInitializer {
       )
 
   override fun onInitializeClient() {
-    ClientTickEvents.END_CLIENT_TICK.register { client ->
-      while (openScreenKey.consumeClick()) {
-        client.setScreen(SpellEditorScreen())
+    ClientTickEvents.END_CLIENT_TICK.register { _ ->
+      while (openEditorKey.consumeClick()) {
+        // TODO M5: open sigil editor screen
       }
     }
   }

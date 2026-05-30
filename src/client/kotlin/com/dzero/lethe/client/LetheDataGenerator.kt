@@ -45,6 +45,18 @@ class ModRecipeProvider(
             .define('A', Items.AMETHYST_SHARD)
             .unlockedBy("has_glowstone", has(Items.GLOWSTONE_DUST))
             .save(output)
+
+        ShapedRecipeBuilder.shaped(
+                registries.lookupOrThrow(Registries.ITEM),
+                RecipeCategory.TOOLS,
+                ModItems.FOCUS,
+            )
+            .pattern("I")
+            .pattern("I")
+            .pattern("I")
+            .define('I', Items.IRON_INGOT)
+            .unlockedBy("has_iron", has(Items.IRON_INGOT))
+            .save(output)
       }
     }
   }

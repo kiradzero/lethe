@@ -3,7 +3,8 @@
 	"package": "com.dzero.lethe.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"mixins": [
-		"ExampleMixin"
+		"ExampleMixin",
+		"PlayerAttributesMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1
