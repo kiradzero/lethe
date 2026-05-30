@@ -262,22 +262,27 @@ metadata model than M0 shipped, so M5 extends the backend first, keeping the
 "backend before UI" discipline by proving the richer IR through the console
 before any pixel is drawn. Sub-steps:
 
-- **M5.0** — glyph metadata model: typed value inputs (`number`, `vec3`) beyond
+- **M5.0** ✅ — glyph metadata model: typed value inputs (`number`, `vec3`) beyond
   the coarse glyph type, return types, a commutative flag, a role kind
-  (effect|modifier|head|target|meta), and required-companion sets. Extend
+  (effect|modifier|head|target|meta), and required-companion sets. Extends
   `GlyphDef`/`GlyphRegistry`.
-- **M5.1** — new glyphs and a `vec3` value type: the `get` accessor family
+- **M5.1** ✅ — new glyphs and a `vec3` value type: the `get` accessor family
   (`coords`, `view_direction`, `health`, `max_health`), `minus`/`div`, and a
-  vec3-typed `teleport`. Extend the compiler's expression evaluator. Done when
-  Examples A and B from the spec compile and run from `/cast` as S-expr fixtures.
-- **M5.2** — editor Screen scaffold + render spike (verify the MC 26.x line/arc
-  GUI primitives with javap before committing to a rendering approach).
-- **M5.3+** — sprouting, triangle slots, slot-index argument order with ordinal
-  pips, live validation, the double-circle with outer-arc commit; then the
-  **casting paper** (on-use editor that casts and is consumed only on success),
-  then the **spellbook** (full editor holding many named spells, no casting,
-  shows discovered glyphs). Copy a spell from the spellbook onto an item (e.g. a
-  focus) is later.
+  vec3-typed `teleport`. Replaced compile-time scalar folding with a typed,
+  runtime-evaluated `Expr` IR (polymorphic arithmetic). Examples A and B compile and run from `/cast`.
+- **M5.2** ✅ — editor Screen scaffold + render spike. MC 26.x GUI is retained-mode with no
+  native curves, so shapes are line-segments of rotated `fill` quads; per-point wobble. Opened by **G**.
+- **M5.3** — the full editor, in sub-steps:
+  - **.1** ✅ editor authoring tree (`spell/editor/`, separate from `SigilNode`) + sprouting +
+    `toSigilNode()`; proven headless via `/lethe editortest`.
+  - **.2** ✅ model-driven rendering (connection-origin rule, pips on non-commutative).
+  - **.3** ✅ layout: positions in a client view layer, decaying-drag (neighbours trail by graph
+    distance), Shift-drag = rigid subtree.
+  - **.4** glyph palette + drag-drop into slots (live sprouting) + hit-testing.
+  - **.5** live type/companion validation + inline markers, gating the outer-arc commit.
+  - **.6** commit: close outer arc → minimal submit packet → server compile + cast/store.
+  - **.7** **casting paper** (on-use editor that casts, consumed only on success); then the
+    **spellbook** (full editor, many named spells, no casting). Spellbook→item copy is later.
 
 May be postponed indefinitely without blocking gameplay.
 

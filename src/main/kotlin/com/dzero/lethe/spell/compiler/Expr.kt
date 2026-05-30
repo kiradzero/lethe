@@ -1,0 +1,66 @@
+package com.dzero.lethe.spell.compiler
+
+import com.dzero.lethe.spell.glyph.ValueType
+
+/**
+ * A runtime-evaluated, typed value expression. Replaces M0–M4 compile-time scalar folding so
+ * accessor-based magnitudes (e.g. `max_health − health`) and vec3 destinations can read live
+ * entity state at cast time. [type] is authoritative and checked live by [SigilCompiler].
+ *
+ * Arithmetic is polymorphic: `plus`/`minus` combine two same-typed operands; `mul`/`div` scale a
+ * vec3 by a scalar — so its result [type] is resolved by the compiler from operand types, not by
+ * the (fixed NUMBER) glyph slot metadata.
+ */
+sealed class Expr {
+    abstract val type: ValueType
+
+    data class Num(val value: Double) : Expr() {
+        override val type get() = ValueType.NUMBER
+    }
+
+    enum class Op { PLUS, MINUS, MUL, DIV }
+
+    data class Arith(val op: Op, val lhs: Expr, val rhs: Expr, override val type: ValueType) : Expr()
+
+    /** Reads a property of [subject]; [type] mirrors the selector glyph's return type. */
+    data class Read(val property: Property, val subject: Subject, override val type: ValueType) : Expr()
+
+    enum class Property { COORDS, VIEW_DIRECTION, HEALTH, MAX_HEALTH }
+
+    /** Resolved from the accessor's subject (triangle) target glyph: `self` → caster, `single` → look target. */
+    enum class Subject { CASTER, LOOK }
+
+    /** The compile-time constant this expr folds to, or null if it depends on runtime state / is not scalar. */
+    fun constValue(): Double? = when (this) {
+        is Num -> value
+        is Read -> null
+        is Arith -> {
+            if (type != ValueType.NUMBER) null
+            else {
+                val a = lhs.constValue() ?: return null
+                val b = rhs.constValue() ?: return null
+                val r = when (op) {
+                    Op.PLUS -> a + b
+                    Op.MINUS -> a - b
+                    Op.MUL -> a * b
+                    Op.DIV -> if (b == 0.0) return null else a / b
+                }
+                if (r.isFinite()) r else null
+            }
+        }
+    }
+
+    fun describe(): String = when (this) {
+        is Num -> if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
+        is Arith -> "(${lhs.describe()} ${op.symbol} ${rhs.describe()})"
+        is Read -> "${property.name.lowercase()}(${subject.name.lowercase()})"
+    }
+}
+
+private val Expr.Op.symbol: String
+    get() = when (this) {
+        Expr.Op.PLUS -> "+"
+        Expr.Op.MINUS -> "-"
+        Expr.Op.MUL -> "*"
+        Expr.Op.DIV -> "/"
+    }

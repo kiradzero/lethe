@@ -17,6 +17,9 @@ javap -cp "$CP" net.minecraft.world.entity.LivingEntity | grep -i getAttributeVa
 itself lives under `.gradle/loom-cache/minecraftMaven/.../minecraft-common-*.jar`.
 For Fabric API classes, grep the jars on the classpath (`unzip -l "$f" | grep ...`).
 
+The LSP script omits **client-only** classes — for GUI/client APIs javap directly against the
+loom-cache jars: `CP="$(find .gradle/loom-cache -name 'minecraft-common-*.jar' ! -name '*-sources.jar'):$(find .gradle/loom-cache -name 'minecraft-clientOnly-*.jar' ! -name '*-sources.jar')"`.
+
 ## MC 26.x API facts already confirmed (don't re-derive)
 
 - Day/night: `Level.isNight()` is gone. Use `level.getOverworldClockTime() % 24000L >= 13000L`.
@@ -30,6 +33,17 @@ For Fabric API classes, grep the jars on the classpath (`unzip -l "$f" | grep ..
 - From a Kotlin `object`, Java sees `Foo.INSTANCE.getBar()`; a Kotlin `val bar` → `getBar()`.
 - Monotonic tick count: `serverLevel.server.tickCount` (no `Level.getGameTime()` in 26.x).
 - `CommandSourceStack.level` is already `ServerLevel` — no cast/null-check needed.
+- GUI is **retained-mode**: a `Screen` overrides `extractRenderState(GuiGraphicsExtractor, mx, my, partialTick)`
+  (no immediate-mode `render`); it runs every frame. `GuiGraphicsExtractor` draws only axis-aligned
+  `fill`/`fillGradient`/`outline`/`horizontalLine`/`verticalLine`, textured `blit`, and `pose()`
+  (`Matrix3x2fStack` with translate/scale/**rotate**) — no native circle/arc/diagonal/triangle, so
+  those are built from thin rotated `fill` quads (`client/editor/CanvasRenderer`).
+- Text in a Screen: `g.textRenderer().accept(TextAlignment.CENTER, x, y, Component)`; `font`/`width` on `Screen.font`.
+- Input is event-objects: `keyPressed(KeyEvent)`, `mouseClicked(MouseButtonEvent, Boolean)`,
+  `mouseDragged(MouseButtonEvent, dragX, dragY)` (the two doubles are the per-event delta),
+  `mouseReleased(MouseButtonEvent)`; `MouseButtonEvent` record has `x()`/`y()`/`button()`/`modifiers()`.
+- Keybind: `net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper.registerKeyMapping(KeyMapping(...))`;
+  `KeyMapping.Category.MISC` (or `register(Identifier)`). No client wall-clock helper — use `System.currentTimeMillis()`.
 
 ## Architecture (so you don't re-read every file)
 
@@ -37,11 +51,20 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
 `CompiledSigil` (typed scopes) → `SpellCaster` → `SigilRuntime` (effect executor).
 
 - `spell/glyph/` — `GlyphRegistry` is the v1 dictionary. `GlyphDef.xi` is overloaded by type:
-  EFFECT=base weight, TARGET=breadth, CONDITION=selectivity (sel_c), TECHNICAL=0.
-- `spell/metrics/SpellMetrics` — pure ξ/μ/φ/P(drift). All constants in `Tuning`.
+  EFFECT=base weight, TARGET=breadth, CONDITION=selectivity (sel_c), TECHNICAL=0. Editor metadata:
+  `inputs` (typed sprouted slots), `returns`, `commutative`, `subject`, `companionOf`/`requiresCompanion`.
+- `spell/compiler/Expr` — typed runtime-evaluated value expression (`Num`/`Arith`/`Read`), replaced
+  M0–M4 compile-time scalar folding (M5.1). `CompiledEffect.args`/`CompiledTarget.radius` are `Expr`;
+  `SigilRuntime` evaluates them per cast. Arithmetic is polymorphic (vec3 inferred from operands).
+- `spell/metrics/SpellMetrics` — pure ξ/μ/φ/P(drift). All constants in `Tuning`. Magnitude pricing
+  folds constant `Expr`s; dynamic (accessor-based) ones contribute 0 for now.
 - `spell/runtime/` — `ManaPool` (transient, lazy tick regen), `Drift` (pure over tree + RandomSource),
-  `SpellCaster` (orchestration), `SigilRuntime` (pure executor), `SpellContext`.
+  `SpellCaster` (orchestration), `SigilRuntime` (pure executor + `Expr` evaluator), `SpellContext`.
 - `spell/attribute/ModAttributes` — `THETA`, `MANA_MAX`. Attached via `mixin/PlayerAttributesMixin`.
+- `spell/editor/` — the editor's *pure mutable* authoring tree (`Node`/`GlyphInstance`/`Slot`/`RootNode`
+  + sprouting; `toSigilNode()` lowers to `SigilNode`). Separate from `SigilNode`; positions never touch it.
+- `client/editor/` — the Screen (`SpellEditorScreen`, opened by the **G** keybind), line-primitive
+  `CanvasRenderer`, `EditorRenderer` (draws the model), `EditorLayout` (positions + decaying-drag).
 - Commands: `/cast` (player-only), `/inspect` (anywhere) in `command/SpellCommands`.
 
 Parser gotcha: `SigilParser.Result` must be a direct nested class, NOT inside the companion
@@ -55,13 +78,15 @@ object — Kotlin can't resolve companion-nested types in `is` checks.
 
 ## Roadmap status
 
-M0 (typed IR) + M1 (compiler/runtime/commands) + M2 (metrics/mana/drift) +
-M3 (per-world unlock gate) done.
-Next: M4 (focus item + data component), M5 (editor UI).
+M0–M3 (IR, compiler/runtime/commands, metrics/mana/drift, unlock gate), M4 (focus item),
+M5.0 (glyph metadata), M5.1 (typed `Expr` IR + accessors + vec3 teleport), M5.2 (editor render
+spike), M5.3.1 (editor model + `toSigilNode`), M5.3.2 (model-driven render), M5.3.3 (layout + drag)
+all done & verified. **Next: M5.3.4** — glyph palette + drag-drop into slots (live sprouting) + hit-testing;
+then M5.3.5 live validation, M5.3.6 commit (close arc → submit packet → server compile), M5.3.7 casting-paper item.
 
 M3 notes: `spell/lexicon/Lexicon` is a `SavedData` (26.x codec-based `SavedDataType`,
 stored in `server.overworld().dataStorage`) holding the per-world unlocked glyph-id
 set, shared by the server. `/cast` gates on the raw parsed `SigilNode` tree *after*
 compile (so unknown-glyph/arity errors report first, and technical glyphs that fold
 into scalars are still gated). `/lethe unlock <glyph>|all`, `/lethe reset`,
-`/lethe lexicon` (gamemaster-gated) manage it — the single unlock mechanism M6 funnels into.
+`/lethe lexicon`, `/lethe editortest` (gamemaster-gated) manage it / prove the editor model.

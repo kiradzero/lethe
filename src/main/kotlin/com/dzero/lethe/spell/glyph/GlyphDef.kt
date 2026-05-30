@@ -18,8 +18,8 @@ package com.dzero.lethe.spell.glyph
  *  - [companionOf] this MODIFIER satisfies the named companion category.
  *  - [requiresCompanion] the node is invalid without exactly one glyph whose [companionOf] matches.
  *
- * [argTypes] and [returnKind] are the legacy M0–M4 fields the compiler still consumes; [inputs]
- * and [returns] supersede them and the compiler migrates onto them in M5.1.
+ * [returnKind] is the legacy discriminator the compiler still reads to spot META (embed) and
+ * ACTIVATION glyphs; all effect/value typing now flows through [inputs]/[returns] (M5.1).
  */
 data class GlyphDef(
     val id: String,
@@ -32,7 +32,6 @@ data class GlyphDef(
     val subject: Boolean = false,
     val companionOf: String? = null,
     val requiresCompanion: String? = null,
-    val argTypes: List<GlyphType> = emptyList(),
     val returnKind: GlyphReturnKind? = null,
     val description: String = "",
 )

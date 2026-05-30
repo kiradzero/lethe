@@ -10,19 +10,18 @@ object GlyphRegistry {
 
     val SELF = register(GlyphDef(
         id = id("self"), type = GlyphType.TARGET, role = GlyphRole.TARGET, returns = ValueType.ENTITY,
-        xi = 1.0, returnKind = GlyphReturnKind.SCOPE, argTypes = listOf(GlyphType.EFFECT),
+        xi = 1.0, returnKind = GlyphReturnKind.SCOPE,
         description = "Applies to the caster",
     ))
     val SINGLE = register(GlyphDef(
         id = id("single"), type = GlyphType.TARGET, role = GlyphRole.TARGET, returns = ValueType.ENTITY,
-        xi = 1.5, returnKind = GlyphReturnKind.SCOPE, argTypes = listOf(GlyphType.EFFECT),
+        xi = 1.5, returnKind = GlyphReturnKind.SCOPE,
         description = "Applies to the entity the caster is looking at",
     ))
     val AREA = register(GlyphDef(
         id = id("area"), type = GlyphType.TARGET, role = GlyphRole.TARGET, returns = ValueType.ENTITY,
         xi = 3.0, returnKind = GlyphReturnKind.SCOPE,
         inputs = listOf(InputSlot(ValueType.NUMBER, "radius")),
-        argTypes = listOf(GlyphType.EFFECT, GlyphType.TECHNICAL),
         description = "Applies to all entities within radius",
     ))
 
@@ -32,35 +31,34 @@ object GlyphRegistry {
     val HEAL = register(GlyphDef(
         id = id("heal"), type = GlyphType.EFFECT, role = GlyphRole.EFFECT, returns = ValueType.NONE,
         xi = 1.0, returnKind = GlyphReturnKind.VOID,
-        inputs = listOf(InputSlot(ValueType.NUMBER, "magnitude")), argTypes = listOf(GlyphType.TECHNICAL),
+        inputs = listOf(InputSlot(ValueType.NUMBER, "magnitude")),
         description = "Restores health",
     ))
     val DAMAGE = register(GlyphDef(
         id = id("damage"), type = GlyphType.EFFECT, role = GlyphRole.EFFECT, returns = ValueType.NONE,
         xi = 1.5, returnKind = GlyphReturnKind.VOID,
-        inputs = listOf(InputSlot(ValueType.NUMBER, "magnitude")), argTypes = listOf(GlyphType.TECHNICAL),
+        inputs = listOf(InputSlot(ValueType.NUMBER, "magnitude")),
         description = "Deals damage",
     ))
     val IGNITE = register(GlyphDef(
         id = id("ignite"), type = GlyphType.EFFECT, role = GlyphRole.EFFECT, returns = ValueType.NONE,
         xi = 0.8, returnKind = GlyphReturnKind.VOID,
-        inputs = listOf(InputSlot(ValueType.NUMBER, "seconds")), argTypes = listOf(GlyphType.TECHNICAL),
+        inputs = listOf(InputSlot(ValueType.NUMBER, "seconds")),
         description = "Sets target on fire",
     ))
     val SLOW = register(GlyphDef(
         id = id("slow"), type = GlyphType.EFFECT, role = GlyphRole.EFFECT, returns = ValueType.NONE,
         xi = 0.8, returnKind = GlyphReturnKind.VOID,
-        inputs = listOf(InputSlot(ValueType.NUMBER, "duration")), argTypes = listOf(GlyphType.TECHNICAL),
+        inputs = listOf(InputSlot(ValueType.NUMBER, "duration")),
         description = "Applies slowness",
     ))
     val SPEED = register(GlyphDef(
         id = id("speed"), type = GlyphType.EFFECT, role = GlyphRole.EFFECT, returns = ValueType.NONE,
         xi = 1.0, returnKind = GlyphReturnKind.VOID,
-        inputs = listOf(InputSlot(ValueType.NUMBER, "duration")), argTypes = listOf(GlyphType.TECHNICAL),
+        inputs = listOf(InputSlot(ValueType.NUMBER, "duration")),
         description = "Applies a speed impulse",
     ))
-    // teleport: inputs declare a VEC3 destination (editor), but argTypes stays empty so M0–M4
-    // casting behaviour (teleport to look position) is unchanged until M5.1 wires the vec3 input.
+    // teleport consumes a VEC3 destination expression (M5.1); a bare teleport is an arity error.
     val TELEPORT = register(GlyphDef(
         id = id("teleport"), type = GlyphType.EFFECT, role = GlyphRole.EFFECT, returns = ValueType.NONE,
         xi = 2.0, returnKind = GlyphReturnKind.VOID,
@@ -81,7 +79,7 @@ object GlyphRegistry {
     val IF_LOW_HEALTH = register(GlyphDef(
         id = id("if_low_health"), type = GlyphType.CONDITION, role = GlyphRole.SPELL_CONDITION, returns = ValueType.BOOL,
         xi = 0.8, returnKind = GlyphReturnKind.GATE,
-        inputs = listOf(InputSlot(ValueType.NUMBER, "threshold")), argTypes = listOf(GlyphType.TECHNICAL),
+        inputs = listOf(InputSlot(ValueType.NUMBER, "threshold")),
         description = "Gates the spell; passes when caster HP is below threshold",
     ))
     val IF_SNEAKING = register(GlyphDef(
@@ -114,28 +112,24 @@ object GlyphRegistry {
         id = id("plus"), type = GlyphType.TECHNICAL, role = GlyphRole.VALUE, returns = ValueType.NUMBER,
         xi = 0.0, returnKind = GlyphReturnKind.SCALAR, commutative = true,
         inputs = listOf(InputSlot(ValueType.NUMBER, "a"), InputSlot(ValueType.NUMBER, "b")),
-        argTypes = listOf(GlyphType.TECHNICAL, GlyphType.TECHNICAL),
         description = "Adds two numbers",
     ))
     val MINUS = register(GlyphDef(
         id = id("minus"), type = GlyphType.TECHNICAL, role = GlyphRole.VALUE, returns = ValueType.NUMBER,
         xi = 0.0, returnKind = GlyphReturnKind.SCALAR,
         inputs = listOf(InputSlot(ValueType.NUMBER, "minuend"), InputSlot(ValueType.NUMBER, "subtrahend")),
-        argTypes = listOf(GlyphType.TECHNICAL, GlyphType.TECHNICAL),
         description = "Subtracts the second number from the first",
     ))
     val MUL = register(GlyphDef(
         id = id("mul"), type = GlyphType.TECHNICAL, role = GlyphRole.VALUE, returns = ValueType.NUMBER,
         xi = 0.0, returnKind = GlyphReturnKind.SCALAR, commutative = true,
         inputs = listOf(InputSlot(ValueType.NUMBER, "a"), InputSlot(ValueType.NUMBER, "b")),
-        argTypes = listOf(GlyphType.TECHNICAL, GlyphType.TECHNICAL),
         description = "Multiplies two numbers",
     ))
     val DIV = register(GlyphDef(
         id = id("div"), type = GlyphType.TECHNICAL, role = GlyphRole.VALUE, returns = ValueType.NUMBER,
         xi = 0.0, returnKind = GlyphReturnKind.SCALAR,
         inputs = listOf(InputSlot(ValueType.NUMBER, "dividend"), InputSlot(ValueType.NUMBER, "divisor")),
-        argTypes = listOf(GlyphType.TECHNICAL, GlyphType.TECHNICAL),
         description = "Divides the first number by the second",
     ))
 

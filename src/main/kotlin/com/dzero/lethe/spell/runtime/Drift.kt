@@ -1,6 +1,8 @@
 package com.dzero.lethe.spell.runtime
 
 import com.dzero.lethe.spell.compiler.CompiledSigil
+import com.dzero.lethe.spell.compiler.Expr
+import com.dzero.lethe.spell.glyph.ValueType
 import net.minecraft.util.RandomSource
 
 // Discrete drift, selected by the φ band once a drift roll has fired (P(drift) decides whether
@@ -50,10 +52,17 @@ object Drift {
         Tier.SEVERE   -> Profile(0.3, 0.1, 0.5, true)
     }
 
+    // Wrap each NUMBER-typed effect arg in `factor · arg`; vec3 args (teleport destination) are
+    // left unscaled in v1.
     private fun scaleMagnitudes(sigil: CompiledSigil, factor: Double): CompiledSigil {
         val t = sigil.target
         return CompiledSigil(
-            t.copy(effects = t.effects.map { it.copy(magnitude = it.magnitude * factor) }),
+            t.copy(effects = t.effects.map { e ->
+                e.copy(args = e.args.map { arg ->
+                    if (arg.type == ValueType.NUMBER) Expr.Arith(Expr.Op.MUL, Expr.Num(factor), arg, ValueType.NUMBER)
+                    else arg
+                })
+            }),
         )
     }
 }

@@ -55,9 +55,12 @@ object SpellMetrics {
     }
 
     // Magnitude part: each numeric parameter contributes c · value^q, independent of conditions.
+    // M5.1: magnitudes are now exprs. Constant-foldable ones keep value pricing; dynamic ones
+    // (accessor-based, e.g. max_health − health) contribute 0 for now — per-magnitude cost
+    // formulas (e.g. e^n, min(0, n−100)) are a later pass.
     private fun magnitudeMana(target: CompiledTarget): Double {
-        var sum = target.effects.sumOf { magCost(it.magnitude) }
-        if (target.radius > 0.0) sum += magCost(target.radius) // range is a numeric parameter too
+        var sum = target.effects.sumOf { e -> e.args.sumOf { magCost(it.constValue() ?: 0.0) } }
+        target.radius?.constValue()?.let { sum += magCost(it) } // range is a numeric parameter too
         return sum
     }
 

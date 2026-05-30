@@ -1,5 +1,6 @@
 package com.dzero.lethe.client
 
+import com.dzero.lethe.client.editor.SpellEditorScreen
 import com.mojang.blaze3d.platform.InputConstants
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
@@ -25,9 +26,9 @@ object LetheClient : ClientModInitializer {
       )
 
   override fun onInitializeClient() {
-    ClientTickEvents.END_CLIENT_TICK.register { _ ->
+    ClientTickEvents.END_CLIENT_TICK.register { client ->
       while (openEditorKey.consumeClick()) {
-        // TODO M5: open sigil editor screen
+        client.setScreen(SpellEditorScreen())
       }
     }
   }

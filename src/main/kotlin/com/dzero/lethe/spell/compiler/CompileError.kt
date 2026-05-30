@@ -1,10 +1,14 @@
 package com.dzero.lethe.spell.compiler
 
 import com.dzero.lethe.spell.glyph.GlyphType
+import com.dzero.lethe.spell.glyph.ValueType
 
 sealed class CompileError {
     data class UnknownGlyph(val id: String) : CompileError() {
         override fun toString() = "unknown glyph '$id'"
+    }
+    data class TypeMismatch(val nodeId: String, val expected: ValueType, val actual: ValueType) : CompileError() {
+        override fun toString() = "'$nodeId' produces $actual but $expected was expected"
     }
     data class UnexpectedChildType(val parentId: String, val childId: String, val childType: GlyphType) : CompileError() {
         override fun toString() = "'$parentId' does not accept $childType child '$childId'"

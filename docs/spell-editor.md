@@ -298,3 +298,46 @@ When computing ξ: count the number of `SPELL_CONDITION` glyphs in
   check). `in` operator additionally requires rhs to be a collection/range type.
 - A `condition` node is closed only when all three child slots are filled and
   type-compatible.
+
+---
+
+# M5.1 — console fixtures (S-expr encoding)
+
+Before the UI exists, the richer IR is proven through `/cast` as text S-exprs.
+The textual IR is `SigilNode = glyph + args` (one head glyph per node), so the
+editor's multi-glyph-per-circle model is linearised for the console:
+
+- **Accessor = selector-as-head, `get` dropped.** `(max_health self)`, not
+  `(get max_health self)`. The selector glyph is the head; its single arg is the
+  subject target glyph (`self` → caster, `single` → look target). The selector
+  carries the return type (`coords`/`view_direction` → `vec3`, `health`/
+  `max_health` → `number`). `get` stays an editor-only composition glyph.
+- **Arithmetic is polymorphic.** `plus`/`minus` need two same-typed operands;
+  `mul`/`div` scale a `vec3` by a `number`. Result type is inferred from operands
+  (so `mul 10 view_direction → vec3`), not from the glyph's number slot metadata.
+- **Effects require their inputs** (arity is driven by glyph metadata `inputs`).
+  Bare `teleport` is now an arity error — it needs a `vec3` destination.
+
+## Example A — AoE heal for missing health, embedded on use
+
+```
+(embed (on_use)
+  (area (val_10)
+    (heal (minus (max_health self) (health self)))
+    (ignite (val_5))))
+```
+
+Heals every entity within radius 10 by the *caster's* missing health
+(`max_health − health`, read live), plus 5 s ignite; written to the held focus,
+fires on use. (Magnitude is dynamic, so it contributes 0 to μ for now.)
+
+## Example B — directional self-teleport
+
+```
+(self
+  (teleport
+    (plus (coords self)
+          (mul val_10 (view_direction self)))))
+```
+
+Teleports the caster to `coords + 10 · view_direction` (vec3 arithmetic).

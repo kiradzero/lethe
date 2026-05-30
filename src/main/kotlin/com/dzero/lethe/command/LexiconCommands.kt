@@ -1,7 +1,12 @@
 package com.dzero.lethe.command
 
 import com.dzero.lethe.Lethe
+import com.dzero.lethe.spell.compiler.SigilCompiler
+import com.dzero.lethe.spell.editor.EditorFixtures
+import com.dzero.lethe.spell.editor.SerializeResult
+import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.glyph.GlyphRegistry
+import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
@@ -27,8 +32,41 @@ object LexiconCommands {
                         .executes { unlock(it.source, StringArgumentType.getString(it, "glyph")) }))
                 .then(Commands.literal("reset").executes { reset(it.source) })
                 .then(Commands.literal("lexicon").executes { list(it.source) })
+                .then(Commands.literal("editortest").executes { editorTest(it.source) })
         )
     }
+
+    // M5.3.1 proof: reproduce the spec's worked examples by simulated glyph drops (exercising
+    // sprouting), lower each editor tree to SigilNode, then compile — confirming toSigilNode()
+    // emits forms the compiler accepts. No UI involved.
+    private fun editorTest(source: CommandSourceStack): Int {
+        val cases = listOf(
+            "Example A — AoE heal (embedded)" to EditorFixtures.exampleA(),
+            "Example B — directional teleport" to EditorFixtures.exampleB(),
+        )
+        val out = StringBuilder()
+        for ((label, tree) in cases) {
+            out.append("§e").append(label).append("§r\n")
+            when (val serialized = tree.toSigilNode()) {
+                is SerializeResult.Err -> out.append("  §cserialize: ${serialized.reason}§r\n")
+                is SerializeResult.Ok -> {
+                    out.append("  ").append(sexpr(serialized.node)).append('\n')
+                    when (val compiled = SigilCompiler.compile(serialized.node)) {
+                        is SigilCompiler.Result.Err ->
+                            out.append("  §ccompile: ${compiled.errors.joinToString()}§r\n")
+                        is SigilCompiler.Result.Ok ->
+                            out.append("  §a[OK]§r ").append(compiled.sigil.describe().replace("\n", "\n  ")).append('\n')
+                    }
+                }
+            }
+        }
+        source.sendSuccess({ Component.literal(out.toString().trimEnd()) }, false)
+        return 1
+    }
+
+    private fun sexpr(node: SigilNode): String =
+        if (node.args.isEmpty()) node.glyph
+        else "(${node.glyph}${node.args.joinToString("") { " " + sexpr(it) }})"
 
     private fun unlock(source: CommandSourceStack, raw: String): Int {
         val id = if (':' in raw) raw else "${Lethe.MOD_ID}:$raw"
