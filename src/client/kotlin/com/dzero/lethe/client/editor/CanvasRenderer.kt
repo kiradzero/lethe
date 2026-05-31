@@ -33,12 +33,13 @@ object CanvasRenderer {
         val dy = y1 - y0
         val len = sqrt(dx * dx + dy * dy)
         if (len < 1e-3f) return
-        val half = ceil(thickness / 2f).toInt().coerceAtLeast(1)
+        val ht = Math.round(thickness).coerceAtLeast(1)   // honor sub-2px widths; 1px floor
+        val top = -ht / 2
         val pose = g.pose()
         pose.pushMatrix()
         pose.translate(x0, y0)
         pose.rotate(atan2(dy, dx))
-        g.fill(0, -half, ceil(len).toInt(), half, color)
+        g.fill(0, top, ceil(len).toInt(), top + ht, color)
         pose.popMatrix()
     }
 
@@ -65,6 +66,33 @@ object CanvasRenderer {
             (cx + rr * cos(a)) to (cy + rr * sin(a))
         }
         polyline(g, pts, thickness, color, closed = true)
+    }
+
+    /**
+     * Cubic Bézier (P0→P3, controls P1/P2) rendered as a dashed polyline ([dash] on / [gap] off, px).
+     * Sampled finely; each sample segment is on/off by its running arc-length phase — visually dashed
+     * without exact dash splitting.
+     */
+    fun bezierDashed(
+        g: GuiGraphicsExtractor,
+        p0x: Float, p0y: Float, p1x: Float, p1y: Float, p2x: Float, p2y: Float, p3x: Float, p3y: Float,
+        color: Int, thickness: Float = 1f, dash: Float = 5f, gap: Float = 4f, segments: Int = 40,
+    ) {
+        val period = dash + gap
+        var px = p0x; var py = p0y; var acc = 0f
+        for (i in 1..segments) {
+            val u = i / segments.toFloat()
+            val qx = cubic(p0x, p1x, p2x, p3x, u)
+            val qy = cubic(p0y, p1y, p2y, p3y, u)
+            if (acc % period < dash) line(g, px, py, qx, qy, thickness, color)
+            acc += sqrt((qx - px) * (qx - px) + (qy - py) * (qy - py))
+            px = qx; py = qy
+        }
+    }
+
+    private fun cubic(a: Float, b: Float, c: Float, d: Float, u: Float): Float {
+        val m = 1f - u
+        return m * m * m * a + 3f * m * m * u * b + 3f * m * u * u * c + u * u * u * d
     }
 
     /** Ordinal marker: [count] small dots in a row centred on (x,y). */

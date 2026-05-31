@@ -54,6 +54,9 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   EFFECT=base weight, TARGET=breadth, CONDITION=selectivity (sel_c), TECHNICAL=0. Editor metadata:
   `inputs` (typed sprouted slots), `returns`, `commutative`, `subject`. (The `get`/companion mechanic
   was removed: accessors like `coords` are standalone selector-as-head glyphs.)
+  `GlyphForm`/`GlyphForms` (T3.1) = the drawn-shape language: a single-stroke path as a hex string of
+  16-neighbour moves (king 0–7, knight 8–f; **y-up**), translation-invariant, reverse-tolerant exact
+  `match`. Recognition lives here (no client deps, server-reusable). `/lethe formtest` proves it.
 - `spell/compiler/Expr` — typed runtime-evaluated value expression (`Num`/`Arith`/`Read`), replaced
   M0–M4 compile-time scalar folding (M5.1). `CompiledEffect.args`/`CompiledTarget.radius` are `Expr`;
   `SigilRuntime` evaluates them per cast. Arithmetic is polymorphic (vec3 inferred from operands).
@@ -67,10 +70,17 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   `SigilNode.HOLE` sentinel per empty slot). `EditorValidator.validate()` reuses `SigilCompiler` on the
   lenient tree for live errors + `ready`. Separate from `SigilNode`; positions never touch it.
 - `client/editor/` — the Screen (`SpellEditorScreen`, opened by the **G** keybind), line-primitive
-  `CanvasRenderer`, `EditorRenderer` (draws model + validation tint: red missing-subject triangle, green
-  ready arc), `EditorLayout` (positions + decaying-drag + empty-slot ghosts + `dropTargetAt`), `DropTarget`
-  (working sub-regions), `Pane` (reusable list panel hosting the throwaway click-take/click-drop palette).
-- Commands: `/cast` (player-only), `/inspect` (anywhere) in `command/SpellCommands`.
+  `CanvasRenderer` (incl. `bezierDashed`), `EditorRenderer` (two-pass: dashed perpendicular-bow wires
+  *below*, then circles/labels; glyph labels on a content ring clockwise-from-top, triangle centred;
+  validation tint), `EditorLayout` (world positions + rigid subtree drag + empty-slot ghosts +
+  `effectAnchor` + `dropTargetAt`), `Camera` (pan/zoom; scroll=zoom@cursor, MMB-drag=pan; layout is now
+  *world* space, projected at render), `GridRenderer` (T3.2b drawing grid — cursor-local dots, zoom-revealed),
+  `DropTarget` (working sub-regions), `Pane` (throwaway click-drop palette, removed at T3.3).
+  Stroke capture (T3.2c) lives in `SpellEditorScreen`: zoom in over a sub-region → LMB-drag draws,
+  snapping to 16-neighbour grid moves → a `GlyphForm` (`lastForm`); backtrack undoes, edges can't repeat.
+  Tunable constants index: **docs/editor-tuning.md**.
+- Commands: `/cast` (player-only), `/inspect` (anywhere), `/lethe …` in `command/SpellCommands` +
+  `command/LexiconCommands` — both on the **SilkMC `command{}` DSL** (`literalText` output, self-registering).
 
 Parser gotcha: `SigilParser.Result` must be a direct nested class, NOT inside the companion
 object — Kotlin can't resolve companion-nested types in `is` checks.
@@ -87,13 +97,28 @@ M0–M3 (IR, compiler/runtime/commands, metrics/mana/drift, unlock gate), M4 (fo
 M5.0 (glyph metadata), M5.1 (typed `Expr` IR + accessors + vec3 teleport), M5.2 (editor render
 spike), M5.3.1 (editor model + `toSigilNode`), M5.3.2 (model-driven render), M5.3.3 (layout + drag),
 M5.3.4 (click-take/click-drop palette + placement + live sprouting + hit-testing + centred triangles §8c),
-M5.3.5 (live validation: lenient `HOLE`-lowering + reused compiler → inline markers + error list)
-all done & verified. **Next: M5.3.6** — commit (close arc → submit packet → server compile), M5.3.7 casting-paper item.
+M5.3.5 (live validation: lenient `HOLE`-lowering + reused compiler → inline markers + error list),
+M5.3.6 (commit: click outer arc → SilkMC C2S `submitSpell` packet → server re-compile/re-gate +
+cast/store; networking base `net/LethePackets`, source-agnostic `spell/runtime/SpellSubmission` shared
+with `/cast`) all done & verified.
+
+Commands migrated to the **SilkMC `command{}` DSL** + `literalText` (`SpellCommands`/`LexiconCommands`,
+self-registering — no `CommandRegistrationCallback`); `/lethe unlock` suggests short glyph names (':'
+can't appear in an unquoted brigadier word). Library adoption decisions are in ROADMAP.md's bottom
+section — don't re-audit owo/silk. **M5.3.7 (casting paper) removed** from the roadmap.
+
+Editor UI/UX fixes done: content-ring glyph placement, rigid-only drag, 1px strokes, dashed
+perpendicular-bow bezier wires (two-pass, below circles), shared `effectAnchor` for labels/ghosts,
+bigger circles. **Glyph-drawing system (replacing the palette by recognition) in progress:** T3.1 forms+matcher
+(`GlyphForm`/`GlyphForms`, done), T3.2a camera + T3.2b grid + T3.2c stroke capture (done). **Next: T3.3**
+— match `lastForm` → glyph → commit into `strokeTarget`, then remove the palette (hard cutover); T3.4
+renders committed glyphs as their strokes; T3.5 retires `Pane`.
 
 Companion mechanic removed mid-M5.3: no `get` glyph / `MODIFIER` role / `companionOf`/`requiresCompanion`
 fields — accessors are standalone selector-as-head. A regular node holds one glyph; only the root inner
 circle is a multi-glyph (ordered effect) list. Editor §8 (drawing grid + placement ring) is in
-docs/spell-editor.md; the freehand grid is deferred and the current palette is a throwaway test scaffold.
+docs/spell-editor.md — note §8a's "8 king-only" is superseded by the 16-move (king+knight) form encoding,
+and §8b's 45° anchor by the clockwise-from-top placement. The freehand grid is now being built (T3.x).
 
 M3 notes: `spell/lexicon/Lexicon` is a `SavedData` (26.x codec-based `SavedDataType`,
 stored in `server.overworld().dataStorage`) holding the per-world unlocked glyph-id

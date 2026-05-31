@@ -7,16 +7,14 @@ import java.util.IdentityHashMap
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.pow
 import kotlin.math.sin
 
 /**
  * Client-side layout for the editor canvas (M5.3.3). Holds a screen position per editor [Node],
  * keyed by identity — the pure model never gets coordinates ("drag = layout only, never semantics").
  *
- * Positions are seeded once by an outward radial fan, then user-dragged. Dragging propagates with
- * decay: the grabbed node takes the full delta, every other node `delta * 0.5^hops` (graph distance),
- * so neighbours trail and the layout freezes where released. Shift-drag translates a whole subtree rigidly.
+ * Positions are seeded once by an outward radial fan, then user-dragged. A drag translates the grabbed
+ * node and its whole subtree rigidly; nothing else moves.
  */
 class EditorLayout(val root: RootNode, private val anchorX: Float, private val anchorY: Float) {
 
@@ -25,18 +23,30 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     private val pos = IdentityHashMap<Node, P>()
 
     companion object {
-        const val ROOT_R = 70f
-        const val NODE_R = 36f
-        const val GAP_W = 30f          // inner→outer band width (the root's embed slot)
+        const val ROOT_R = 100f
+        const val NODE_R = 52f
+        const val GAP_W = 18f          // inner→outer band width (the root's embed slot); also outer-arc offset
+        const val ARC_HIT = 10f        // commit-gesture tolerance around the outer rim
         const val GHOST_R = 22f        // empty sprouted-slot ghost radius
         const val TRI_ROOT = 16f       // centred triangle circumradius, root inner circle (§8c)
         const val TRI_NODE = 12f       // centred triangle circumradius, regular node (§8c)
         const val RING_NODE = 22f      // head-glyph placement-ring radius (> triangle bbox, §8b)
-        private const val CHILD_DIST = 132f
+        const val ROOT_CONTENT_R = 58f // effect-label ring radius inside the root inner circle
+        private const val CHILD_DIST = 190f
         private val FAN = Math.toRadians(42.0).toFloat()
-        private const val FALLOFF = 0.5f
+        private const val TWO_PI = (Math.PI * 2.0).toFloat()
         private const val UP = (-Math.PI / 2.0).toFloat()
         private const val DOWN = (Math.PI / 2.0).toFloat()
+    }
+
+    /**
+     * Anchor of root effect glyph [i] on the content ring (clockwise from top) — the single source of
+     * truth for where its label sits and where its argument wires/ghosts originate.
+     */
+    fun effectAnchor(root: RootNode, p: P, i: Int): P {
+        val n = root.glyphs.size.coerceAtLeast(1)
+        val a = UP + TWO_PI * i / n
+        return P(p.x + cos(a) * ROOT_CONTENT_R, p.y + sin(a) * ROOT_CONTENT_R)
     }
 
     /** A computed (never stored) position for one *empty* sprouted slot, plus the origin its stub draws from. */
@@ -53,13 +63,19 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     private fun seed(node: Node) {
         val p = pos[node] ?: P(anchorX, anchorY).also { pos[node] = it }
         if (node is RootNode) {
-            fan(p, effectChildren(node), UP)
+            // Each effect's args radiate outward from that effect's glyph anchor; radius args from the centre.
+            node.glyphs.forEachIndexed { i, eff ->
+                val anchor = effectAnchor(node, p, i)
+                fan(anchor, eff.inputs.mapNotNull { it.child }, radial(p, anchor))
+            }
             fan(p, radiusChildren(node), DOWN)
         } else {
             fan(p, childrenOf(node), atan2(p.y - parentY(node), p.x - parentX(node)))
         }
         childrenOf(node).forEach(::seed)
     }
+
+    private fun radial(from: P, to: P): Float = atan2(to.y - from.y, to.x - from.x)
 
     private fun fan(parent: P, children: List<Node>, base: Float) {
         val n = children.size
@@ -72,6 +88,13 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     }
 
     // ── hit-testing ────────────────────────────────────────────────────────────
+
+    /** True when the point lands on the root's outer arc rim — the commit-gesture target (M5.3.6). */
+    fun onOuterArc(px: Float, py: Float): Boolean {
+        val rp = pos(root)
+        val d = hypot(px - rp.x, py - rp.y)
+        return d in (ROOT_R + GAP_W - ARC_HIT)..(ROOT_R + GAP_W + ARC_HIT)
+    }
 
     /** Topmost node whose circle contains the point, or null. */
     fun nodeAt(px: Float, py: Float): Node? {
@@ -113,11 +136,15 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         for (node in allNodes()) {
             val p = pos(node)
             if (node is RootNode) {
-                ghostGroup(out, p, ROOT_R, node.glyphs.flatMap { it.inputs }, UP)
-                ghostGroup(out, p, ROOT_R, node.triangle?.inputs ?: emptyList(), DOWN)
+                // Effect-arg ghosts originate at their effect glyph; radius ghosts at the centre/triangle.
+                node.glyphs.forEachIndexed { i, eff ->
+                    val anchor = effectAnchor(node, p, i)
+                    ghostsRadiating(out, anchor, eff.inputs, radial(p, anchor))
+                }
+                ghostsRadiating(out, p, node.triangle?.inputs ?: emptyList(), DOWN)
             } else {
                 val base = atan2(p.y - parentY(node), p.x - parentX(node))
-                ghostGroup(out, p, NODE_R, node.head?.inputs ?: emptyList(), base)
+                ghostsFromEdge(out, p, NODE_R, node.head?.inputs ?: emptyList(), base)
             }
         }
         return out
@@ -129,34 +156,33 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     /** Seed [node] at an explicit position — used when filling a slot, so the child lands on its ghost. */
     fun seedAt(node: Node, x: Float, y: Float) { pos[node] = P(x, y) }
 
-    private fun ghostGroup(out: MutableList<SlotGhost>, center: P, originR: Float, slots: List<Slot>, base: Float) {
+    /** Ghosts whose stub starts at a fixed [origin] point (a glyph anchor / the centre), fanning outward. */
+    private fun ghostsRadiating(out: MutableList<SlotGhost>, origin: P, slots: List<Slot>, base: Float) {
+        val n = slots.size
+        slots.forEachIndexed { i, slot ->
+            if (slot.filled) return@forEachIndexed
+            val a = base + (i - (n - 1) / 2f) * FAN
+            out += SlotGhost(slot, origin.x, origin.y,
+                origin.x + cos(a) * CHILD_DIST, origin.y + sin(a) * CHILD_DIST)
+        }
+    }
+
+    /** Ghosts whose stub starts on the circle edge in each ghost's own direction (regular nodes). */
+    private fun ghostsFromEdge(out: MutableList<SlotGhost>, center: P, edgeR: Float, slots: List<Slot>, base: Float) {
         val n = slots.size
         slots.forEachIndexed { i, slot ->
             if (slot.filled) return@forEachIndexed
             val a = base + (i - (n - 1) / 2f) * FAN
             val dx = cos(a); val dy = sin(a)
-            out += SlotGhost(
-                slot,
-                center.x + dx * originR, center.y + dy * originR,
-                center.x + dx * CHILD_DIST, center.y + dy * CHILD_DIST,
-            )
+            out += SlotGhost(slot, center.x + dx * edgeR, center.y + dy * edgeR,
+                center.x + dx * CHILD_DIST, center.y + dy * CHILD_DIST)
         }
     }
 
     // ── dragging ─────────────────────────────────────────────────────────────
 
-    /** Move [node] by (dx,dy); every other node trails by `0.5^hops`. */
-    fun dragElastic(node: Node, dx: Float, dy: Float) {
-        for ((other, hops) in hopsFrom(node)) {
-            val p = pos[other] ?: continue
-            val f = FALLOFF.pow(hops)
-            p.x += dx * f
-            p.y += dy * f
-        }
-    }
-
-    /** Translate [node] and all its descendants rigidly. */
-    fun dragRigid(node: Node, dx: Float, dy: Float) {
+    /** Translate [node] and all its descendants rigidly (the only drag mode). */
+    fun drag(node: Node, dx: Float, dy: Float) {
         for (n in subtree(node)) pos[n]?.let { it.x += dx; it.y += dy }
     }
 
@@ -193,24 +219,4 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     private fun parentX(node: Node): Float = parentOf(node)?.let { pos[it]?.x } ?: anchorX
     private fun parentY(node: Node): Float = parentOf(node)?.let { pos[it]?.y } ?: anchorY
-
-    /** Undirected graph distance (hops) from [start] to every reachable node. */
-    private fun hopsFrom(start: Node): Map<Node, Int> {
-        val parent = IdentityHashMap<Node, Node>()
-        run {
-            fun rec(n: Node) { childrenOf(n).forEach { parent[it] = n; rec(it) } }
-            rec(root)
-        }
-        val dist = IdentityHashMap<Node, Int>()
-        val queue = ArrayDeque<Node>()
-        dist[start] = 0
-        queue += start
-        while (queue.isNotEmpty()) {
-            val n = queue.removeFirst()
-            val d = dist[n]!!
-            val neighbours = childrenOf(n) + listOfNotNull(parent[n])
-            for (m in neighbours) if (!dist.containsKey(m)) { dist[m] = d + 1; queue += m }
-        }
-        return dist
-    }
 }

@@ -286,7 +286,9 @@ before any pixel is drawn. Sub-steps:
   - **.5** ✅ live type validation + inline markers: lenient lowering emits a `HOLE` sentinel per empty
     slot so the **reused** `SigilCompiler` reports structural *and* type errors in one pass
     (`EditorValidator`); red missing-subject triangle, green ready arc, bottom-left error list.
-  - **.6** commit: close outer arc (gated on `ready`) → minimal submit packet → server compile + cast/store.
+  - **.6** ✅ commit: click the open outer arc (gated on `ready`) → strict `toSigilNode()` → SilkMC C2S
+    `submitSpell` packet (CBOR, `@Serializable SigilNode`) → server re-compiles + re-gates (untrusted client)
+    + casts/inscribes via shared `SpellSubmission`. Networking base in `net/LethePackets`.
   - **.7** **casting paper** (on-use editor that casts, consumed only on success); then the
     **spellbook** (full editor, many named spells, no casting). Spellbook→item copy is later.
 
@@ -323,4 +325,33 @@ logic — later.
   specific glyph is present is a documented non-goal.
 - PvP balance and claim-aware damage filtering.
 - Overchannel and other ways to spend mana to temporarily raise θ.
+
+---
+
+## Library adoption notes (owo-lib 0.13.0+26.1, SilkMC 1.11.6)
+
+Audited 2026-05-31; recorded so we don't re-audit. Deps: silk-{core,commands,game,igui,network,
+persistence,nbt}, owo-lib (+ endec). **owo-ui is intentionally unused** — the editor stays bespoke canvas.
+
+Adopted:
+- **silk-commands + silk-core `literalText`** — `SpellCommands`/`LexiconCommands` migrated off raw Brigadier
+  to the `command{}` DSL (`literal`/`argument<T>`/`runs`/`suggestList`/`requiresPermissionLevel`); colored
+  output via `literalText("…"){ color();text() }`. silk's `command()` self-registers.
+
+Deferred / decided (do NOT re-investigate):
+- **silk-persistence** — adopt when we make `ManaPool` persist across restarts (currently transient by
+  design). `player.persistentCompound` + kotlinx-serialization replaces SavedData boilerplate. `Lexicon`
+  stays on vanilla `SavedData` (works, world-level).
+- **owo auto-registration** (`FieldRegistrationHandler`/`AutoRegistryContainer`) — **skip**. Our
+  `ModItems`/`ModDataComponents`/`ModAttributes` special-case Holder+`setSyncable`, component builders and
+  creative tabs; the generic path doesn't streamline them (~45 lines total).
+- **silk-core `math/geometry`** (`Circle`/`Sphere`) — **skip for editor** (world-space block iteration, not
+  2D GUI). Real fit for the `area` target's runtime block selection later.
+- **owo networking** — **skip**, we standardized on silk-network (`net/LethePackets`).
+
+Earmarked for M6 Polishing:
+- **owo client particle helpers** (compose multi-particle effects, side-agnostic parametrized particle
+  events) → cast/drift juice.
+- **owo-config** (synced config + auto-UI) → if `Tuning` ever becomes user-facing.
+- **silk-igui** → a spellbook/menu screen later (not the canvas editor).
 

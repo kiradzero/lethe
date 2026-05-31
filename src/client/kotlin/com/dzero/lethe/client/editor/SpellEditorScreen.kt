@@ -1,10 +1,14 @@
 package com.dzero.lethe.client.editor
 
+import com.dzero.lethe.net.LethePackets
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.RootNode
+import com.dzero.lethe.spell.editor.SerializeResult
+import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.GlyphDef
+import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
 import net.minecraft.ChatFormatting
@@ -14,13 +18,15 @@ import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
 import org.lwjgl.glfw.GLFW
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Opens on an empty [RootNode] (M5.3.4): inner circle + open outer arc + empty triangle + empty gap,
  * authored from scratch with a throwaway click-take / click-drop palette ([Pane]). Click a glyph name
  * to *hold* it (right-click or re-click cancels), then click a canvas working sub-region: if the glyph's
  * role fits ([DropTarget.acceptedRoles]) it is placed via the matching model mutator and live-sprouts.
- * With nothing held, left-drag repositions circles (elastic; Shift = rigid subtree). Retained-mode render.
+ * With nothing held, left-drag translates a circle and its whole subtree rigidly. Retained-mode render.
  */
 class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
 
@@ -32,9 +38,21 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     private val paletteLabels: List<String> = palette.map { short(it.id) }
     private lateinit var pane: Pane
 
+    private val camera = Camera()
     private var held: GlyphDef? = null
     private var dragNode: Node? = null
     private var diag = tree.validate()   // recomputed on every placement (drags don't change validity)
+
+    // Stroke capture (T3.2c): grid cells (gi,gj, y-down) of the stroke being drawn, its target region,
+    // and the last finalized form (shown for verification; T3.3 will match + commit it).
+    private val strokeCells = mutableListOf<Pair<Int, Int>>()
+    private val drawnEdges = mutableSetOf<Pair<Pair<Int, Int>, Pair<Int, Int>>>()
+    private var strokeTarget: DropTarget? = null
+    private var lastForm: GlyphForm? = null
+    private val snapR = GridRenderer.SPACING * 0.32f   // tight dead zones so knight moves register
+    private val maxStrokeCells = 16                    // cap to stop cyclic junk strokes (e.g. 136136…)
+    private val STROKE = 0xFFFFE08A.toInt()
+    private val STROKE_FAINT = 0x66FFE08A
 
     override fun isPauseScreen(): Boolean = false
 
@@ -49,7 +67,18 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         val t = (System.currentTimeMillis() % 100_000L) / 1000f
         g.fill(0, 0, width, height, 0xC00B0B12.toInt())
 
+        // Drawing grid sits behind the graph (dots show through open circle interiors), screen-space.
+        GridRenderer.draw(g, camera, mouseX.toFloat(), mouseY.toFloat())
+
+        // Canvas is drawn through the camera (world space); the palette/errors stay in screen space.
+        val pose = g.pose()
+        pose.pushMatrix()
+        pose.translate(camera.panX, camera.panY)
+        pose.scale(camera.scale)
         EditorRenderer.draw(g, layout, t, diag)
+        pose.popMatrix()
+
+        drawStroke(g, mouseX, mouseY)
 
         val hovered = pane.rowAt(mouseX.toFloat(), mouseY.toFloat(), palette.size) ?: -1
         val selected = held?.let { palette.indexOf(it) } ?: -1
@@ -57,6 +86,23 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
 
         drawErrors(g)
         held?.let { g.textRenderer().accept(TextAlignment.LEFT, mouseX + 8, mouseY - 4, Component.literal(short(it.id))) }
+    }
+
+    /** In-progress stroke (projected from grid space) + the last captured form's code, for verification. */
+    private fun drawStroke(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
+        if (strokeCells.isNotEmpty()) {
+            val pts = strokeCells.map { (gi, gj) ->
+                camera.toScreenX(gi * GridRenderer.SPACING) to camera.toScreenY(gj * GridRenderer.SPACING)
+            }
+            for (i in 0 until pts.size - 1)
+                CanvasRenderer.line(g, pts[i].first, pts[i].second, pts[i + 1].first, pts[i + 1].second, 2f, STROKE)
+            pts.forEach { g.fill(it.first.toInt() - 2, it.second.toInt() - 2, it.first.toInt() + 2, it.second.toInt() + 2, STROKE) }
+            val last = pts.last()
+            CanvasRenderer.line(g, last.first, last.second, mouseX.toFloat(), mouseY.toFloat(), 1f, STROKE_FAINT)
+        }
+        lastForm?.let {
+            g.textRenderer().accept(TextAlignment.CENTER, width / 2, 4, Component.literal("stroke: ${it.code}"))
+        }
     }
 
     /** Live error list (bottom-left, capped) — the rich expected/got/empty feedback from validation. */
@@ -84,17 +130,44 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
                     held = if (held === palette[row]) null else palette[row]
                     return true
                 }
+                val wx = camera.toWorldX(mx); val wy = camera.toWorldY(my)   // canvas queries are world-space
                 val h = held
                 if (h != null) {
-                    layout.dropTargetAt(mx, my)?.let { place(it, h); diag = tree.validate() }
+                    layout.dropTargetAt(wx, wy)?.let { place(it, h); diag = tree.validate() }
                     held = null
                     return true
                 }
-                layout.nodeAt(mx, my)?.let { dragNode = it; return true }
+                if (commitIfReady(wx, wy)) return true
+                // Zoomed in + inside a working sub-region → draw a stroke (shadows node-drag here).
+                if (camera.scale >= GridRenderer.ZOOM_MIN) {
+                    layout.dropTargetAt(wx, wy)?.let { target ->
+                        strokeTarget = target
+                        strokeCells.clear()
+                        drawnEdges.clear()
+                        strokeCells += nearestNode(wx, wy)
+                        return true
+                    }
+                }
+                layout.nodeAt(wx, wy)?.let { dragNode = it; return true }
             }
+            GLFW.GLFW_MOUSE_BUTTON_MIDDLE -> return true   // consume so the drag pans the camera
             GLFW.GLFW_MOUSE_BUTTON_RIGHT -> if (held != null) { held = null; return true }
         }
         return super.mouseClicked(event, doubleClick)
+    }
+
+    /**
+     * Commit (M5.3.6): clicking the open outer arc while the spell validates closes it, sends the strictly
+     * lowered tree to the server, and shuts the editor. No-op (returns false → falls through to drag) when
+     * the rim isn't clicked or the spell isn't ready — the arc stays open while editing.
+     */
+    private fun commitIfReady(wx: Float, wy: Float): Boolean {
+        if (tree.outerClosed || !diag.ready || !layout.onOuterArc(wx, wy)) return false
+        val lowered = tree.toSigilNode() as? SerializeResult.Ok ?: return false
+        LethePackets.submitSpell.send(lowered.node)
+        tree.outerClosed = true
+        onClose()
+        return true
     }
 
     /** Apply a click-drop: gate by role, then call the matching model mutator (lets the tree re-sprout). */
@@ -114,21 +187,73 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         }
     }
 
+    override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
+        if (scrollY != 0.0) {
+            camera.zoomAt(mouseX.toFloat(), mouseY.toFloat(), if (scrollY > 0) 1.1f else 1f / 1.1f)
+            return true
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)
+    }
+
     override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+            camera.pan(dragX.toFloat(), dragY.toFloat())
+            return true
+        }
+        if (strokeTarget != null) {
+            appendStroke(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
+            return true
+        }
         val node = dragNode ?: return super.mouseDragged(event, dragX, dragY)
-        val dx = dragX.toFloat()
-        val dy = dragY.toFloat()
-        if ((event.modifiers() and GLFW.GLFW_MOD_SHIFT) != 0) layout.dragRigid(node, dx, dy)
-        else layout.dragElastic(node, dx, dy)
+        layout.drag(node, dragX.toFloat() / camera.scale, dragY.toFloat() / camera.scale)   // screen Δ → world Δ
         return true
     }
 
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
-        if (dragNode != null && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            dragNode = null
-            return true
+        if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            if (strokeTarget != null) { finalizeStroke(); strokeTarget = null; return true }
+            if (dragNode != null) { dragNode = null; return true }
         }
         return super.mouseReleased(event)
+    }
+
+    /** Nearest grid node (gi,gj; y-down world) to a world point. */
+    private fun nearestNode(wx: Float, wy: Float): Pair<Int, Int> =
+        (wx / GridRenderer.SPACING).roundToInt() to (wy / GridRenderer.SPACING).roundToInt()
+
+    /** Append the cursor's grid node to the stroke when it's a snapped, valid 16-neighbour step. */
+    private fun appendStroke(wx: Float, wy: Float) {
+        val node = nearestNode(wx, wy)
+        val last = strokeCells.last()
+        if (node == last) return
+        if (hypot(wx - node.first * GridRenderer.SPACING, wy - node.second * GridRenderer.SPACING) > snapR) return
+        // Backtrack onto the previous node = undo the last move (kills 4040… and lets you correct).
+        if (strokeCells.size >= 2 && node == strokeCells[strokeCells.size - 2]) {
+            strokeCells.removeAt(strokeCells.size - 1)
+            drawnEdges.remove(edgeOf(node, last))
+            return
+        }
+        if (strokeCells.size > maxStrokeCells) return
+        // form delta is y-up, so flip the y step.
+        if (GlyphForm.moveIndex(node.first - last.first, -(node.second - last.second)) == null) return
+        // Each line may be drawn once (revisiting a node is fine, retracing an edge isn't) — kills 35713571….
+        val edge = edgeOf(last, node)
+        if (edge in drawnEdges) return
+        drawnEdges += edge
+        strokeCells += node
+    }
+
+    /** Canonical (order-independent) key for the undirected segment between two grid nodes. */
+    private fun edgeOf(a: Pair<Int, Int>, b: Pair<Int, Int>): Pair<Pair<Int, Int>, Pair<Int, Int>> =
+        if (a.first < b.first || (a.first == b.first && a.second <= b.second)) a to b else b to a
+
+    private fun finalizeStroke() {
+        lastForm = if (strokeCells.size >= 2) GlyphForm((1 until strokeCells.size).map { i ->
+            val (px, py) = strokeCells[i - 1]; val (cx, cy) = strokeCells[i]
+            GlyphForm.moveIndex(cx - px, -(cy - py))!!   // every appended step was validated
+        }) else null
+        strokeCells.clear()
+        drawnEdges.clear()
     }
 
     private fun short(id: String): String = id.substringAfter(':')

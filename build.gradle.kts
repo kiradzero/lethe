@@ -5,6 +5,7 @@ plugins {
   `maven-publish`
   kotlin("jvm") version "2.3.20"
   kotlin("kapt") version "2.3.20"
+  kotlin("plugin.serialization") version "2.3.20"
 }
 
 version = providers.gradleProperty("mod_version").get()
