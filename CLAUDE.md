@@ -52,7 +52,8 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
 
 - `spell/glyph/` — `GlyphRegistry` is the v1 dictionary. `GlyphDef.xi` is overloaded by type:
   EFFECT=base weight, TARGET=breadth, CONDITION=selectivity (sel_c), TECHNICAL=0. Editor metadata:
-  `inputs` (typed sprouted slots), `returns`, `commutative`, `subject`, `companionOf`/`requiresCompanion`.
+  `inputs` (typed sprouted slots), `returns`, `commutative`, `subject`. (The `get`/companion mechanic
+  was removed: accessors like `coords` are standalone selector-as-head glyphs.)
 - `spell/compiler/Expr` — typed runtime-evaluated value expression (`Num`/`Arith`/`Read`), replaced
   M0–M4 compile-time scalar folding (M5.1). `CompiledEffect.args`/`CompiledTarget.radius` are `Expr`;
   `SigilRuntime` evaluates them per cast. Arithmetic is polymorphic (vec3 inferred from operands).
@@ -62,9 +63,13 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   `SpellCaster` (orchestration), `SigilRuntime` (pure executor + `Expr` evaluator), `SpellContext`.
 - `spell/attribute/ModAttributes` — `THETA`, `MANA_MAX`. Attached via `mixin/PlayerAttributesMixin`.
 - `spell/editor/` — the editor's *pure mutable* authoring tree (`Node`/`GlyphInstance`/`Slot`/`RootNode`
-  + sprouting; `toSigilNode()` lowers to `SigilNode`). Separate from `SigilNode`; positions never touch it.
+  + sprouting). Lowering: `toSigilNode()` strict (commit/cast) + `toValidationNode()` lenient (emits a
+  `SigilNode.HOLE` sentinel per empty slot). `EditorValidator.validate()` reuses `SigilCompiler` on the
+  lenient tree for live errors + `ready`. Separate from `SigilNode`; positions never touch it.
 - `client/editor/` — the Screen (`SpellEditorScreen`, opened by the **G** keybind), line-primitive
-  `CanvasRenderer`, `EditorRenderer` (draws the model), `EditorLayout` (positions + decaying-drag).
+  `CanvasRenderer`, `EditorRenderer` (draws model + validation tint: red missing-subject triangle, green
+  ready arc), `EditorLayout` (positions + decaying-drag + empty-slot ghosts + `dropTargetAt`), `DropTarget`
+  (working sub-regions), `Pane` (reusable list panel hosting the throwaway click-take/click-drop palette).
 - Commands: `/cast` (player-only), `/inspect` (anywhere) in `command/SpellCommands`.
 
 Parser gotcha: `SigilParser.Result` must be a direct nested class, NOT inside the companion
@@ -80,9 +85,15 @@ object — Kotlin can't resolve companion-nested types in `is` checks.
 
 M0–M3 (IR, compiler/runtime/commands, metrics/mana/drift, unlock gate), M4 (focus item),
 M5.0 (glyph metadata), M5.1 (typed `Expr` IR + accessors + vec3 teleport), M5.2 (editor render
-spike), M5.3.1 (editor model + `toSigilNode`), M5.3.2 (model-driven render), M5.3.3 (layout + drag)
-all done & verified. **Next: M5.3.4** — glyph palette + drag-drop into slots (live sprouting) + hit-testing;
-then M5.3.5 live validation, M5.3.6 commit (close arc → submit packet → server compile), M5.3.7 casting-paper item.
+spike), M5.3.1 (editor model + `toSigilNode`), M5.3.2 (model-driven render), M5.3.3 (layout + drag),
+M5.3.4 (click-take/click-drop palette + placement + live sprouting + hit-testing + centred triangles §8c),
+M5.3.5 (live validation: lenient `HOLE`-lowering + reused compiler → inline markers + error list)
+all done & verified. **Next: M5.3.6** — commit (close arc → submit packet → server compile), M5.3.7 casting-paper item.
+
+Companion mechanic removed mid-M5.3: no `get` glyph / `MODIFIER` role / `companionOf`/`requiresCompanion`
+fields — accessors are standalone selector-as-head. A regular node holds one glyph; only the root inner
+circle is a multi-glyph (ordered effect) list. Editor §8 (drawing grid + placement ring) is in
+docs/spell-editor.md; the freehand grid is deferred and the current palette is a throwaway test scaffold.
 
 M3 notes: `spell/lexicon/Lexicon` is a `SavedData` (26.x codec-based `SavedDataType`,
 stored in `server.overworld().dataStorage`) holding the per-world unlocked glyph-id

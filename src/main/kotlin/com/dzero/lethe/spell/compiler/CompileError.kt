@@ -19,6 +19,12 @@ sealed class CompileError {
     data class ScalarError(val message: String) : CompileError() {
         override fun toString() = "scalar error: $message"
     }
+    /** A slot/subject is still empty (a lowering hole). [expected] is the slot's type when known. */
+    data class MissingValue(val expected: ValueType?) : CompileError() {
+        override fun toString() =
+            if (expected != null) "expected $expected here, but the slot is empty"
+            else "incomplete: an empty slot remains"
+    }
     object TechnicalAtRoot : CompileError() {
         override fun toString() = "a technical glyph cannot be the sigil root"
     }

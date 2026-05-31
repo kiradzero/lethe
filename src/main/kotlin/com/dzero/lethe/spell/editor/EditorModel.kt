@@ -3,7 +3,6 @@ package com.dzero.lethe.spell.editor
 import com.dzero.lethe.Lethe
 import com.dzero.lethe.spell.glyph.GlyphDef
 import com.dzero.lethe.spell.glyph.GlyphRegistry
-import com.dzero.lethe.spell.glyph.GlyphRole
 import com.dzero.lethe.spell.glyph.ValueType
 
 /**
@@ -52,17 +51,15 @@ open class Node(headGlyph: String?) {
 
     init { if (headGlyph != null) glyphs += GlyphInstance(headGlyph) }
 
-    /** The type-bearing glyph (selector/operator/effect/target); modifiers are companions, never head. */
+    /** The single type-bearing glyph (selector/operator/effect/target). One glyph per regular node now. */
     open val head: GlyphInstance?
-        get() = glyphs.firstOrNull { it.def?.role != GlyphRole.MODIFIER }
+        get() = glyphs.firstOrNull()
 
     /** True when this node's head needs a subject (accessor selectors). Root always does. */
     open val needsSubject: Boolean
         get() = head?.def?.subject == true
 
     fun input(index: Int): Slot = head!!.input(index)
-
-    fun addModifier(glyph: String): Node = apply { glyphs += GlyphInstance(glyph) }
 
     fun setSubject(glyph: String): Node = apply { triangle = GlyphInstance(glyph) }
 }

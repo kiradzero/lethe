@@ -96,6 +96,7 @@ object SigilCompiler {
         var ok = true
 
         for (child in node.args) {
+            if (child.glyph == SigilNode.HOLE) { values += child; continue }  // empty value slot → typed in compileInputs
             val cd = lookup(child.glyph, errs)
             if (cd == null) { ok = false; continue }
             when (cd.type) {
@@ -121,6 +122,7 @@ object SigilCompiler {
         var ok = true
 
         for (child in node.args) {
+            if (child.glyph == SigilNode.HOLE) { values += child; continue }  // empty value slot → typed in compileInputs
             val cd = lookup(child.glyph, errs)
             if (cd == null) { ok = false; continue }
             if (cd.type == GlyphType.CONDITION)
@@ -159,6 +161,7 @@ object SigilCompiler {
     // ── Value expressions (live-typed) ─────────────────────────────────────────
 
     private fun compileExpr(node: SigilNode, expected: ValueType, errs: MutableList<CompileError>): Expr? {
+        if (node.glyph == SigilNode.HOLE) { errs += CompileError.MissingValue(expected); return null }
         val expr = inferExpr(node, errs) ?: return null
         if (expr.type != expected) {
             errs += CompileError.TypeMismatch(node.glyph, expected, expr.type)
@@ -258,6 +261,9 @@ object SigilCompiler {
 
     private fun lookup(id: String, errs: MutableList<CompileError>): GlyphDef? {
         val fullId = if (':' in id) id else "${Lethe.MOD_ID}:$id"
+        // A hole reaching any non-value position (root target, accessor subject, activation, arith operand)
+        // is a generic "incomplete"; value slots get the typed message earlier in compileExpr.
+        if (fullId == SigilNode.HOLE) { errs += CompileError.MissingValue(null); return null }
         return GlyphRegistry.getById(fullId) ?: run {
             errs += CompileError.UnknownGlyph(id)
             null

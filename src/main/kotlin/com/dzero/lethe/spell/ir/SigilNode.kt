@@ -13,6 +13,13 @@ data class SigilNode(
     val args: List<SigilNode> = emptyList(),
 ) {
     companion object {
+        /**
+         * Sentinel glyph id emitted by lenient lowering ([com.dzero.lethe.spell.editor.toValidationNode])
+         * for an empty slot/subject. The compiler reports it as a typed "missing value"; it can never
+         * reach a real cast (strict lowering rejects it).
+         */
+        const val HOLE = "lethe:__hole__"
+
         val CODEC: Codec<SigilNode> = Codec.recursive("SigilNode") { self ->
             RecordCodecBuilder.create { inst ->
                 inst.group(

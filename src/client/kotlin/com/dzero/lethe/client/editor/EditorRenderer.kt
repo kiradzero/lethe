@@ -1,12 +1,15 @@
 package com.dzero.lethe.client.editor
 
+import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.RootNode
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
 import net.minecraft.network.chat.Component
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * M5.3.3: renders the editor tree from [EditorLayout]'s stored positions. Connection directions are
@@ -20,63 +23,84 @@ object EditorRenderer {
     private val FAINT = 0xFF7C8AD0.toInt()
     private val ACCENT = 0xFFFFD08A.toInt()
     private val PIP = 0xFFFFFFFF.toInt()
+    private val GHOST = 0x55B6C4FF            // empty drop targets: low-alpha placeholder
+    private val WARN = 0xFFFF6B6B.toInt()     // unsatisfied required slot (e.g. missing subject)
+    private val READY = 0xFF8AE08A.toInt()    // spell validates: outer arc cue
+    private val ANCHOR_45 = (-PI / 4.0).toFloat()   // first glyph anchors upper-right (§8b), screen y-down
 
-    fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float) {
+    fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics) {
         layout.ensureSeeded()
-        drawRoot(g, layout, layout.root, t)
+        drawGhosts(g, layout, t)
+        drawRoot(g, layout, layout.root, t, diag)
     }
 
-    private fun drawRoot(g: GuiGraphicsExtractor, layout: EditorLayout, root: RootNode, t: Float) {
+    /** Faint placeholder circles for every empty sprouted slot, with a stub to their origin. */
+    private fun drawGhosts(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float) {
+        for (gh in layout.emptyGhosts()) {
+            CanvasRenderer.line(g, gh.originX, gh.originY, gh.x, gh.y, 1f, GHOST)
+            val s = (System.identityHashCode(gh.slot) % 1000) / 7f
+            CanvasRenderer.ring(g, gh.x, gh.y, EditorLayout.GHOST_R, GHOST, 1f, 32, t, 1.0f, s)
+        }
+    }
+
+    private fun drawRoot(g: GuiGraphicsExtractor, layout: EditorLayout, root: RootNode, t: Float, diag: EditorDiagnostics) {
         val p = layout.pos(root)
         val innerR = EditorLayout.ROOT_R
         val outerR = innerR + 30f
 
         CanvasRenderer.ring(g, p.x, p.y, innerR, INK, 1.5f, 72, t, 1.3f, seed(root))
         if (root.outerClosed) CanvasRenderer.ring(g, p.x, p.y, outerR, FAINT, 1.5f, 80, t, 1.8f, seed(root) + 9f)
-        else CanvasRenderer.arc(g, p.x, p.y, outerR, rad(255.0), rad(-75.0), FAINT, 1.5f, 80, t, 1.8f, seed(root) + 9f)
+        else CanvasRenderer.arc(g, p.x, p.y, outerR, rad(255.0), rad(-75.0),
+            if (diag.ready) READY else FAINT, 1.5f, 80, t, 1.8f, seed(root) + 9f)
 
-        root.embed?.let { label(g, p.x, p.y - (innerR + outerR) / 2f, short(it.id) + "+" + short(root.activation ?: "?")) }
+        // Root gap (embed slot): show the embed+activation pair, or a faint marker when empty.
+        val gapY = p.y - (innerR + outerR) / 2f
+        val embed = root.embed
+        if (embed != null) label(g, p.x, gapY, short(embed.id) + "+" + short(root.activation ?: "?"))
+        else CanvasRenderer.ring(g, p.x, gapY, 7f, GHOST, 1f, 20, t, 0.6f, seed(root) + 6f)
 
         // Inner ordered effect list, stacked in the upper half; each effect's arg connects from its label.
         val effectY = root.glyphs.mapIndexed { i, eff -> eff to (p.y - 36f + i * 15f) }
         effectY.forEach { (eff, ey) -> label(g, p.x, ey, short(eff.id)) }
 
-        val triY = p.y + 14f
-        root.triangle?.let { tri ->
-            CanvasRenderer.triangle(g, p.x, triY, 13f, 0f, ACCENT, 1.5f, t, 0.8f, seed(root) + 3f)
-            label(g, p.x, triY + 15f, short(tri.id))
-        }
+        // Triangle is a permanent, centred working area; red while its required target is empty (§8c).
+        val triColor = if (root in diag.missingSubjects) WARN else ACCENT
+        CanvasRenderer.triangle(g, p.x, p.y, EditorLayout.TRI_ROOT, 0f, triColor, 1.5f, t, 0.8f, seed(root) + 3f)
+        root.triangle?.let { label(g, p.x, p.y, short(it.id)) }
 
         // Effect-argument connections originate at the effect glyph.
         effectY.forEach { (eff, ey) ->
             eff.inputs.forEachIndexed { i, slot ->
                 slot.child?.let { child ->
                     connect(g, layout, p.x, ey, child, eff.def?.commutative == true, eff.inputs.size, i)
-                    drawNode(g, layout, child, t)
+                    drawNode(g, layout, child, t, diag)
                 }
             }
         }
-        // Radius connections originate at the triangle.
+        // Radius connections originate at the centred triangle.
         root.triangle?.let { tri ->
             tri.inputs.forEachIndexed { i, slot ->
                 slot.child?.let { child ->
-                    connect(g, layout, p.x, triY, child, tri.def?.commutative == true, tri.inputs.size, i)
-                    drawNode(g, layout, child, t)
+                    connect(g, layout, p.x, p.y, child, tri.def?.commutative == true, tri.inputs.size, i)
+                    drawNode(g, layout, child, t, diag)
                 }
             }
         }
     }
 
-    private fun drawNode(g: GuiGraphicsExtractor, layout: EditorLayout, node: Node, t: Float) {
+    private fun drawNode(g: GuiGraphicsExtractor, layout: EditorLayout, node: Node, t: Float, diag: EditorDiagnostics) {
         val p = layout.pos(node)
         val r = EditorLayout.NODE_R
         CanvasRenderer.ring(g, p.x, p.y, r, INK, 1.5f, 56, t, 1.0f, seed(node))
-        label(g, p.x, p.y - if (node.needsSubject) 14f else 0f, short(node.head?.id ?: "?"))
+
+        // Head glyph anchored at 45° on the placement ring (§8b), clearing the centred triangle.
+        label(g, p.x + EditorLayout.RING_NODE * cos(ANCHOR_45), p.y + EditorLayout.RING_NODE * sin(ANCHOR_45),
+            short(node.head?.id ?: "?"))
 
         if (node.needsSubject) {
-            val ty = p.y + 7f
-            CanvasRenderer.triangle(g, p.x, ty, 8f, 0f, ACCENT, 1.2f, t, 0.6f, seed(node) + 3f)
-            node.triangle?.let { label(g, p.x, ty + 11f, short(it.id)) }
+            val triColor = if (node in diag.missingSubjects) WARN else ACCENT
+            CanvasRenderer.triangle(g, p.x, p.y, EditorLayout.TRI_NODE, 0f, triColor, 1.2f, t, 0.6f, seed(node) + 3f)
+            node.triangle?.let { label(g, p.x, p.y, short(it.id)) }
         }
 
         val head = node.head ?: return
@@ -85,7 +109,7 @@ object EditorRenderer {
                 val cp = layout.pos(child)
                 val (ux, uy) = unit(p.x, p.y, cp.x, cp.y)
                 connect(g, layout, p.x + ux * r, p.y + uy * r, child, head.def?.commutative == true, head.inputs.size, i)
-                drawNode(g, layout, child, t)
+                drawNode(g, layout, child, t, diag)
             }
         }
     }

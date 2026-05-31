@@ -2,6 +2,7 @@ package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.RootNode
+import com.dzero.lethe.spell.editor.Slot
 import java.util.IdentityHashMap
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -26,12 +27,20 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     companion object {
         const val ROOT_R = 70f
         const val NODE_R = 36f
+        const val GAP_W = 30f          // inner→outer band width (the root's embed slot)
+        const val GHOST_R = 22f        // empty sprouted-slot ghost radius
+        const val TRI_ROOT = 16f       // centred triangle circumradius, root inner circle (§8c)
+        const val TRI_NODE = 12f       // centred triangle circumradius, regular node (§8c)
+        const val RING_NODE = 22f      // head-glyph placement-ring radius (> triangle bbox, §8b)
         private const val CHILD_DIST = 132f
         private val FAN = Math.toRadians(42.0).toFloat()
         private const val FALLOFF = 0.5f
         private const val UP = (-Math.PI / 2.0).toFloat()
         private const val DOWN = (Math.PI / 2.0).toFloat()
     }
+
+    /** A computed (never stored) position for one *empty* sprouted slot, plus the origin its stub draws from. */
+    class SlotGhost(val slot: Slot, val originX: Float, val originY: Float, val x: Float, val y: Float)
 
     init { pos[root] = P(anchorX, anchorY) }
 
@@ -74,6 +83,64 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
             if (d <= radiusOf(node) && d < bestDist) { best = node; bestDist = d }
         }
         return best
+    }
+
+    /** The working sub-region under the point, innermost-first, or null. Mirrors the render geometry. */
+    fun dropTargetAt(px: Float, py: Float): DropTarget? {
+        // 1. empty value-slot ghosts — smallest, highest priority.
+        for (g in emptyGhosts())
+            if (hypot(px - g.x, py - g.y) <= GHOST_R) return DropTarget.ValueSlot(g.slot)
+
+        // 2. triangles — centred working area in each circle (regular nodes first; smaller).
+        for (node in allNodes()) {
+            if (node === root || !node.needsSubject) continue
+            val p = pos(node)
+            if (hypot(px - p.x, py - p.y) <= TRI_NODE + 4f) return DropTarget.Triangle(node)
+        }
+        val rp = pos(root)
+        if (hypot(px - rp.x, py - rp.y) <= TRI_ROOT + 4f) return DropTarget.Triangle(root)
+
+        // 3. root interior → effect ring; surrounding band → gap.
+        val d = hypot(px - rp.x, py - rp.y)
+        if (d <= ROOT_R) return DropTarget.EffectRing(root)
+        if (d <= ROOT_R + GAP_W) return DropTarget.Gap(root)
+        return null
+    }
+
+    /** Every currently-empty sprouted slot, at its canonical fan home (recomputed from live positions). */
+    fun emptyGhosts(): List<SlotGhost> {
+        val out = mutableListOf<SlotGhost>()
+        for (node in allNodes()) {
+            val p = pos(node)
+            if (node is RootNode) {
+                ghostGroup(out, p, ROOT_R, node.glyphs.flatMap { it.inputs }, UP)
+                ghostGroup(out, p, ROOT_R, node.triangle?.inputs ?: emptyList(), DOWN)
+            } else {
+                val base = atan2(p.y - parentY(node), p.x - parentX(node))
+                ghostGroup(out, p, NODE_R, node.head?.inputs ?: emptyList(), base)
+            }
+        }
+        return out
+    }
+
+    /** Live ghost position of an empty [slot], or null if it isn't currently an empty sprout. */
+    fun ghostPos(slot: Slot): P? = emptyGhosts().firstOrNull { it.slot === slot }?.let { P(it.x, it.y) }
+
+    /** Seed [node] at an explicit position — used when filling a slot, so the child lands on its ghost. */
+    fun seedAt(node: Node, x: Float, y: Float) { pos[node] = P(x, y) }
+
+    private fun ghostGroup(out: MutableList<SlotGhost>, center: P, originR: Float, slots: List<Slot>, base: Float) {
+        val n = slots.size
+        slots.forEachIndexed { i, slot ->
+            if (slot.filled) return@forEachIndexed
+            val a = base + (i - (n - 1) / 2f) * FAN
+            val dx = cos(a); val dy = sin(a)
+            out += SlotGhost(
+                slot,
+                center.x + dx * originR, center.y + dy * originR,
+                center.x + dx * CHILD_DIST, center.y + dy * CHILD_DIST,
+            )
+        }
     }
 
     // ── dragging ─────────────────────────────────────────────────────────────

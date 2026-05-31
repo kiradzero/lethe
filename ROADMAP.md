@@ -253,9 +253,8 @@ for non-commutative parents. Each node may carry a **triangle** target slot
 (`self`/`area`/…); the root always has one. The root is a **double circle**:
 inner = ordered effect list + triangle, the gap between inner and outer = the
 embed slot (`embed` + activation → write-to-item), and the outer arc is **open
-while editing — closing it is the commit**, gated on full live validation
-(type + required-companion checks). Live ξ/μ/φ/drift readout throughout. Glyphs
-drawn with line primitives (bespoke art later).
+while editing — closing it is the commit**, gated on full live type validation.
+Live ξ/μ/φ/drift readout throughout. Glyphs drawn with line primitives (bespoke art later).
 
 This is **not** a pure frontend on the current IR: the spec needs a richer glyph
 metadata model than M0 shipped, so M5 extends the backend first, keeping the
@@ -263,13 +262,14 @@ metadata model than M0 shipped, so M5 extends the backend first, keeping the
 before any pixel is drawn. Sub-steps:
 
 - **M5.0** ✅ — glyph metadata model: typed value inputs (`number`, `vec3`) beyond
-  the coarse glyph type, return types, a commutative flag, a role kind
-  (effect|modifier|head|target|meta), and required-companion sets. Extends
-  `GlyphDef`/`GlyphRegistry`.
-- **M5.1** ✅ — new glyphs and a `vec3` value type: the `get` accessor family
-  (`coords`, `view_direction`, `health`, `max_health`), `minus`/`div`, and a
-  vec3-typed `teleport`. Replaced compile-time scalar folding with a typed,
-  runtime-evaluated `Expr` IR (polymorphic arithmetic). Examples A and B compile and run from `/cast`.
+  the coarse glyph type, return types, a commutative flag, a role kind, and a
+  `subject` flag. Extends `GlyphDef`/`GlyphRegistry`. (The `modifier` role and
+  required-companion sets shipped here were removed mid-M5.3 — see below.)
+- **M5.1** ✅ — new glyphs and a `vec3` value type: the accessor family
+  (`coords`, `view_direction`, `health`, `max_health` — selector-as-head, no
+  `get`), `minus`/`div`, and a vec3-typed `teleport`. Replaced compile-time scalar
+  folding with a typed, runtime-evaluated `Expr` IR (polymorphic arithmetic).
+  Examples A and B compile and run from `/cast`.
 - **M5.2** ✅ — editor Screen scaffold + render spike. MC 26.x GUI is retained-mode with no
   native curves, so shapes are line-segments of rotated `fill` quads; per-point wobble. Opened by **G**.
 - **M5.3** — the full editor, in sub-steps:
@@ -278,9 +278,15 @@ before any pixel is drawn. Sub-steps:
   - **.2** ✅ model-driven rendering (connection-origin rule, pips on non-commutative).
   - **.3** ✅ layout: positions in a client view layer, decaying-drag (neighbours trail by graph
     distance), Shift-drag = rigid subtree.
-  - **.4** glyph palette + drag-drop into slots (live sprouting) + hit-testing.
-  - **.5** live type/companion validation + inline markers, gating the outer-arc commit.
-  - **.6** commit: close outer arc → minimal submit packet → server compile + cast/store.
+  - **.4** ✅ throwaway click-take/click-drop palette (`Pane`) + placement into working sub-regions
+    (`DropTarget` + `dropTargetAt`) with live sprouting + empty-slot ghosts; centred triangles (§8c).
+    Mid-step: **removed the `get`/companion mechanic** (overdesign — accessors are standalone
+    selector-as-head; regular nodes hold one glyph). Added editor §8 (square drawing grid + placement
+    ring) to docs; freehand grid deferred.
+  - **.5** ✅ live type validation + inline markers: lenient lowering emits a `HOLE` sentinel per empty
+    slot so the **reused** `SigilCompiler` reports structural *and* type errors in one pass
+    (`EditorValidator`); red missing-subject triangle, green ready arc, bottom-left error list.
+  - **.6** commit: close outer arc (gated on `ready`) → minimal submit packet → server compile + cast/store.
   - **.7** **casting paper** (on-use editor that casts, consumed only on success); then the
     **spellbook** (full editor, many named spells, no casting). Spellbook→item copy is later.
 

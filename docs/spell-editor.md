@@ -62,25 +62,20 @@ while `minus` connects to the `heal` circle.
 
 ## 2. Glyph composition and roles
 
-Multiple glyphs can live in one circle's glyph area. Their role is determined
-**entirely by metadata** (already implemented), in two categories:
+A regular node holds exactly **one** glyph (its head); the root inner circle is
+the sole exception — it holds an **ordered list** of effect glyphs. Roles are
+determined **entirely by metadata** (already implemented):
 
-- **Modifier glyphs** — co-build a *single* expression inside one node. Order
-  among them is **irrelevant**, but completeness is enforced. Example:
-  `get` + `coords` + (triangle:`self`) together mean "get self's coords". `get`
-  is a generic accessor; the accompanying glyph (`coords`, `view_direction`,
-  `health`, `max_health`, …) selects what is read; the triangle supplies the
-  subject.
-  - Missing a required companion is a **compile error**. E.g. `view_direction`
-    in a circle without `get` and without a `self` triangle is invalid — all
-    three are mandatory together.
+- **Accessor glyphs** (`coords`, `view_direction`, `health`, `max_health`, …) —
+  a standalone selector that reads one property of its subject. The selector is
+  the head and carries the read type; the node's triangle supplies the subject
+  (`self`, …). Selector-as-head: there is **no** separate `get` glyph (the
+  companion mechanic was dropped as overdesign — one verb against N properties is
+  just N glyphs; reintroduce composition only if a real verb×property matrix appears).
+  - An accessor in a circle with no subject triangle is a **compile error**.
 - **Effect glyphs** — independently applicable actions. Only meaningful in the
   **root inner circle**, where they form an **ordered list** (e.g. `heal` then
   `ignite`). Order is the code application order.
-
-The editor distinguishes "second glyph = second effect" from "second glyph =
-modifier of the first" by reading this metadata kind. No structural disambiguation
-needed.
 
 ---
 
@@ -175,10 +170,8 @@ Type checking runs **live** as the user edits, not deferred to commit.
   connects to a `10` node (radius).
 - `heal` magnitude input connects to a `minus` node (non-commutative → ordinal
   markers shown).
-  - `minus` arg0 (lhs/minuend) = a node with `get` + `max_health` + triangle
-    `self`.
-  - `minus` arg1 (rhs/subtrahend) = a node with `get` + `health` + triangle
-    `self`.
+  - `minus` arg0 (lhs/minuend) = a node with `max_health` + triangle `self`.
+  - `minus` arg1 (rhs/subtrahend) = a node with `health` + triangle `self`.
 - Second effect added later: `ignite` for 5 seconds → `ignite` is a second entry
   in the root's ordered effect list, with a `5` node as its duration input.
 - Gap contains `embed` + `use` → write-to-item.
@@ -194,10 +187,10 @@ Authoring trace (illustrates sprouting order):
 3. Drop `teleport` into the inner circle → it sprouts **one** empty child (needs
    a `vec3`).
 4. Into that child drop `plus` → sprouts two children, a and b.
-5. Child a: drop `get` + `coords` + triangle `self` → "self's coords". Closed.
+5. Child a: drop `coords` + triangle `self` → "self's coords". Closed.
 6. Child b: drop `mul` → sprouts b1, b2.
    - b1: `10`.
-   - b2: `get` + `view_direction` + triangle `self`.
+   - b2: `view_direction` + triangle `self`.
 7. All nodes closed, no empty sprouts → spell ready.
 8. To reuse it: drop `embed` + `use` into the gap, then close the outer circle.
 
@@ -208,7 +201,7 @@ Authoring trace (illustrates sprouting order):
 - [ ] Tree data model: node = { glyphs[], triangle?, inputs[] }; inputs carry a
       fixed index (sprout order) = argument source of truth.
 - [ ] Glyph metadata drives: arity + input types, commutative flag, role kind
-      (effect | modifier | head | target | meta), required-companion sets.
+      (effect | head | target | meta).
 - [ ] Auto-sprout empty child circles on glyph drop; auto-prune on glyph removal.
 - [ ] Connection origin = owning slot (circle edge vs triangle).
 - [ ] Root double-circle with: inner effect list, gap/embed slot, open outer arc;
@@ -218,6 +211,71 @@ Authoring trace (illustrates sprouting order):
       hover tooltips with role names.
 - [ ] Drag = layout only; never mutates semantics.
 - [ ] Example A and Example B reproducible as the two test fixtures.
+
+---
+
+## 8. Glyph drawing and in-circle placement
+
+Two **independent** coordinate systems. Do not conflate them.
+
+### 8a. Drawing grid (shape authoring)
+
+- Glyphs are drawn freehand on a **square snap grid**. A stroke from any node may
+  only connect to the **nearest 8 nodes** around it (king-move neighbours: 4
+  orthogonal + 4 diagonal). Connections that skip a node — e.g. centre → (+2x,
+  +1y), a knight's move — are forbidden, so every segment lands on an adjacent
+  node. This gives 8 stroke directions for distinguishing glyphs (a true
+  octagonal lattice is impossible in Cartesian coordinates; the 8-neighbour lock
+  approximates it on a square grid).
+- The grid is **hidden by default** when the editor opens. As the user zooms in
+  (scroll wheel), the grid vertices fade in progressively — the closer the zoom,
+  the sharper the snap points. Zoom is required because the grid is finer than
+  the circles; without it glyphs would render too large inside a circle.
+- The user draws inside a **working sub-region** of a node: the circle interior
+  (glyph-ring area), a triangle, or the root gap. Strokes drawn **outside** any
+  working sub-region are ignored (not committed to any glyph).
+- The grid is purely a drawing canvas for the *shape* of one glyph. It has
+  nothing to do with where the finished glyph is placed. Do NOT place glyphs at
+  grid nodes.
+
+### 8b. Placement ring (where committed glyphs sit in a circle)
+
+Once a drawn glyph is validated, it is placed as a single unit on a **placement
+ring** inside the circle (radius > triangle bounding box, so glyphs never overlap
+the central triangle).
+
+- Glyphs in one circle are distributed **evenly** around the ring: for N glyphs,
+  angular step = 360°/N.
+- The **first** glyph anchors at **45°** (upper-right). Subsequent glyphs go
+  **clockwise**.
+- Adding a glyph **rebalances** all existing glyphs to the new even spacing,
+  with an **animated transition** to the new angles (consistent with idle
+  wobble). Sequence:
+  - 1 glyph → 45°
+  - 2 glyphs → 45°, 225°
+  - 3 glyphs → 120° apart
+  - 4 glyphs → 90° apart, etc.
+- **Insertion order is the source of truth** and is stored in the model. The
+  visual angle is derived from order, not the reverse. (Reordering by drag is a
+  future feature — not now.)
+- The placement ring now applies to the root inner circle's ordered **effect
+  list** (e.g. `heal`, `ignite`); their order is the application order (§4) and
+  the visual placement follows the model's insertion sequence above. Regular nodes
+  hold a single glyph, so they use only the 45° anchor.
+
+### 8c. Triangle target glyph — special case
+
+- The target glyph inside a triangle (`self`, `area`, …) is **always centered**
+  in the triangle, drawn there, and **never moves**. It does not join the
+  placement ring. Exactly one target glyph per triangle.
+
+### Working sub-regions summary
+
+| Region | Holds | Placement |
+|--------|-------|-----------|
+| Circle (glyph-ring) | one or more glyphs | even ring, 45° anchor, clockwise, animated rebalance |
+| Triangle | exactly one target glyph | centered, fixed |
+| Root gap | embed + activation glyphs | dedicated structural slot |
 
 ---
 
@@ -311,7 +369,7 @@ editor's multi-glyph-per-circle model is linearised for the console:
   `(get max_health self)`. The selector glyph is the head; its single arg is the
   subject target glyph (`self` → caster, `single` → look target). The selector
   carries the return type (`coords`/`view_direction` → `vec3`, `health`/
-  `max_health` → `number`). `get` stays an editor-only composition glyph.
+  `max_health` → `number`). There is no `get` glyph — each accessor is standalone.
 - **Arithmetic is polymorphic.** `plus`/`minus` need two same-typed operands;
   `mul`/`div` scale a `vec3` by a `number`. Result type is inferred from operands
   (so `mul 10 view_direction → vec3`), not from the glyph's number slot metadata.

@@ -11,8 +11,6 @@ enum class GlyphRole {
     TARGET,
     /** Fills a sprouted child slot; returns a value (the spec's "head"). */
     VALUE,
-    /** Companion glyph inside a node (e.g. `get`); occupies no slot of its own. */
-    MODIFIER,
     /** Root-only zero-input gate placed in the spell-conditions ring; feeds ξ selectivity. */
     SPELL_CONDITION,
     /** Root gap: the embedding meta-glyph and the activation glyph. */

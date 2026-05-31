@@ -134,32 +134,27 @@ object GlyphRegistry {
     ))
 
     // ── TECHNICAL — accessors ───────────────────────────────────────────────────
-    // `get` is a MODIFIER companion; the selector glyph is the head that carries the read type
-    // and requires a subject triangle.
+    // Selector-as-head: each accessor is a standalone glyph that reads one property of its subject
+    // triangle (no `get` companion). The selector carries the read type.
 
-    val GET = register(GlyphDef(
-        id = id("get"), type = GlyphType.TECHNICAL, role = GlyphRole.MODIFIER, returns = ValueType.NONE,
-        xi = 0.0, companionOf = "accessor",
-        description = "Accessor: reads a property of the subject (pair with a selector glyph)",
-    ))
     val COORDS = register(GlyphDef(
         id = id("coords"), type = GlyphType.TECHNICAL, role = GlyphRole.VALUE, returns = ValueType.VEC3,
-        xi = 0.0, subject = true, requiresCompanion = "accessor",
+        xi = 0.0, subject = true,
         description = "The subject's position",
     ))
     val VIEW_DIRECTION = register(GlyphDef(
         id = id("view_direction"), type = GlyphType.TECHNICAL, role = GlyphRole.VALUE, returns = ValueType.VEC3,
-        xi = 0.0, subject = true, requiresCompanion = "accessor",
+        xi = 0.0, subject = true,
         description = "The subject's look direction",
     ))
     val HEALTH = register(GlyphDef(
         id = id("health"), type = GlyphType.TECHNICAL, role = GlyphRole.VALUE, returns = ValueType.NUMBER,
-        xi = 0.0, subject = true, requiresCompanion = "accessor",
+        xi = 0.0, subject = true,
         description = "The subject's current health",
     ))
     val MAX_HEALTH = register(GlyphDef(
         id = id("max_health"), type = GlyphType.TECHNICAL, role = GlyphRole.VALUE, returns = ValueType.NUMBER,
-        xi = 0.0, subject = true, requiresCompanion = "accessor",
+        xi = 0.0, subject = true,
         description = "The subject's maximum health",
     ))
 

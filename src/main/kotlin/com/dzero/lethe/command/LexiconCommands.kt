@@ -3,8 +3,10 @@ package com.dzero.lethe.command
 import com.dzero.lethe.Lethe
 import com.dzero.lethe.spell.compiler.SigilCompiler
 import com.dzero.lethe.spell.editor.EditorFixtures
+import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
 import com.dzero.lethe.spell.editor.toSigilNode
+import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
@@ -60,6 +62,23 @@ object LexiconCommands {
                 }
             }
         }
+        // M5.3.5 proof: live validation eats partial/ill-typed trees via lenient lowering + reused
+        // compiler, reporting empty-slot counts and typed errors (expected-vs-empty, type mismatch).
+        out.append("\n§6Validation (partial trees)§r\n")
+        val diagCases = listOf(
+            "teleport, no destination" to RootNode().apply { setTarget("self"); addEffect("teleport") },
+            "heal magnitude = coords (vec3)" to
+                RootNode().apply { setTarget("self"); addEffect("heal").input(0).drop("coords").setSubject("self") },
+        )
+        for ((label, tree) in diagCases) {
+            val d = tree.validate()
+            out.append("§e").append(label).append("§r\n")
+            out.append("  ready=").append(d.ready)
+                .append(" empties=").append(d.emptySlots.size)
+                .append(" missingSubjects=").append(d.missingSubjects.size).append('\n')
+            if (d.errors.isNotEmpty()) out.append("  §cerrors: ${d.errors.joinToString("; ")}§r\n")
+        }
+
         source.sendSuccess({ Component.literal(out.toString().trimEnd()) }, false)
         return 1
     }

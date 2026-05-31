@@ -26,10 +26,10 @@ object EditorFixtures {
         val root = RootNode()
         root.setTarget("self")
         val plus = root.addEffect("teleport").input(0).drop("plus")
-        plus.input(0).drop("coords").setSubject("self").addModifier("get")
+        plus.input(0).drop("coords").setSubject("self")
         val mul = plus.input(1).drop("mul")
         mul.input(0).drop("val_10")
-        mul.input(1).drop("view_direction").setSubject("self").addModifier("get")
+        mul.input(1).drop("view_direction").setSubject("self")
         root.outerClosed = true
         return root
     }
