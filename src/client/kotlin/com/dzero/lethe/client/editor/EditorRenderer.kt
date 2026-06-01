@@ -3,14 +3,22 @@ package com.dzero.lethe.client.editor
 import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.RootNode
+import com.dzero.lethe.client.render.Zappy
+import com.dzero.lethe.client.render.ZappyElement
+import com.dzero.lethe.client.render.ZappyMesh
 import com.dzero.lethe.spell.glyph.GlyphForms
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.sin
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
+import net.minecraft.client.gui.navigation.ScreenRectangle
 import net.minecraft.network.chat.Component
+import org.joml.Matrix3x2f
 
 /**
  * M5.3.3: renders the editor tree from [EditorLayout]'s stored positions. Two passes — all
@@ -40,22 +48,42 @@ object EditorRenderer {
       0.45f // half-angle embed/activation forms spread over, around the opening
   private const val TRI_GLYPH_FIT =
       0.45f // §9a: triangle glyph fits the incircle (radius = circumR/2) with a small margin
-  private const val GLYPH_STROKE_R =
-      0.9f // disc-stamp brush radius for glyph strokes (§9d) — thin but solid
+  private const val GLYPH_W_OUTER = 1.8f // zappy glyph stroke: dark outer width (thinner, item 3)
+  private const val GLYPH_W_INNER = 0.7f // zappy glyph stroke: light inner core width
+  private const val GLYPH_SPOT_R = 1.0f // zappy hexagon spot radius at form nodes
+  private const val GLYPH_VARIANCE = 1.4f // wobble strength for glyph forms (short segments)
+  private const val GLYPH_SCALE = 1.5f // relative scale of drawn glyphs: a form-cell maps to CELL·this world units (still clamped to the slot)
+  private const val TWO_PI = (2.0 * PI).toFloat()
+  // Circles (ST7): ~2× thinner than the glyph line; smooth low-frequency radial wobble (gentle lobes).
+  private const val CIRCLE_W_OUTER = 0.9f
+  private const val CIRCLE_W_INNER = 0.4f
+  private const val CIRCLE_AMP = 1.5f   // radial bulge, world px
+  private const val CIRCLE_FREQ = 2.5f  // ~lobes around the loop — the wavelength knob (lower = smoother)
+  private const val CIRCLE_SPEED = 0.3f // how fast the lobes drift
+  // Triangles (ST7): drawn in their own colour, slightly more present than circles.
+  private const val TRI_W_OUTER = 1.0f
+  private const val TRI_W_INNER = 0.45f
+  private const val TRI_VARIANCE = 0.7f
+  private const val TRI_KINK = 0.25f
   private const val WIRE_HANDLE =
       0.18f // bezier handle as a fraction of chord — how much wires bend
   private const val WIRE_HANDLE_MAX =
       24f // px cap on the handle, so the curve can't bow inside a circle
+  // Wires (ST8): a thin single zappy line; wobble animates only while a circle is being dragged, else clean.
+  private const val WIRE_W = 0.9f
+  private const val WIRE_SAMPLES = 16   // bezier polyline resolution
+  private const val WIRE_HOPS = 3       // makeZappy subdivision per sample segment (only while dragging)
+  private const val WIRE_VARIANCE = 0.8f
 
-  fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics) {
+  fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean) {
     layout.ensureSeeded()
-    drawGhosts(g, layout, t)
-    drawConnections(g, layout, layout.root, 0f, 0f) // wires, below
+    drawGhosts(g, layout, t, dragging)
+    drawConnections(g, layout, layout.root, 0f, 0f, t, dragging) // wires, below
     drawCircles(g, layout, layout.root, t, diag) // circles/labels, on top
   }
 
   /** Faint placeholder circles for every empty sprouted slot, with a stub to their origin. */
-  private fun drawGhosts(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float) {
+  private fun drawGhosts(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, dragging: Boolean) {
     for (gh in layout.emptyGhosts()) {
       val (ux, uy) = unit(gh.originX, gh.originY, gh.x, gh.y)
       wire(
@@ -69,9 +97,11 @@ object EditorRenderer {
           ux,
           uy,
           GHOST,
+          t,
+          dragging,
       )
-      val s = (System.identityHashCode(gh.slot) % 1000) / 7f
-      CanvasRenderer.ring(g, gh.x, gh.y, EditorLayout.GHOST_R, GHOST, 1f, 32, t, 1.0f, s)
+      val s = (System.identityHashCode(gh.slot) % 1000) / 7.0
+      zappyCircle(g, gh.x, gh.y, EditorLayout.GHOST_R, GHOST, t, s)
     }
   }
 
@@ -83,6 +113,8 @@ object EditorRenderer {
       node: Node,
       flowX: Float,
       flowY: Float,
+      t: Float,
+      dragging: Boolean,
   ) {
     if (node is RootNode) {
       val p = layout.pos(node)
@@ -91,16 +123,8 @@ object EditorRenderer {
         eff.inputs.forEachIndexed { i, slot ->
           slot.child?.let { c ->
             connectAndRecurse(
-                g,
-                layout,
-                a.x,
-                a.y,
-                lvx,
-                lvy,
-                c,
-                eff.def?.commutative == true,
-                eff.inputs.size,
-                i,
+                g, layout, a.x, a.y, lvx, lvy, c,
+                eff.def?.commutative == true, eff.inputs.size, i, t, dragging,
             )
           }
         }
@@ -109,16 +133,8 @@ object EditorRenderer {
         tri.inputs.forEachIndexed { i, slot ->
           slot.child?.let { c ->
             connectAndRecurse(
-                g,
-                layout,
-                p.x,
-                p.y,
-                0f,
-                1f,
-                c,
-                tri.def?.commutative == true,
-                tri.inputs.size,
-                i,
+                g, layout, p.x, p.y, 0f, 1f, c,
+                tri.def?.commutative == true, tri.inputs.size, i, t, dragging,
             )
           } // radius leaves downward
         }
@@ -134,16 +150,8 @@ object EditorRenderer {
           // Leave along the node's incoming flow (so circle-to-circle wires bend, not just central
           // ones).
           connectAndRecurse(
-              g,
-              layout,
-              p.x + ux * r,
-              p.y + uy * r,
-              flowX,
-              flowY,
-              c,
-              head.def?.commutative == true,
-              head.inputs.size,
-              i,
+              g, layout, p.x + ux * r, p.y + uy * r, flowX, flowY, c,
+              head.def?.commutative == true, head.inputs.size, i, t, dragging,
           )
         }
       }
@@ -165,23 +173,25 @@ object EditorRenderer {
       commutative: Boolean,
       arity: Int,
       index: Int,
+      t: Float,
+      dragging: Boolean,
   ) {
     val cp = layout.pos(child)
     val (ux, uy) = unit(ox, oy, cp.x, cp.y)
     val r = layout.radiusOf(child)
     val ex = cp.x - ux * r // arrival point on the child edge
     val ey = cp.y - uy * r
-    wire(g, ox, oy, ex, ey, lvx, lvy, ux, uy, FAINT)
-    if (!commutative && arity > 1)
-        CanvasRenderer.pips(g, ex - ux * 8f, ey - uy * 8f, index + 1, PIP)
-    drawConnections(g, layout, child, ux, uy)
+    wire(g, ox, oy, ex, ey, lvx, lvy, ux, uy, FAINT, t, dragging)
+    if (!commutative && arity > 1) pips(g, ex - ux * 8f, ey - uy * 8f, index + 1, PIP)
+    drawConnections(g, layout, child, ux, uy, t, dragging)
   }
 
   /**
-   * A dashed cubic Bézier whose end tangents follow the leave (lvx,lvy) and enter (etx,ety) unit
-   * directions — leaving along the parent's flow, entering along the line into the child. The bend
-   * therefore depends on the anchor positions: near-straight when those align with the chord,
-   * bowing when they don't (fanned siblings, dragged nodes), instead of a fixed perpendicular bow.
+   * A cubic Bézier whose end tangents follow the leave (lvx,lvy) and enter (etx,ety) unit directions —
+   * leaving along the parent's flow, entering along the line into the child. The bend depends on the
+   * anchor positions: near-straight when those align with the chord, bowing when they don't. Drawn as a
+   * thin single zappy line (ST8); the wobble animates only while a circle is being [dragging]-ged, else
+   * it's the clean Bézier so static wires read smooth.
    */
   private fun wire(
       g: GuiGraphicsExtractor,
@@ -194,22 +204,47 @@ object EditorRenderer {
       etx: Float,
       ety: Float,
       color: Int,
+      t: Float,
+      dragging: Boolean,
   ) {
     val len = hypot(ex - ox, ey - oy)
     if (len < 1e-3f) return
     val h = (WIRE_HANDLE * len).coerceAtMost(WIRE_HANDLE_MAX)
-    CanvasRenderer.bezierDashed(
-        g,
-        ox,
-        oy,
-        ox + lvx * h,
-        oy + lvy * h,
-        ex - etx * h,
-        ey - ety * h,
-        ex,
-        ey,
-        color,
-    )
+    val bare = cubicPts(ox, oy, ox + lvx * h, oy + lvy * h, ex - etx * h, ey - ety * h, ex, ey, WIRE_SAMPLES)
+    val pts =
+        if (dragging) Zappy.makeZappy(bare, hops = WIRE_HOPS, variance = WIRE_VARIANCE, seed = (ox + ey).toDouble(), time = t)
+        else bare
+    val mesh = ZappyMesh()
+    Zappy.drawLineSeq(mesh, pts, WIRE_W, color)
+    submit(g, mesh)
+  }
+
+  /** Sample a cubic Bézier (P0..P3) into [n]+1 interleaved x,y points. */
+  private fun cubicPts(
+      p0x: Float, p0y: Float, p1x: Float, p1y: Float, p2x: Float, p2y: Float, p3x: Float, p3y: Float, n: Int,
+  ): FloatArray {
+    val out = FloatArray((n + 1) * 2)
+    for (i in 0..n) {
+      val u = i.toFloat() / n
+      out[i * 2] = cubic(p0x, p1x, p2x, p3x, u)
+      out[i * 2 + 1] = cubic(p0y, p1y, p2y, p3y, u)
+    }
+    return out
+  }
+
+  private fun cubic(a: Float, b: Float, c: Float, d: Float, u: Float): Float {
+    val m = 1f - u
+    return m * m * m * a + 3f * m * m * u * b + 3f * m * u * u * c + u * u * u * d
+  }
+
+  /** Ordinal marker: [count] small axis-aligned dots in a row centred on (x,y). */
+  private fun pips(g: GuiGraphicsExtractor, x: Float, y: Float, count: Int, color: Int) {
+    val spacing = 4f
+    val start = x - (count - 1) * spacing / 2f
+    for (i in 0 until count) {
+      val px = (start + i * spacing).toInt(); val py = y.toInt()
+      g.fill(px - 1, py - 1, px + 1, py + 1, color)
+    }
   }
 
   // ── pass 2: circles / labels (on top) ──────────────────────────────────────
@@ -244,26 +279,18 @@ object EditorRenderer {
     val innerR = EditorLayout.ROOT_R
     val outerR = innerR + EditorLayout.GAP_W
 
-    CanvasRenderer.ring(g, p.x, p.y, innerR, INK, 1f, 72, t, 1.3f, seed(root))
-    // §9c: outer-arc opening at lower-left — filled the long way round, leaving a gap centred on
-    // GAP_CENTER.
+    zappyCircle(g, p.x, p.y, innerR, INK, t, seed(root).toDouble())
+    // §9c: outer-arc opening at lower-left — leaving a gap centred on GAP_CENTER.
     val gapDeg = Math.toDegrees(GAP_CENTER.toDouble())
     if (root.outerClosed)
-        CanvasRenderer.ring(g, p.x, p.y, outerR, FAINT, 1f, 80, t, 1.8f, seed(root) + 9f)
+        zappyCircle(g, p.x, p.y, outerR, FAINT, t, seed(root) + 9.0)
     else
-        CanvasRenderer.arc(
-            g,
-            p.x,
-            p.y,
-            outerR,
+        zappyArc(
+            g, p.x, p.y, outerR,
             rad(gapDeg - GAP_HALF_DEG),
             rad(gapDeg + GAP_HALF_DEG - 360.0),
             if (diag.ready) READY else FAINT,
-            1f,
-            80,
-            t,
-            1.8f,
-            seed(root) + 9f,
+            t, seed(root) + 9.0,
         )
 
     // Root gap (embed slot): embed + activation as separate forms, spread across the opening (the
@@ -271,46 +298,26 @@ object EditorRenderer {
     val bandR = (innerR + outerR) / 2f
     val gapGlyphs = listOfNotNull(root.embed?.id, root.activation)
     if (gapGlyphs.isEmpty()) {
-      CanvasRenderer.ring(
-          g,
-          p.x + bandR * cos(GAP_CENTER),
-          p.y + bandR * sin(GAP_CENTER),
-          7f,
-          GHOST,
-          1f,
-          20,
-          t,
-          0.6f,
-          seed(root) + 6f,
-      )
+      zappyCircle(g, p.x + bandR * cos(GAP_CENTER), p.y + bandR * sin(GAP_CENTER), 7f, GHOST, t, seed(root) + 6.0)
     } else {
       val n = gapGlyphs.size
       gapGlyphs.forEachIndexed { i, gid ->
         val a = GAP_CENTER + if (n == 1) 0f else GAP_HALF_ARC * (2f * i / (n - 1) - 1f)
-        glyph(g, p.x + bandR * cos(a), p.y + bandR * sin(a), gid, GLYPH_RING)
+        glyph(g, p.x + bandR * cos(a), p.y + bandR * sin(a), gid, GLYPH_RING, t, seed(root) + 80.0 + i, a - TOP)
       }
     }
 
     // Inner ordered effect list on a ring, clockwise from top (root always shows its target
-    // triangle).
-    effectPositions(layout, root).forEach { (eff, a) -> glyph(g, a.x, a.y, eff.id, GLYPH_RING) }
+    // triangle); each effect faces the centre (§ST6).
+    effectPositions(layout, root).forEachIndexed { i, (eff, a) ->
+      glyph(g, a.x, a.y, eff.id, GLYPH_RING, t, seed(root) + 100.0 + i, atan2(a.y - p.y, a.x - p.x) - TOP)
+    }
 
     // Triangle is a permanent, centred working area; red while its required target is empty (§8c).
     val triColor = if (root in diag.missingSubjects) WARN else ACCENT
-    CanvasRenderer.triangle(
-        g,
-        p.x,
-        p.y,
-        EditorLayout.TRI_ROOT,
-        0f,
-        triColor,
-        1f,
-        t,
-        0.8f,
-        seed(root) + 3f,
-    )
+    zappyTriangle(g, p.x, p.y, EditorLayout.TRI_ROOT, 0f, triColor, t, seed(root) + 3.0)
     root.triangle?.let {
-      glyph(g, p.x, p.y, it.id, EditorLayout.TRI_ROOT * TRI_GLYPH_FIT, fitDiagonal = true)
+      glyph(g, p.x, p.y, it.id, EditorLayout.TRI_ROOT * TRI_GLYPH_FIT, t, seed(root) + 70.0)
     }
   }
 
@@ -322,31 +329,21 @@ object EditorRenderer {
       diag: EditorDiagnostics,
   ) {
     val p = layout.pos(node)
-    CanvasRenderer.ring(g, p.x, p.y, layout.radiusOf(node), INK, 1f, 56, t, 1.0f, seed(node))
+    zappyCircle(g, p.x, p.y, layout.radiusOf(node), INK, t, seed(node).toDouble())
 
     // Head glyph: centred when the node has no subject triangle, else on the ring at top (clears
     // it).
     val (hx, hy) = contentPos(p.x, p.y, EditorLayout.RING_NODE, 0, 1, node.needsSubject)
     val head = node.head
-    if (head != null) glyph(g, hx, hy, head.id, if (node.needsSubject) GLYPH_RING else GLYPH_HEAD)
+    if (head != null)
+        glyph(g, hx, hy, head.id, if (node.needsSubject) GLYPH_RING else GLYPH_HEAD, t, seed(node) + 50.0)
     else label(g, hx, hy, "?")
 
     if (node.needsSubject) {
       val triColor = if (node in diag.missingSubjects) WARN else ACCENT
-      CanvasRenderer.triangle(
-          g,
-          p.x,
-          p.y,
-          EditorLayout.TRI_NODE,
-          0f,
-          triColor,
-          1f,
-          t,
-          0.6f,
-          seed(node) + 3f,
-      )
+      zappyTriangle(g, p.x, p.y, EditorLayout.TRI_NODE, 0f, triColor, t, seed(node) + 3.0)
       node.triangle?.let {
-        glyph(g, p.x, p.y, it.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, fitDiagonal = true)
+        glyph(g, p.x, p.y, it.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, t, seed(node) + 70.0)
       }
     }
   }
@@ -394,14 +391,15 @@ object EditorRenderer {
   }
 
   /**
-   * A committed glyph (T3.4): its canonical drawing form, centred on [cx],[cy] and scaled —
-   * independent of the capture grid/camera ("not attached to grid"). Default scaling makes the
-   * bbox's larger side span 2·[displayR]; with [fitDiagonal] the bbox *diagonal* spans 2·[displayR]
-   * instead, so the whole box fits inside a circle of radius [displayR] — used to keep a triangle's
-   * target glyph inside the incircle (§9a). Form space is y-up, screen is y-down, so y is flipped.
-   * The stroke is a thin disc-stamp brush along the form's grid polyline — clean round joints/caps,
-   * no smoothing, so the shape stays true (§9d). A closed form (loop) stamps its closing segment
-   * too. Formless glyphs (`val_1`/`val_10`/`if_*`) fall back to the text label.
+   * A committed glyph (T3.4): its canonical drawing form, centred on [cx],[cy]. Scale is grid-tied
+   * (item 4): one form-cell = `CELL·GLYPH_SCALE` world units, so a placed glyph is the same size it
+   * was drawn (a bit smaller), clamped so its bbox diagonal still fits inside radius [displayR] (the
+   * slot budget — keeps tight triangle targets from overflowing). Form space is y-up, screen y-down.
+   * The stroke is a Hex-style zappy double line (§10): the bare grid polyline is wobbled by
+   * [Zappy.makeZappy] (animated by [t], noise lane chosen by [seed]) then drawn as a dark outer +
+   * light inner pass, with hexagon spots at the bare nodes (makeZappy keeps them un-wobbled, so the
+   * spots sit on the line). A closed form's polyline already closes (first==last). Formless glyphs
+   * (`val_1`/`val_10`/`if_*`) fall back to the text label.
    */
   private fun glyph(
       g: GuiGraphicsExtractor,
@@ -409,7 +407,9 @@ object EditorRenderer {
       cy: Float,
       id: String,
       displayR: Float,
-      fitDiagonal: Boolean = false,
+      t: Float,
+      seed: Double,
+      faceAngle: Float = 0f,
   ) {
     val form = GlyphForms.formOf(id) ?: return label(g, cx, cy, short(id))
     val cells = form.cells()
@@ -419,18 +419,82 @@ object EditorRenderer {
     val maxY = cells.maxOf { it.y }
     val w = (maxX - minX).toFloat()
     val h = (maxY - minY).toFloat()
-    val span = if (fitDiagonal) hypot(w, h) else maxOf(w, h)
-    val s = 2f * displayR / span.coerceAtLeast(1f)
+    val diag = hypot(w, h).coerceAtLeast(1f)
+    val s = min(EditorLayout.CELL * GLYPH_SCALE, 2f * displayR / diag) // grid scale, clamped to the slot
     val bx = (minX + maxX) / 2f
     val by = (minY + maxY) / 2f
-    val pts = cells.map { (cx + (it.x - bx) * s) to (cy - (it.y - by) * s) }
-    CanvasRenderer.brush(
-        g,
-        pts,
-        GLYPH_STROKE_R,
-        INK,
-        closed = pts.size > 1 && pts.first() == pts.last(),
-    )
+    // §ST6: rotate the form so its bottom faces the circle centre (faceAngle clockwise, screen y-down).
+    val ca = cos(faceAngle); val sa = sin(faceAngle)
+    val bare = FloatArray(cells.size * 2)
+    cells.forEachIndexed { i, c ->
+      val lx = (c.x - bx) * s
+      val ly = -(c.y - by) * s            // form is y-up, screen y-down
+      bare[i * 2] = cx + lx * ca - ly * sa
+      bare[i * 2 + 1] = cy + lx * sa + ly * ca
+    }
+    val pts = Zappy.makeZappy(bare, variance = GLYPH_VARIANCE, seed = seed, time = t)
+    val mesh = ZappyMesh()
+    Zappy.drawLineSeq(mesh, pts, GLYPH_W_OUTER, INK)
+    Zappy.drawLineSeq(mesh, pts, GLYPH_W_INNER, Zappy.screen(INK))
+    val spotCol = Zappy.dodge(INK)
+    var i = 0
+    while (i < bare.size) {
+      Zappy.drawSpot(mesh, bare[i], bare[i + 1], GLYPH_SPOT_R, spotCol)
+      i += 2
+    }
+    submit(g, mesh)
+  }
+
+  // ── zappy shape helpers (ST7) ──────────────────────────────────────────────
+
+  /** Hand one frame's [mesh] to the GUI as a world-space [ZappyElement] (camera baked into the pose). */
+  private fun submit(g: GuiGraphicsExtractor, mesh: ZappyMesh) {
+    if (mesh.isEmpty) return
+    g.guiRenderState.addGuiElement(
+        ZappyElement(
+            mesh.verts(), mesh.colors(), Matrix3x2f(g.pose()),
+            ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()), null))
+  }
+
+  /** Draw a prebuilt polyline [pts] as the double-line in [color] (outer) + [Zappy.screen] (inner core). */
+  private fun drawDouble(g: GuiGraphicsExtractor, pts: FloatArray, outerW: Float, innerW: Float, color: Int) {
+    val mesh = ZappyMesh()
+    Zappy.drawLineSeq(mesh, pts, outerW, color)
+    Zappy.drawLineSeq(mesh, pts, innerW, Zappy.screen(color))
+    submit(g, mesh)
+  }
+
+  /** A [makeZappy]-wobbled double-line over [bare] (per-segment hop wobble — for short forms/triangles). */
+  private fun zappyStroke(
+      g: GuiGraphicsExtractor, bare: FloatArray, outerW: Float, innerW: Float, color: Int,
+      variance: Float, kink: Float, hops: Int, seed: Double, t: Float,
+  ) = drawDouble(g, Zappy.makeZappy(bare, hops = hops, variance = variance, kinkChance = kink, seed = seed, time = t), outerW, innerW, color)
+
+  private fun zappyCircle(g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, color: Int, t: Float, seed: Double) {
+    val seg = (r * 0.6f).toInt().coerceIn(28, 72)
+    val pts = Zappy.wobblyArcPts(cx, cy, r, 0f, TWO_PI, seg, CIRCLE_AMP, CIRCLE_FREQ, CIRCLE_SPEED, t, seed, taperEnds = false)
+    drawDouble(g, pts, CIRCLE_W_OUTER, CIRCLE_W_INNER, color)
+  }
+
+  private fun zappyArc(
+      g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, a0: Float, a1: Float, color: Int, t: Float, seed: Double,
+  ) {
+    val seg = (r * 0.6f * abs(a1 - a0) / TWO_PI).toInt().coerceIn(8, 72)
+    val pts = Zappy.wobblyArcPts(cx, cy, r, a0, a1, seg, CIRCLE_AMP, CIRCLE_FREQ, CIRCLE_SPEED, t, seed, taperEnds = true)
+    drawDouble(g, pts, CIRCLE_W_OUTER, CIRCLE_W_INNER, color)
+  }
+
+  /** Equilateral triangle (circumradius [r], [rotation] rad) as a closed zappy loop in its own [color]. */
+  private fun zappyTriangle(
+      g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, rotation: Float, color: Int, t: Float, seed: Double,
+  ) {
+    val bare = FloatArray(8) // corners 0,1,2 then back to 0 → makeZappy pins & closes it
+    for (i in 0..3) {
+      val a = rotation + TWO_PI * (i % 3) / 3f + (PI / 2.0).toFloat()
+      bare[i * 2] = cx + r * cos(a)
+      bare[i * 2 + 1] = cy + r * sin(a)
+    }
+    zappyStroke(g, bare, TRI_W_OUTER, TRI_W_INNER, color, TRI_VARIANCE, TRI_KINK, 6, seed, t)
   }
 
   private fun rad(deg: Double): Float = (deg * PI / 180.0).toFloat()

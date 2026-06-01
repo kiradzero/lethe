@@ -1,5 +1,8 @@
 package com.dzero.lethe.client.editor
 
+import com.dzero.lethe.client.render.Zappy
+import com.dzero.lethe.client.render.ZappyElement
+import com.dzero.lethe.client.render.ZappyMesh
 import com.dzero.lethe.net.LethePackets
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
@@ -15,9 +18,11 @@ import com.dzero.lethe.spell.glyph.GlyphReturnKind
 import net.minecraft.ChatFormatting
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
+import net.minecraft.client.gui.navigation.ScreenRectangle
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
+import org.joml.Matrix3x2f
 import org.lwjgl.glfw.GLFW
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -52,6 +57,9 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     private val maxStrokeCells = 16                    // cap to stop cyclic junk strokes (e.g. 136136…)
     private val STROKE = 0xFFFFE08A.toInt()
     private val STROKE_FAINT = 0x66FFE08A
+    private val STROKE_W_OUTER = 3f       // live zappy stroke widths (screen space; the stroke is zoomed-in)
+    private val STROKE_W_INNER = 1.2f
+    private val STROKE_VARIANCE = 0.6f    // gentle wobble so it still tracks the hand (item 1)
 
     // Recognition feedback (T3.3): a short message at the stroke's end, lerping to the backdrop over ~1s.
     private class Feedback(val text: String, val rgb: Int, val gi: Int, val gj: Int, val expiry: Long)
@@ -81,10 +89,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         pose.pushMatrix()
         pose.translate(camera.panX, camera.panY)
         pose.scale(camera.scale)
-        EditorRenderer.draw(g, layout, t, diag)
+        EditorRenderer.draw(g, layout, t, diag, dragNode != null)
         pose.popMatrix()
 
-        drawStroke(g, mouseX, mouseY)
+        drawStroke(g, mouseX, mouseY, t)
 
         val hovered = pane.rowAt(mouseX.toFloat(), mouseY.toFloat(), palette.size) ?: -1
         val selected = held?.let { palette.indexOf(it) } ?: -1
@@ -94,17 +102,32 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         held?.let { g.textRenderer().accept(TextAlignment.LEFT, mouseX + 8, mouseY - 4, Component.literal(short(it.id))) }
     }
 
-    /** In-progress stroke (projected from grid space) + the fading recognition message at the last stroke end. */
-    private fun drawStroke(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
+    /** In-progress stroke as a gentle zappy double-line (item 1), projected from grid to screen space,
+     *  plus the rubber-band to the cursor and the fading recognition message at the last stroke end. */
+    private fun drawStroke(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {
         if (strokeCells.isNotEmpty()) {
-            val pts = strokeCells.map { (gi, gj) ->
-                camera.toScreenX(gi * GridRenderer.SPACING) to camera.toScreenY(gj * GridRenderer.SPACING)
+            val bare = FloatArray(strokeCells.size * 2)
+            strokeCells.forEachIndexed { i, (gi, gj) ->
+                bare[i * 2] = camera.toScreenX(gi * GridRenderer.SPACING)
+                bare[i * 2 + 1] = camera.toScreenY(gj * GridRenderer.SPACING)
             }
-            for (i in 0 until pts.size - 1)
-                CanvasRenderer.line(g, pts[i].first, pts[i].second, pts[i + 1].first, pts[i + 1].second, 2f, STROKE)
-            pts.forEach { g.fill(it.first.toInt() - 2, it.second.toInt() - 2, it.first.toInt() + 2, it.second.toInt() + 2, STROKE) }
-            val last = pts.last()
-            CanvasRenderer.line(g, last.first, last.second, mouseX.toFloat(), mouseY.toFloat(), 1f, STROKE_FAINT)
+            val mesh = ZappyMesh()
+            val pts = Zappy.makeZappy(bare, variance = STROKE_VARIANCE, seed = 7.0, time = t)
+            Zappy.drawLineSeq(mesh, pts, STROKE_W_OUTER, STROKE)
+            Zappy.drawLineSeq(mesh, pts, STROKE_W_INNER, Zappy.screen(STROKE))
+            val spotCol = Zappy.dodge(STROKE)
+            var i = 0
+            while (i < bare.size) { Zappy.drawSpot(mesh, bare[i], bare[i + 1], STROKE_W_OUTER * 0.6f, spotCol); i += 2 }
+            // Rubber-band from the last committed node to the cursor — a thin faint single line.
+            Zappy.drawLineSeq(
+                mesh,
+                floatArrayOf(bare[bare.size - 2], bare[bare.size - 1], mouseX.toFloat(), mouseY.toFloat()),
+                STROKE_W_INNER,
+                STROKE_FAINT,
+            )
+            g.guiRenderState.addGuiElement(
+                ZappyElement(mesh.verts(), mesh.colors(), Matrix3x2f(g.pose()),
+                    ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()), null))
         }
         val f = feedback ?: return
         val remain = f.expiry - System.currentTimeMillis()
@@ -231,7 +254,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     override fun mouseReleased(event: MouseButtonEvent): Boolean {
         if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             if (strokeTarget != null) { finalizeStroke(); strokeTarget = null; return true }
-            if (dragNode != null) { dragNode = null; return true }
+            dragNode?.let { layout.snapToGrid(it); dragNode = null; return true }
         }
         return super.mouseReleased(event)
     }

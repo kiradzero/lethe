@@ -220,13 +220,11 @@ Two **independent** coordinate systems. Do not conflate them.
 
 ### 8a. Drawing grid (shape authoring)
 
-- Glyphs are drawn freehand on a **square snap grid**. A stroke from any node may
-  only connect to the **nearest 8 nodes** around it (king-move neighbours: 4
-  orthogonal + 4 diagonal). Connections that skip a node — e.g. centre → (+2x,
-  +1y), a knight's move — are forbidden, so every segment lands on an adjacent
-  node. This gives 8 stroke directions for distinguishing glyphs (a true
-  octagonal lattice is impossible in Cartesian coordinates; the 8-neighbour lock
-  approximates it on a square grid).
+- Glyphs are drawn freehand on a **square snap grid**. *(As-built: a stroke moves
+  by **16-neighbour** steps — the 8 king moves (0–7) plus the 8 knight moves
+  (8–f) — encoded as a `GlyphForm` hex string, y-up, translation-invariant and
+  reverse-tolerant. This supersedes the original "8 king-only / octagonal"
+  sketch.)*
 - The grid is **hidden by default** when the editor opens. As the user zooms in
   (scroll wheel), the grid vertices fade in progressively — the closer the zoom,
   the sharper the snap points. Zoom is required because the grid is finer than
@@ -242,26 +240,15 @@ Two **independent** coordinate systems. Do not conflate them.
 
 Once a drawn glyph is validated, it is placed as a single unit on a **placement
 ring** inside the circle (radius > triangle bounding box, so glyphs never overlap
-the central triangle).
+the central triangle). Glyphs in one circle are distributed **evenly** around the
+ring; **insertion order is the source of truth**, stored in the model, and the
+visual angle is derived from it (§4) — this drives the root inner circle's ordered
+effect list, while a regular node holds a single glyph.
 
-- Glyphs in one circle are distributed **evenly** around the ring: for N glyphs,
-  angular step = 360°/N.
-- The **first** glyph anchors at **45°** (upper-right). Subsequent glyphs go
-  **clockwise**.
-- Adding a glyph **rebalances** all existing glyphs to the new even spacing,
-  with an **animated transition** to the new angles (consistent with idle
-  wobble). Sequence:
-  - 1 glyph → 45°
-  - 2 glyphs → 45°, 225°
-  - 3 glyphs → 120° apart
-  - 4 glyphs → 90° apart, etc.
-- **Insertion order is the source of truth** and is stored in the model. The
-  visual angle is derived from order, not the reverse. (Reordering by drag is a
-  future feature — not now.)
-- The placement ring now applies to the root inner circle's ordered **effect
-  list** (e.g. `heal`, `ignite`); their order is the application order (§4) and
-  the visual placement follows the model's insertion sequence above. Regular nodes
-  hold a single glyph, so they use only the 45° anchor.
+*As-built (supersedes the original 45°-anchor / animated-rebalance sketch):* the
+ring starts **clockwise from top**, placement is a **snap** (no transition), and
+each evenly-distributed glyph is **rotated so its bottom faces the circle centre**
+(top stays upright, bottom reads upside-down). A lone/centred glyph stays upright.
 
 ### 8c. Triangle target glyph — special case
 
@@ -279,150 +266,51 @@ the central triangle).
 
 ---
 
-## 9. UI rendering fixes (current build)
+## 9. Rendering — as-built (Hex-style "zappy")
 
-Issues observed in the current render; all are layout/draw bugs, not model
-changes.
+All editor strokes are per-frame, animated **zappy double-lines** ported from Hex
+Casting's `RenderLib` (`makeZappy`/`drawLineSeq`/`drawSpot`), in `client/render/`
+(`Zappy`, `ZappyMesh`, `ZappyElement`, `LetheRenderPipelines`). This supersedes
+the earlier line-segment / disc-stamp / dashed-wire approaches; `CanvasRenderer`
+is deleted. Constants live inline in `EditorRenderer`/`Zappy` (no separate doc).
 
-### 9a. Triangle glyph overflow
+**The 26.x GUI seam (verified via javap).** `GuiGraphicsExtractor` exposes only
+axis-aligned `fill`/`blit` + a 2D pose. Arbitrary geometry goes through a custom
+`GuiElementRenderState.buildVertices(VertexConsumer)` (`vc.addVertexWith2DPose(pose,
+x, y).setColor(argb)`, `POSITION_COLOR`) on a registered `RenderPipeline`, posted
+with `g.guiRenderState.addGuiElement(...)`. **Critical gotcha:** `GuiRenderer.draw`
+hardwires the **QUADS** sequential index buffer for every element regardless of the
+pipeline's `Mode`, so geometry MUST be `Mode.QUADS` (4 verts → 0,1,2,2,3,0); a
+triangle is a degenerate quad. The captured pose carries the camera, so geometry is
+world-space.
 
-The target glyph inside a triangle currently overflows the triangle outline. The
-glyph must be fit within the triangle bounds — scaled and centered so its
-bounding box sits inside the triangle edges, never crossing them.
+**Grid standardization.** One base unit `CELL = 2·ROOT_R/K` with `K=32` (the root
+inner circle's diameter = `K` cells; `CELL=6.25`). All radii/distances are integer
+cell counts; circle **centres snap to the lattice on drag-release** (`snapToGrid`)
+— free during the drag, so sub-cell motion isn't rounded away. `GridRenderer.SPACING
+= CELL`.
 
-### 9b. Adaptive node size by content
+**Per-primitive treatment.**
 
-Node circle radius is continuous, not binary:
-
-```
-radius = base + has_triangle * Δt + glyph_count * Δg
-```
-
-`has_triangle`: boolean — adds a fixed amount to give the triangle room to scale
-up so its centered glyph is legible without overflowing (see 9a). `glyph_count`:
-number of glyphs currently on the placement ring (§8b) — adds a per-glyph
-increment so 4+ glyphs don't crowd. Tune Δt and Δg as constants; exact values are
-visual calibration.
-
-Effect: root and target-bearing nodes read as substantial; plain value/operator
-nodes stay compact. A circle with many ring glyphs but no triangle still grows to
-fit them.
-
-### 9c. Open-arc position
-
-The WIP gap in the root outer circle is currently at the top. Move it to the
-lower-left (≈ 7–8 o'clock). Keeps the top clear for the embed/condition
-annotations and reads better with the downward-growing tree.
-
-### 9d. Stroke quality
-
-Glyph/line strokes are currently too thick and hard-clipped at the ends. Reduce
-stroke weight and render committed glyph forms with a thin **disc-stamp brush** —
-overlapping filled discs stamped along the form's grid polyline. Round caps and
-joints come for free and there are no rotated-quad rasterisation artifacts at
-arbitrary angles, so the stroke stays clean and gap-free while keeping the form's
-true (octagonal) shape. Stamp radius is the tuning knob.
-
-> No spline smoothing: Catmull-Rom was tried and rejected — the rotated-quad line
-> primitive can't draw thin curves cleanly (hair/gaps), and smoothing a cusped
-> self-crossing form (e.g. `heal`) loops and distorts it. Keep strokes straight
-> between vertices; the disc brush supplies the rounding at joints/ends only.
-
-## 10. Hex-style stroke rendering — zappy triangle geometry (design note)
-
-Supersedes §9d, the M5.2 low-frequency-wobble decision, and the dashed
-perpendicular-bow wires: **all editor strokes move onto per-frame triangle
-geometry**, ported from Hex Casting's `RenderLib` (`makeZappy` / `drawLineSeq` /
-`drawSpot`). Rebuilt and re-submitted every frame (no texture baking) so the
-wobble animates.
-
-### Why the old approach fails
-
-`GuiGraphicsExtractor` exposes only axis-aligned `fill`/`blit` + a 2D pose. Every
-curve/diagonal was a rotated 1px `fill` quad, which rasterises as broken slivers
-at arbitrary angles (hair/gaps) and can't animate cheaply. Real connected
-triangle geometry fixes all of it.
-
-### The 26.x rendering seam (verified via javap)
-
-- `GuiElementRenderState.buildVertices(VertexConsumer)` is the modern "emit your
-  own vertices" hook; `pipeline()`, `textureSetup()`, `scissorArea()`, and
-  `ScreenArea.bounds()` round out the contract.
-- Our extractor exposes `public final GuiRenderState guiRenderState`, which has
-  `addGuiElement(GuiElementRenderState)`. Submit one element per frame.
-- Vertices: `vc.addVertexWith2DPose(Matrix3x2fc, x, y).setColor(argb)` (exactly
-  how `ColoredRectangleRenderState` builds) — `POSITION_COLOR`, 2D GUI pose.
-- Pipeline: built-in GUI pipelines are QUADS, so register a custom
-  `RenderPipeline` (`POSITION_COLOR`, `Mode.TRIANGLES`, `GUI_SNIPPET`, blend on,
-  depth/cull off). This is the one piece that needs a live run to confirm.
-- Camera: projection is already baked into `g.pose()` in `extractRenderState`
-  (`translate(pan); scale(scale)`), so geometry stays **world-space** and the
-  captured `Matrix3x2fc` snapshot carries pan/zoom. Time base = the existing
-  per-frame `t` (wall-clock seconds) → `zSeed`.
-
-### Unifying model
-
-Every stroke is a world-space polyline → `makeZappy` → `drawLineSeq`
-(double-line) → triangles, with optional `drawSpot` hexagons at real corners. All
-triangles for the frame accumulate into one buffer submitted as a single element;
-painter's-order layering is the append order (depth test off).
-
-| Primitive | Polyline |
+| Primitive | How |
 |---|---|
-| node/root circle | closed N-gon (N≈40) |
-| root outer arc | open arc |
-| subject triangle | closed 3-pt + corner spots |
-| wire | bezier sampled to ~12 pts (solid, **no dashes**) |
-| glyph | form vertices (open/closed) + corner spots |
-| pip / dot | `drawSpot` |
+| node / root inner circle, outer ring | smooth low-frequency radial wobble (`wobblyArcPts`), thin double-line |
+| root outer arc (open) | same, ends tapered to the true radius |
+| subject triangle | closed 3-pt zappy loop **in its own colour** (amber, red when the required subject is empty) |
+| glyph | form polyline at **grid scale** (`GLYPH_SCALE`, clamped to the slot) → `makeZappy` → double-line + corner `drawSpot`s; evenly-distributed ring glyphs rotated so their bottom faces centre |
+| live (in-progress) stroke | same double-line, gentle wobble, while drawing |
+| wire | cubic bézier sampled to a polyline, thin **single** line; wobble animates **only while a node is dragged**, else the clean bézier |
+| pip / ghost / gap marker | pips = axis `fill` dots; ghost circle + gap marker = `zappyCircle` |
 
-`CanvasRenderer` is fully superseded and deleted; `GridRenderer` stays (plain
-`fill` scaffolding).
-
-### Locked decisions
-
-1. **Screen-constant width:** world width = `screenPx / camera.scale` (outer ≈ 5,
-   inner ≈ 2 screen px) so strokes don't balloon/vanish with zoom. Wobble variance
-   stays world-proportional.
-2. **Per-shape variance:** glyphs/wires shimmer (variance ≈ 2.5, scaled for editor
-   size); structural circles/triangles use variance ≈ 0 → crisp double-lined
-   polygons, still triangle geometry.
-3. **Single color per stroke** (`tail == head`; no stroke-order gradient). Inner
-   core = `screen(base) = (c+255)/2`; spots = `dodge(base) = 0.9·c`. Keep the
-   existing palette.
-4. **Spots** at glyph/triangle corners and wire endpoints only — not at every
-   circle-polygon sample.
-5. **Per-glyph seed** = `identityHashCode(node)` so neighbours wobble out of phase.
-6. **`dupIndices` = null** — drop the daisy-chain / `readabilityOffset` /
-   `lastSegmentLenProportion`. Our forms are cell-based, so every revisited vertex
-   is a segment endpoint, and `makeZappy` appends the exact endpoint (zero
-   displacement) — self-touching/closed forms join perfectly without the nudge.
-   (Only an immediate A→B→A edge backtrack would lens apart; no authored form does.)
-7. **Layer order in the buffer:** ghosts → wires → circles/triangles → glyphs →
-   spots; thick-dark before thin-light per shape.
-
-### Subtasks
-
-1. Register `LetheGuiPipelines.ZAPPY` (the custom TRIANGLES POSITION_COLOR
-   pipeline). **Gate:** a hardcoded test triangle renders. *(live-risk; do first.)*
-2. `ZappyElement : GuiElementRenderState` + `ZappyMesh` buffer; `buildVertices`
-   emit loop; `bounds()` = screen-space AABB; `scissorArea()` = canvas scissor.
-3. `Zappy` geometry — simplified `makeZappy(points, hops, variance, speed, seed)`
-   with the `taper = min(1, 8·(0.5−|0.5−p|))` endpoint anchor; `drawLineSeq`
-   (segment hexagon + interior join fans + end caps, seam treated as interior for
-   closed loops); `drawSpot`; `screen`/`dodge`. Shared `SimplexNoise`.
-4. Glyphs onto `Zappy`; remove the disc-brush.
-5. Wires: sample bezier → `Zappy` (solid, geometry-clamped so they don't enter
-   circles).
-6. Circles/triangles/ghosts/pips onto `Zappy` (variance ≈ 0 for structural);
-   delete `CanvasRenderer`.
-
-### Risks
-
-Custom TRIANGLES pipeline compiling under the GUI shader (fallback: emit
-quad-pairs through the stock QUADS pipeline); closed-loop seam join; a few
-thousand triangles/frame (fine); confirm `RandomSource.create(seed)` and
-`ScreenArea.bounds()` signatures when building.
+**Wobble model.** `makeZappy` subdivides each segment into hops displaced by simplex
+noise, tapered to pin endpoints (`min(1, 8·(0.5−|0.5−p|))`), animated by `zSeed =
+time·speed`. `kinkChance` < 1 zeroes most hops (gated by a slow-drifting noise sample)
+for intermittent kinks. Circles instead use a periodic radial offset sampled at
+`(cosθ·freq, sinθ·freq, time)` so neighbours move together into gentle lobes
+(`freq` = wavelength knob). Inner core colour = `screen(c)=(c+255)/2`; spots =
+`dodge(c)=0.9·c`. One colour per stroke (no stroke-order gradient). Decisions kept
+from the design phase: `dupIndices = null` (cell-based forms join exactly without
+the daisy-chain nudge); per-glyph seed = `identityHashCode(node)`.
 
 ---
 

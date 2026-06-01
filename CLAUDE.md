@@ -36,8 +36,13 @@ loom-cache jars: `CP="$(find .gradle/loom-cache -name 'minecraft-common-*.jar' !
 - GUI is **retained-mode**: a `Screen` overrides `extractRenderState(GuiGraphicsExtractor, mx, my, partialTick)`
   (no immediate-mode `render`); it runs every frame. `GuiGraphicsExtractor` draws only axis-aligned
   `fill`/`fillGradient`/`outline`/`horizontalLine`/`verticalLine`, textured `blit`, and `pose()`
-  (`Matrix3x2fStack` with translate/scale/**rotate**) — no native circle/arc/diagonal/triangle, so
-  those are built from thin rotated `fill` quads (`client/editor/CanvasRenderer`).
+  (`Matrix3x2fStack` with translate/scale/**rotate**) — no native circle/arc/diagonal/triangle. For
+  arbitrary geometry submit a custom `GuiElementRenderState` (`buildVertices(VertexConsumer)` via
+  `vc.addVertexWith2DPose(pose, x, y).setColor(argb)`) through a registered `RenderPipeline`, posted with
+  `g.guiRenderState.addGuiElement(...)`. **Gotcha:** `GuiRenderer.draw` hardwires the QUADS sequential index
+  buffer for *every* element regardless of the pipeline's `Mode`, so custom geometry MUST be `Mode.QUADS`
+  (4 verts → 0,1,2,2,3,0); a triangle = a degenerate quad. This is how the editor's zappy renderer works
+  (`client/render/`). The captured 2D `pose` carries the camera (pan/zoom), so geometry stays world-space.
 - Text in a Screen: `g.textRenderer().accept(TextAlignment.CENTER, x, y, Component)`; `font`/`width` on `Screen.font`.
 - Input is event-objects: `keyPressed(KeyEvent)`, `mouseClicked(MouseButtonEvent, Boolean)`,
   `mouseDragged(MouseButtonEvent, dragX, dragY)` (the two doubles are the per-event delta),
@@ -69,17 +74,22 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   + sprouting). Lowering: `toSigilNode()` strict (commit/cast) + `toValidationNode()` lenient (emits a
   `SigilNode.HOLE` sentinel per empty slot). `EditorValidator.validate()` reuses `SigilCompiler` on the
   lenient tree for live errors + `ready`. Separate from `SigilNode`; positions never touch it.
-- `client/editor/` — the Screen (`SpellEditorScreen`, **G** keybind), line-primitive `CanvasRenderer`
-  (incl. `bezierDashed`), `EditorRenderer` (two-pass: dashed perpendicular-bow wires *below*, then circles
-  + **glyph forms**; a committed glyph renders as its canonical stroke shape, centred/scaled into its
-  triangle/ring/gap and grid-independent (T3.4), text-label fallback for formless glyphs; effects clockwise
-  from top, triangle centred; validation tint), `EditorLayout` (world positions + rigid subtree drag +
-  empty-slot ghosts + `effectAnchor` + `dropTargetAt`), `Camera` (scroll=zoom@cursor, MMB-drag=pan; layout
-  is *world* space, projected at render), `GridRenderer` (drawing grid — cursor-local dots, zoom-revealed),
-  `DropTarget` (working sub-regions), `Pane` (legacy click-drop palette, pending removal — drawing is the
-  placement path now). Stroke capture in `SpellEditorScreen`: zoom past `ZOOM_MIN` over a sub-region →
-  LMB-drag snaps to 16-neighbour moves → a `GlyphForm`; on release `GlyphForms.match`→glyph→role-gated
-  `place()` (T3.3), with a fading recognition message. Backtrack undoes; an edge can't be retraced.
+- `client/render/` — Hex-style **zappy** stroke geometry (per-frame animated double-line; QUADS via the
+  custom seam above), the editor's sole renderer: `Zappy` (`makeZappy` wobble + `kinkChance` +
+  `drawLineSeq` + `circlePts`/`arcPts`/`wobblyArcPts` + `drawSpot` + `screen`/`dodge`), `ZappyMesh` (QUADS
+  accumulator, `tri` = degenerate quad), `ZappyElement`, `LetheRenderPipelines.ZAPPY`.
+- `client/editor/` — the Screen (`SpellEditorScreen`, **G** keybind), `EditorRenderer` (two-pass: wires
+  *below*, then circles/triangles/glyphs — every primitive a zappy double-line: glyphs at grid scale
+  (`GLYPH_SCALE`, clamped to slot), evenly-distributed ring glyphs rotated to face centre, triangles in
+  their own colour, circles/arcs a smooth low-frequency radial wobble (`wobblyArcPts`), wires a thin single
+  line wobbling **only while dragging**; text-label fallback for formless glyphs; validation tint),
+  `EditorLayout` (grid-standardized: `K=32`, `CELL=2·ROOT_R/K=6.25`, radii = integer cells, centres snap to
+  lattice on drag-**release** (`snapToGrid`); rigid subtree drag + ghosts + `effectAnchor` + `dropTargetAt`),
+  `Camera` (scroll=zoom@cursor, MMB-drag=pan; layout *world* space), `GridRenderer` (drawing grid,
+  `SPACING=CELL`, cursor-local dots, zoom-revealed), `DropTarget`, `Pane` (legacy palette, kept for
+  debugging). Stroke capture: zoom past `ZOOM_MIN` over a sub-region → LMB-drag snaps to 16-neighbour moves
+  → a `GlyphForm`, rendered live as a zappy stroke; on release `GlyphForms.match`→glyph→role-gated `place()`.
+  (`CanvasRenderer` deleted — zappy replaced it.)
 - Commands: `/cast` (player-only), `/inspect` (anywhere), `/lethe …` in `command/SpellCommands` +
   `command/LexiconCommands` — both on the **SilkMC `command{}` DSL** (`literalText` output, self-registering).
 
@@ -101,11 +111,13 @@ SilkMC C2S `submitSpell` → server re-compile/re-gate/cast/store using `net/Let
 `spell/runtime/SpellSubmission`) — all done & verified. **M5.3.7 (casting paper) removed.**
 
 Glyph-drawing system (recognition replacing the palette): T3.1 forms+matcher, T3.2 camera/grid/stroke
-capture, T3.3 match→role-gated commit + fading recognition feedback, all forms authored in `GlyphForms`
-(+ load-time collision guard; `val_1`/`val_10`/`if_*` deliberately still formless), T3.4 committed glyphs
-drawn as their forms — **done**. Grid is `SPACING 6` (drawing unlocks at `ZOOM_MIN 3`); triangles enlarged
-(`TRI_ROOT 24`/`TRI_NODE 20`/`RING_NODE 30`) to frame a 4×4 form. **Next: remove the `Pane` palette (hard
-cutover) — T3.3d/T3.5.** Editor tuning constants live inline in the source (no separate doc).
+capture, T3.3 match→role-gated commit + fading feedback (`val_1`/`val_10`/`if_*` deliberately formless),
+T3.4 committed glyphs drawn as their forms — **done**. **Rendering overhaul (ST5–ST8) done:** grid
+standardized (`K=32`, `CELL=6.25`, radii in cells, centres snap on drag-release); all strokes are Hex-style
+zappy double-lines (`client/render/`), `CanvasRenderer` deleted; glyphs grid-scaled + ring glyphs face
+centre; circles/triangles zappy (triangles own colour, smooth radial wobble); wires a single zappy line
+wobbling only during drag. **Next: remove the `Pane` palette** (kept for debugging for now). Editor tuning
+constants live inline in the source (no separate doc).
 
 Conventions: commands on the **SilkMC `command{}` DSL** + `literalText`, self-registering, no
 `CommandRegistrationCallback` (`SpellCommands`/`LexiconCommands`); `/lethe unlock` suggests short names (':'
@@ -117,5 +129,6 @@ holds one glyph, only the root inner circle is a multi-glyph ordered-effect list
 reverse-match + no collisions), `editortest` (gamemaster-gated). `spell/lexicon/Lexicon` is a 26.x codec
 `SavedData` in `server.overworld().dataStorage` holding the per-world unlocked glyph-id set; `/cast` gates on
 the parsed `SigilNode` *after* compile (unknown-glyph/arity errors report first; folded technical glyphs
-still gated). Editor spec in docs/spell-editor.md — §8a "8 king-only" superseded by the 16-move encoding,
-§8b 45° anchor by clockwise-from-top placement.
+still gated). Editor spec in docs/spell-editor.md: §1–§7 = the durable model (sprouting, argument order,
+validation, examples) + the Conditions / M5.1 addenda; §8–§10 (rendering/placement) are now **as-built** —
+see the §10 zappy summary, which supersedes the old §8a octagon / §8b 45°-anchor / §9 fix notes.

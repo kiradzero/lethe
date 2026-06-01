@@ -46,3 +46,6 @@ silk-docs/
 .claude/
 .qwen/
 kls-classpath
+
+# Kotlin incremental compile cache
+.kotlin/

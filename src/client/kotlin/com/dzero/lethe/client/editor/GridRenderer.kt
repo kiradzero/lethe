@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  * and the whole grid ramping in with zoom so it's hidden at the default view and revealed as you zoom.
  */
 object GridRenderer {
-    const val SPACING = 6f           // world units between adjacent grid nodes (fine enough to draw inside a triangle)
+    const val SPACING = EditorLayout.CELL  // ST5: one base unit shared with the layout (= 6.25; ≈ old 6)
     const val ZOOM_MIN = 3f          // grid (and drawing) start appearing at this zoom
     private const val ZOOM_FULL = 6f
     private const val PATCH = 6      // grid-step radius of the rendered patch around the cursor

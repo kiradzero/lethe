@@ -23,23 +23,34 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     private val pos = IdentityHashMap<Node, P>()
 
     companion object {
-        const val ROOT_R = 100f
+        // ── grid standardization (ST5) ───────────────────────────────────────
+        // Everything is tied to one base unit: the drawing-grid cell [CELL]. The root inner circle's
+        // inscribed square is exactly [K]×[K] cells, so a glyph drawn inside lands on the same lattice.
+        // CELL is back-solved to preserve the current on-screen root size (Ø ≈ 200px), and every radius
+        // / distance below is an integer cell count so rims and snapped centres land on grid lines.
+        const val K = 32                       // cells across the root inner-circle diameter
+        const val ROOT_R = 100f                // = (K/2)·CELL by construction (the anchor size)
+        const val CELL = 2f * ROOT_R / K       // world units per grid cell (= 6.25; ≈ old SPACING 6)
+
         const val NODE_R = 52f          // legacy fixed radius (kept for reference); regular nodes are adaptive (§9b)
-        const val NODE_BASE_R = 32f     // §9b: compact value/operator node
-        const val NODE_TRI_R = 14f      // §9b Δt: extra room when the node carries a subject triangle
-        const val NODE_GLYPH_R = 8f     // §9b Δg: per ring glyph, so 4+ glyphs don't crowd
-        const val GAP_W = 18f          // inner→outer band width (the root's embed slot); also outer-arc offset
-        const val ARC_HIT = 10f        // commit-gesture tolerance around the outer rim
-        const val GHOST_R = 22f        // empty sprouted-slot ghost radius
-        const val TRI_ROOT = 24f       // centred triangle circumradius, root inner circle (§8c) — sized to frame a 4×4 drawn glyph
-        const val TRI_NODE = 20f       // centred triangle circumradius, regular node (§8c)
-        const val RING_NODE = 30f      // head-glyph placement-ring radius (> triangle bbox, §8b)
-        const val ROOT_CONTENT_R = 58f // effect-label ring radius inside the root inner circle
-        private const val CHILD_DIST = 190f
+        const val NODE_BASE_R = 4 * CELL      // §9b: compact value/operator node; tighter around the glyph (ST6) (25)
+        const val NODE_TRI_R = 2 * CELL       // §9b Δt: extra room when the node carries a subject triangle (12.5)
+        const val NODE_GLYPH_R = 1 * CELL     // §9b Δg: per ring glyph, so 4+ glyphs don't crowd (6.25)
+        const val GAP_W = 3 * CELL            // inner→outer band width (the root's embed slot); also outer-arc offset (18.75)
+        const val ARC_HIT = 10f        // commit-gesture tolerance around the outer rim (screen tolerance, not a structural size)
+        const val GHOST_R = 4 * CELL          // empty sprouted-slot ghost radius (25)
+        const val TRI_ROOT = 4 * CELL         // centred triangle circumradius, root inner circle (§8c) (25)
+        const val TRI_NODE = 3 * CELL         // centred triangle circumradius, regular node (§8c) (18.75)
+        const val RING_NODE = 5 * CELL        // head-glyph placement-ring radius (> triangle bbox, §8b) (31.25)
+        const val ROOT_CONTENT_R = 11 * CELL  // effect ring radius; nearer the rim, less glyph↔circle gap (ST6) (68.75)
+        private const val CHILD_DIST = 30 * CELL  // (187.5)
         private val FAN = Math.toRadians(42.0).toFloat()
         private const val TWO_PI = (Math.PI * 2.0).toFloat()
         private const val UP = (-Math.PI / 2.0).toFloat()
         private const val DOWN = (Math.PI / 2.0).toFloat()
+
+        /** Snap a world coordinate to the nearest grid line, so circle centres sit on the lattice. */
+        fun snap(v: Float): Float = Math.round(v / CELL) * CELL
     }
 
     /**
@@ -55,7 +66,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     /** A computed (never stored) position for one *empty* sprouted slot, plus the origin its stub draws from. */
     class SlotGhost(val slot: Slot, val originX: Float, val originY: Float, val x: Float, val y: Float)
 
-    init { pos[root] = P(anchorX, anchorY) }
+    init { pos[root] = P(snap(anchorX), snap(anchorY)) }
 
     /**
      * §9b: regular-node radius is continuous in content — `base + has_triangle·Δt + glyph_count·Δg` — so
@@ -95,7 +106,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         children.forEachIndexed { i, child ->
             if (!pos.containsKey(child)) {
                 val a = base + (i - (n - 1) / 2f) * FAN
-                pos[child] = P(parent.x + cos(a) * CHILD_DIST, parent.y + sin(a) * CHILD_DIST)
+                pos[child] = P(snap(parent.x + cos(a) * CHILD_DIST), snap(parent.y + sin(a) * CHILD_DIST))
             }
         }
     }
@@ -167,7 +178,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     fun ghostPos(slot: Slot): P? = emptyGhosts().firstOrNull { it.slot === slot }?.let { P(it.x, it.y) }
 
     /** Seed [node] at an explicit position — used when filling a slot, so the child lands on its ghost. */
-    fun seedAt(node: Node, x: Float, y: Float) { pos[node] = P(x, y) }
+    fun seedAt(node: Node, x: Float, y: Float) { pos[node] = P(snap(x), snap(y)) }
 
     /** Ghosts whose stub starts at a fixed [origin] point (a glyph anchor / the centre), fanning outward. */
     private fun ghostsRadiating(out: MutableList<SlotGhost>, origin: P, slots: List<Slot>, base: Float) {
@@ -194,9 +205,20 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     // ── dragging ─────────────────────────────────────────────────────────────
 
-    /** Translate [node] and all its descendants rigidly (the only drag mode). */
+    /** Translate [node] and all its descendants rigidly (the only drag mode). Free motion — the subtree
+     *  is re-snapped to the lattice only when the drag ends ([snapToGrid]); snapping mid-drag would round
+     *  away sub-cell deltas every event and the node would never move. */
     fun drag(node: Node, dx: Float, dy: Float) {
         for (n in subtree(node)) pos[n]?.let { it.x += dx; it.y += dy }
+    }
+
+    /** Snap a just-dragged [node] back onto the lattice, shifting its whole subtree by the same offset so
+     *  it stays rigid; since every node started grid-aligned, the shared offset re-aligns all of them. */
+    fun snapToGrid(node: Node) {
+        val p = pos[node] ?: return
+        val ddx = snap(p.x) - p.x
+        val ddy = snap(p.y) - p.y
+        for (n in subtree(node)) pos[n]?.let { it.x += ddx; it.y += ddy }
     }
 
     // ── graph helpers ──────────────────────────────────────────────────────────

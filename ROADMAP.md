@@ -270,8 +270,8 @@ before any pixel is drawn. Sub-steps:
   `get`), `minus`/`div`, and a vec3-typed `teleport`. Replaced compile-time scalar
   folding with a typed, runtime-evaluated `Expr` IR (polymorphic arithmetic).
   Examples A and B compile and run from `/cast`.
-- **M5.2** ✅ — editor Screen scaffold + render spike. MC 26.x GUI is retained-mode with no
-  native curves, so shapes are line-segments of rotated `fill` quads; per-point wobble. Opened by **G**.
+- **M5.2** ✅ — editor Screen scaffold + render spike. Opened by **G**. *(The original rotated-`fill`-quad
+  line primitive was later replaced by the zappy renderer — see the render-overhaul note below.)*
 - **M5.3** — the full editor, in sub-steps:
   - **.1** ✅ editor authoring tree (`spell/editor/`, separate from `SigilNode`) + sprouting +
     `toSigilNode()`; proven headless via `/lethe editortest`.
@@ -291,6 +291,12 @@ before any pixel is drawn. Sub-steps:
     + casts/inscribes via shared `SpellSubmission`. Networking base in `net/LethePackets`.
   - **.7** **casting paper** (on-use editor that casts, consumed only on success); then the
     **spellbook** (full editor, many named spells, no casting). Spellbook→item copy is later.
+  - **render overhaul (ST5–ST8)** ✅ — glyph drawing/recognition (T3.1–T3.4), then a full move to
+    Hex-style **zappy** double-line geometry (`client/render/`, custom QUADS `GuiElementRenderState`):
+    grid standardized (`K=32`, `CELL=6.25`, centres snap on drag-release); glyphs grid-scaled + ring
+    glyphs face centre; circles/triangles zappy (triangles own colour, smooth radial wobble); wires a
+    single zappy line wobbling only during drag; `CanvasRenderer` deleted. See docs/spell-editor.md §9.
+    `Pane` palette kept for debugging.
 
 May be postponed indefinitely without blocking gameplay.
 
