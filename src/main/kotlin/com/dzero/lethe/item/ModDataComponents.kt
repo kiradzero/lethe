@@ -10,19 +10,24 @@ import net.minecraft.resources.Identifier
 
 object ModDataComponents {
 
-    /** Stores one [Sigil] on a focus item. Persisted to disk and synced to clients for tooltips. */
-    val SIGIL: DataComponentType<Sigil> = register("sigil",
-        DataComponentType.builder<Sigil>()
-            .persistent(Sigil.CODEC)
-            .networkSynchronized(ByteBufCodecs.fromCodec(Sigil.CODEC))
-            .build())
+  /** Stores one [Sigil] on a focus item. Persisted to disk and synced to clients for tooltips. */
+  val SIGIL: DataComponentType<Sigil> =
+      register(
+          "sigil",
+          DataComponentType.builder<Sigil>()
+              .persistent(Sigil.CODEC)
+              .networkSynchronized(ByteBufCodecs.fromCodec(Sigil.CODEC))
+              .build(),
+      )
 
-    fun initialize() { /* accessing this object triggers static init */ }
+  fun initialize() {
+    /* accessing this object triggers static init */
+  }
 
-    private fun <T : Any> register(name: String, type: DataComponentType<T>): DataComponentType<T> =
-        Registry.register(
-            BuiltInRegistries.DATA_COMPONENT_TYPE,
-            Identifier.fromNamespaceAndPath(Lethe.MOD_ID, name),
-            type,
-        )
+  private fun <T : Any> register(name: String, type: DataComponentType<T>): DataComponentType<T> =
+      Registry.register(
+          BuiltInRegistries.DATA_COMPONENT_TYPE,
+          Identifier.fromNamespaceAndPath(Lethe.MOD_ID, name),
+          type,
+      )
 }

@@ -69,16 +69,17 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   + sprouting). Lowering: `toSigilNode()` strict (commit/cast) + `toValidationNode()` lenient (emits a
   `SigilNode.HOLE` sentinel per empty slot). `EditorValidator.validate()` reuses `SigilCompiler` on the
   lenient tree for live errors + `ready`. Separate from `SigilNode`; positions never touch it.
-- `client/editor/` — the Screen (`SpellEditorScreen`, opened by the **G** keybind), line-primitive
-  `CanvasRenderer` (incl. `bezierDashed`), `EditorRenderer` (two-pass: dashed perpendicular-bow wires
-  *below*, then circles/labels; glyph labels on a content ring clockwise-from-top, triangle centred;
-  validation tint), `EditorLayout` (world positions + rigid subtree drag + empty-slot ghosts +
-  `effectAnchor` + `dropTargetAt`), `Camera` (pan/zoom; scroll=zoom@cursor, MMB-drag=pan; layout is now
-  *world* space, projected at render), `GridRenderer` (T3.2b drawing grid — cursor-local dots, zoom-revealed),
-  `DropTarget` (working sub-regions), `Pane` (throwaway click-drop palette, removed at T3.3).
-  Stroke capture (T3.2c) lives in `SpellEditorScreen`: zoom in over a sub-region → LMB-drag draws,
-  snapping to 16-neighbour grid moves → a `GlyphForm` (`lastForm`); backtrack undoes, edges can't repeat.
-  Tunable constants index: **docs/editor-tuning.md**.
+- `client/editor/` — the Screen (`SpellEditorScreen`, **G** keybind), line-primitive `CanvasRenderer`
+  (incl. `bezierDashed`), `EditorRenderer` (two-pass: dashed perpendicular-bow wires *below*, then circles
+  + **glyph forms**; a committed glyph renders as its canonical stroke shape, centred/scaled into its
+  triangle/ring/gap and grid-independent (T3.4), text-label fallback for formless glyphs; effects clockwise
+  from top, triangle centred; validation tint), `EditorLayout` (world positions + rigid subtree drag +
+  empty-slot ghosts + `effectAnchor` + `dropTargetAt`), `Camera` (scroll=zoom@cursor, MMB-drag=pan; layout
+  is *world* space, projected at render), `GridRenderer` (drawing grid — cursor-local dots, zoom-revealed),
+  `DropTarget` (working sub-regions), `Pane` (legacy click-drop palette, pending removal — drawing is the
+  placement path now). Stroke capture in `SpellEditorScreen`: zoom past `ZOOM_MIN` over a sub-region →
+  LMB-drag snaps to 16-neighbour moves → a `GlyphForm`; on release `GlyphForms.match`→glyph→role-gated
+  `place()` (T3.3), with a fading recognition message. Backtrack undoes; an edge can't be retraced.
 - Commands: `/cast` (player-only), `/inspect` (anywhere), `/lethe …` in `command/SpellCommands` +
   `command/LexiconCommands` — both on the **SilkMC `command{}` DSL** (`literalText` output, self-registering).
 
@@ -93,36 +94,28 @@ object — Kotlin can't resolve companion-nested types in `is` checks.
 
 ## Roadmap status
 
-M0–M3 (IR, compiler/runtime/commands, metrics/mana/drift, unlock gate), M4 (focus item),
-M5.0 (glyph metadata), M5.1 (typed `Expr` IR + accessors + vec3 teleport), M5.2 (editor render
-spike), M5.3.1 (editor model + `toSigilNode`), M5.3.2 (model-driven render), M5.3.3 (layout + drag),
-M5.3.4 (click-take/click-drop palette + placement + live sprouting + hit-testing + centred triangles §8c),
-M5.3.5 (live validation: lenient `HOLE`-lowering + reused compiler → inline markers + error list),
-M5.3.6 (commit: click outer arc → SilkMC C2S `submitSpell` packet → server re-compile/re-gate +
-cast/store; networking base `net/LethePackets`, source-agnostic `spell/runtime/SpellSubmission` shared
-with `/cast`) all done & verified.
+M0–M3 (IR, compiler/runtime/commands, metrics/mana/drift, unlock gate), M4 (focus item), M5.0–M5.3.6
+(glyph metadata; typed `Expr` IR + accessors + vec3 teleport; editor: model + `toSigilNode`, model-driven
+render, layout/rigid-drag, palette placement + live sprouting, live `HOLE`-lowering validation, commit via
+SilkMC C2S `submitSpell` → server re-compile/re-gate/cast/store using `net/LethePackets` +
+`spell/runtime/SpellSubmission`) — all done & verified. **M5.3.7 (casting paper) removed.**
 
-Commands migrated to the **SilkMC `command{}` DSL** + `literalText` (`SpellCommands`/`LexiconCommands`,
-self-registering — no `CommandRegistrationCallback`); `/lethe unlock` suggests short glyph names (':'
-can't appear in an unquoted brigadier word). Library adoption decisions are in ROADMAP.md's bottom
-section — don't re-audit owo/silk. **M5.3.7 (casting paper) removed** from the roadmap.
+Glyph-drawing system (recognition replacing the palette): T3.1 forms+matcher, T3.2 camera/grid/stroke
+capture, T3.3 match→role-gated commit + fading recognition feedback, all forms authored in `GlyphForms`
+(+ load-time collision guard; `val_1`/`val_10`/`if_*` deliberately still formless), T3.4 committed glyphs
+drawn as their forms — **done**. Grid is `SPACING 6` (drawing unlocks at `ZOOM_MIN 3`); triangles enlarged
+(`TRI_ROOT 24`/`TRI_NODE 20`/`RING_NODE 30`) to frame a 4×4 form. **Next: remove the `Pane` palette (hard
+cutover) — T3.3d/T3.5.** Editor tuning constants live inline in the source (no separate doc).
 
-Editor UI/UX fixes done: content-ring glyph placement, rigid-only drag, 1px strokes, dashed
-perpendicular-bow bezier wires (two-pass, below circles), shared `effectAnchor` for labels/ghosts,
-bigger circles. **Glyph-drawing system (replacing the palette by recognition) in progress:** T3.1 forms+matcher
-(`GlyphForm`/`GlyphForms`, done), T3.2a camera + T3.2b grid + T3.2c stroke capture (done). **Next: T3.3**
-— match `lastForm` → glyph → commit into `strokeTarget`, then remove the palette (hard cutover); T3.4
-renders committed glyphs as their strokes; T3.5 retires `Pane`.
+Conventions: commands on the **SilkMC `command{}` DSL** + `literalText`, self-registering, no
+`CommandRegistrationCallback` (`SpellCommands`/`LexiconCommands`); `/lethe unlock` suggests short names (':'
+can't be an unquoted brigadier word). Library decisions are in ROADMAP.md — don't re-audit owo/silk. No
+`get`/companion mechanic and no `MODIFIER` role: accessors are standalone selector-as-head; a regular node
+holds one glyph, only the root inner circle is a multi-glyph ordered-effect list.
 
-Companion mechanic removed mid-M5.3: no `get` glyph / `MODIFIER` role / `companionOf`/`requiresCompanion`
-fields — accessors are standalone selector-as-head. A regular node holds one glyph; only the root inner
-circle is a multi-glyph (ordered effect) list. Editor §8 (drawing grid + placement ring) is in
-docs/spell-editor.md — note §8a's "8 king-only" is superseded by the 16-move (king+knight) form encoding,
-and §8b's 45° anchor by the clockwise-from-top placement. The freehand grid is now being built (T3.x).
-
-M3 notes: `spell/lexicon/Lexicon` is a `SavedData` (26.x codec-based `SavedDataType`,
-stored in `server.overworld().dataStorage`) holding the per-world unlocked glyph-id
-set, shared by the server. `/cast` gates on the raw parsed `SigilNode` tree *after*
-compile (so unknown-glyph/arity errors report first, and technical glyphs that fold
-into scalars are still gated). `/lethe unlock <glyph>|all`, `/lethe reset`,
-`/lethe lexicon`, `/lethe editortest` (gamemaster-gated) manage it / prove the editor model.
+`/lethe` subcommands: `unlock <glyph>|all`, `reset`, `lexicon`, `formtest` (proves `GlyphForms`: self/
+reverse-match + no collisions), `editortest` (gamemaster-gated). `spell/lexicon/Lexicon` is a 26.x codec
+`SavedData` in `server.overworld().dataStorage` holding the per-world unlocked glyph-id set; `/cast` gates on
+the parsed `SigilNode` *after* compile (unknown-glyph/arity errors report first; folded technical glyphs
+still gated). Editor spec in docs/spell-editor.md — §8a "8 king-only" superseded by the 16-move encoding,
+§8b 45° anchor by clockwise-from-top placement.

@@ -9,6 +9,7 @@ import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.GlyphDef
 import com.dzero.lethe.spell.glyph.GlyphForm
+import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
 import net.minecraft.ChatFormatting
@@ -43,16 +44,21 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     private var dragNode: Node? = null
     private var diag = tree.validate()   // recomputed on every placement (drags don't change validity)
 
-    // Stroke capture (T3.2c): grid cells (gi,gj, y-down) of the stroke being drawn, its target region,
-    // and the last finalized form (shown for verification; T3.3 will match + commit it).
+    // Stroke capture (T3.2c): grid cells (gi,gj, y-down) of the stroke being drawn, plus its target region.
     private val strokeCells = mutableListOf<Pair<Int, Int>>()
     private val drawnEdges = mutableSetOf<Pair<Pair<Int, Int>, Pair<Int, Int>>>()
     private var strokeTarget: DropTarget? = null
-    private var lastForm: GlyphForm? = null
     private val snapR = GridRenderer.SPACING * 0.32f   // tight dead zones so knight moves register
     private val maxStrokeCells = 16                    // cap to stop cyclic junk strokes (e.g. 136136…)
     private val STROKE = 0xFFFFE08A.toInt()
     private val STROKE_FAINT = 0x66FFE08A
+
+    // Recognition feedback (T3.3): a short message at the stroke's end, lerping to the backdrop over ~1s.
+    private class Feedback(val text: String, val rgb: Int, val gi: Int, val gj: Int, val expiry: Long)
+    private var feedback: Feedback? = null
+    private val FEEDBACK_MS = 1000L
+    private val BG_RGB = 0x0B0B12
+    private val FB_OK = 0x6AFF8A; private val FB_ROLE = 0xFFE08A; private val FB_MISS = 0xAAAAAA
 
     override fun isPauseScreen(): Boolean = false
 
@@ -88,7 +94,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         held?.let { g.textRenderer().accept(TextAlignment.LEFT, mouseX + 8, mouseY - 4, Component.literal(short(it.id))) }
     }
 
-    /** In-progress stroke (projected from grid space) + the last captured form's code, for verification. */
+    /** In-progress stroke (projected from grid space) + the fading recognition message at the last stroke end. */
     private fun drawStroke(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
         if (strokeCells.isNotEmpty()) {
             val pts = strokeCells.map { (gi, gj) ->
@@ -100,9 +106,22 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
             val last = pts.last()
             CanvasRenderer.line(g, last.first, last.second, mouseX.toFloat(), mouseY.toFloat(), 1f, STROKE_FAINT)
         }
-        lastForm?.let {
-            g.textRenderer().accept(TextAlignment.CENTER, width / 2, 4, Component.literal("stroke: ${it.code}"))
+        val f = feedback ?: return
+        val remain = f.expiry - System.currentTimeMillis()
+        if (remain <= 0) { feedback = null; return }
+        val color = lerpRgb(BG_RGB, f.rgb, (remain.toFloat() / FEEDBACK_MS).coerceIn(0f, 1f))
+        val sx = camera.toScreenX(f.gi * GridRenderer.SPACING).roundToInt()
+        val sy = camera.toScreenY(f.gj * GridRenderer.SPACING).roundToInt()
+        g.textRenderer().accept(TextAlignment.CENTER, sx, sy - 12, Component.literal(f.text).withColor(color))
+    }
+
+    /** Linear RGB interpolation [from]→[to] at fraction [t] (no alpha; text colour is 24-bit). */
+    private fun lerpRgb(from: Int, to: Int, t: Float): Int {
+        fun ch(shift: Int): Int {
+            val a = (from shr shift) and 0xFF; val b = (to shr shift) and 0xFF
+            return (a + (b - a) * t).roundToInt().coerceIn(0, 255)
         }
+        return (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
     }
 
     /** Live error list (bottom-left, capped) — the rich expected/got/empty feedback from validation. */
@@ -248,12 +267,26 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         if (a.first < b.first || (a.first == b.first && a.second <= b.second)) a to b else b to a
 
     private fun finalizeStroke() {
-        lastForm = if (strokeCells.size >= 2) GlyphForm((1 until strokeCells.size).map { i ->
+        val anchor = strokeCells.lastOrNull()
+        val form = if (strokeCells.size >= 2) GlyphForm((1 until strokeCells.size).map { i ->
             val (px, py) = strokeCells[i - 1]; val (cx, cy) = strokeCells[i]
             GlyphForm.moveIndex(cx - px, -(cy - py))!!   // every appended step was validated
         }) else null
         strokeCells.clear()
         drawnEdges.clear()
+        if (form != null && anchor != null) commitStroke(form, anchor)
+    }
+
+    /** Match the drawn [form]; place its glyph if the role fits the stroke's region, else report why (T3.3). */
+    private fun commitStroke(form: GlyphForm, anchor: Pair<Int, Int>) {
+        val target = strokeTarget ?: return
+        val def = GlyphForms.match(form)?.let { GlyphRegistry.getById(it) }
+        val (text, rgb) = when {
+            def == null -> "unrecognized" to FB_MISS
+            def.role !in target.acceptedRoles -> "${short(def.id)} can't go here" to FB_ROLE
+            else -> { place(target, def); diag = tree.validate(); "+${short(def.id)}" to FB_OK }
+        }
+        feedback = Feedback(text, rgb, anchor.first, anchor.second, System.currentTimeMillis() + FEEDBACK_MS)
     }
 
     private fun short(id: String): String = id.substringAfter(':')

@@ -279,6 +279,153 @@ the central triangle).
 
 ---
 
+## 9. UI rendering fixes (current build)
+
+Issues observed in the current render; all are layout/draw bugs, not model
+changes.
+
+### 9a. Triangle glyph overflow
+
+The target glyph inside a triangle currently overflows the triangle outline. The
+glyph must be fit within the triangle bounds — scaled and centered so its
+bounding box sits inside the triangle edges, never crossing them.
+
+### 9b. Adaptive node size by content
+
+Node circle radius is continuous, not binary:
+
+```
+radius = base + has_triangle * Δt + glyph_count * Δg
+```
+
+`has_triangle`: boolean — adds a fixed amount to give the triangle room to scale
+up so its centered glyph is legible without overflowing (see 9a). `glyph_count`:
+number of glyphs currently on the placement ring (§8b) — adds a per-glyph
+increment so 4+ glyphs don't crowd. Tune Δt and Δg as constants; exact values are
+visual calibration.
+
+Effect: root and target-bearing nodes read as substantial; plain value/operator
+nodes stay compact. A circle with many ring glyphs but no triangle still grows to
+fit them.
+
+### 9c. Open-arc position
+
+The WIP gap in the root outer circle is currently at the top. Move it to the
+lower-left (≈ 7–8 o'clock). Keeps the top clear for the embed/condition
+annotations and reads better with the downward-growing tree.
+
+### 9d. Stroke quality
+
+Glyph/line strokes are currently too thick and hard-clipped at the ends. Reduce
+stroke weight and render committed glyph forms with a thin **disc-stamp brush** —
+overlapping filled discs stamped along the form's grid polyline. Round caps and
+joints come for free and there are no rotated-quad rasterisation artifacts at
+arbitrary angles, so the stroke stays clean and gap-free while keeping the form's
+true (octagonal) shape. Stamp radius is the tuning knob.
+
+> No spline smoothing: Catmull-Rom was tried and rejected — the rotated-quad line
+> primitive can't draw thin curves cleanly (hair/gaps), and smoothing a cusped
+> self-crossing form (e.g. `heal`) loops and distorts it. Keep strokes straight
+> between vertices; the disc brush supplies the rounding at joints/ends only.
+
+## 10. Hex-style stroke rendering — zappy triangle geometry (design note)
+
+Supersedes §9d, the M5.2 low-frequency-wobble decision, and the dashed
+perpendicular-bow wires: **all editor strokes move onto per-frame triangle
+geometry**, ported from Hex Casting's `RenderLib` (`makeZappy` / `drawLineSeq` /
+`drawSpot`). Rebuilt and re-submitted every frame (no texture baking) so the
+wobble animates.
+
+### Why the old approach fails
+
+`GuiGraphicsExtractor` exposes only axis-aligned `fill`/`blit` + a 2D pose. Every
+curve/diagonal was a rotated 1px `fill` quad, which rasterises as broken slivers
+at arbitrary angles (hair/gaps) and can't animate cheaply. Real connected
+triangle geometry fixes all of it.
+
+### The 26.x rendering seam (verified via javap)
+
+- `GuiElementRenderState.buildVertices(VertexConsumer)` is the modern "emit your
+  own vertices" hook; `pipeline()`, `textureSetup()`, `scissorArea()`, and
+  `ScreenArea.bounds()` round out the contract.
+- Our extractor exposes `public final GuiRenderState guiRenderState`, which has
+  `addGuiElement(GuiElementRenderState)`. Submit one element per frame.
+- Vertices: `vc.addVertexWith2DPose(Matrix3x2fc, x, y).setColor(argb)` (exactly
+  how `ColoredRectangleRenderState` builds) — `POSITION_COLOR`, 2D GUI pose.
+- Pipeline: built-in GUI pipelines are QUADS, so register a custom
+  `RenderPipeline` (`POSITION_COLOR`, `Mode.TRIANGLES`, `GUI_SNIPPET`, blend on,
+  depth/cull off). This is the one piece that needs a live run to confirm.
+- Camera: projection is already baked into `g.pose()` in `extractRenderState`
+  (`translate(pan); scale(scale)`), so geometry stays **world-space** and the
+  captured `Matrix3x2fc` snapshot carries pan/zoom. Time base = the existing
+  per-frame `t` (wall-clock seconds) → `zSeed`.
+
+### Unifying model
+
+Every stroke is a world-space polyline → `makeZappy` → `drawLineSeq`
+(double-line) → triangles, with optional `drawSpot` hexagons at real corners. All
+triangles for the frame accumulate into one buffer submitted as a single element;
+painter's-order layering is the append order (depth test off).
+
+| Primitive | Polyline |
+|---|---|
+| node/root circle | closed N-gon (N≈40) |
+| root outer arc | open arc |
+| subject triangle | closed 3-pt + corner spots |
+| wire | bezier sampled to ~12 pts (solid, **no dashes**) |
+| glyph | form vertices (open/closed) + corner spots |
+| pip / dot | `drawSpot` |
+
+`CanvasRenderer` is fully superseded and deleted; `GridRenderer` stays (plain
+`fill` scaffolding).
+
+### Locked decisions
+
+1. **Screen-constant width:** world width = `screenPx / camera.scale` (outer ≈ 5,
+   inner ≈ 2 screen px) so strokes don't balloon/vanish with zoom. Wobble variance
+   stays world-proportional.
+2. **Per-shape variance:** glyphs/wires shimmer (variance ≈ 2.5, scaled for editor
+   size); structural circles/triangles use variance ≈ 0 → crisp double-lined
+   polygons, still triangle geometry.
+3. **Single color per stroke** (`tail == head`; no stroke-order gradient). Inner
+   core = `screen(base) = (c+255)/2`; spots = `dodge(base) = 0.9·c`. Keep the
+   existing palette.
+4. **Spots** at glyph/triangle corners and wire endpoints only — not at every
+   circle-polygon sample.
+5. **Per-glyph seed** = `identityHashCode(node)` so neighbours wobble out of phase.
+6. **`dupIndices` = null** — drop the daisy-chain / `readabilityOffset` /
+   `lastSegmentLenProportion`. Our forms are cell-based, so every revisited vertex
+   is a segment endpoint, and `makeZappy` appends the exact endpoint (zero
+   displacement) — self-touching/closed forms join perfectly without the nudge.
+   (Only an immediate A→B→A edge backtrack would lens apart; no authored form does.)
+7. **Layer order in the buffer:** ghosts → wires → circles/triangles → glyphs →
+   spots; thick-dark before thin-light per shape.
+
+### Subtasks
+
+1. Register `LetheGuiPipelines.ZAPPY` (the custom TRIANGLES POSITION_COLOR
+   pipeline). **Gate:** a hardcoded test triangle renders. *(live-risk; do first.)*
+2. `ZappyElement : GuiElementRenderState` + `ZappyMesh` buffer; `buildVertices`
+   emit loop; `bounds()` = screen-space AABB; `scissorArea()` = canvas scissor.
+3. `Zappy` geometry — simplified `makeZappy(points, hops, variance, speed, seed)`
+   with the `taper = min(1, 8·(0.5−|0.5−p|))` endpoint anchor; `drawLineSeq`
+   (segment hexagon + interior join fans + end caps, seam treated as interior for
+   closed loops); `drawSpot`; `screen`/`dodge`. Shared `SimplexNoise`.
+4. Glyphs onto `Zappy`; remove the disc-brush.
+5. Wires: sample bezier → `Zappy` (solid, geometry-clamped so they don't enter
+   circles).
+6. Circles/triangles/ghosts/pips onto `Zappy` (variance ≈ 0 for structural);
+   delete `CanvasRenderer`.
+
+### Risks
+
+Custom TRIANGLES pipeline compiling under the GUI shader (fallback: emit
+quad-pairs through the stock QUADS pipeline); closed-loop seam join; a few
+thousand triangles/frame (fine); confirm `RandomSource.create(seed)` and
+`ScreenArea.bounds()` signatures when building.
+
+---
+
 # Conditions — Addendum
 
 Two distinct condition types. Do not conflate them.

@@ -27,8 +27,13 @@ object CanvasRenderer {
         else amp * (0.6f * sin(t * 1.3f + angle * 3f + seed) +
                     0.4f * sin(t * 1.9f + angle * 5f + seed * 1.7f))
 
-    /** A straight segment of [thickness] px from (x0,y0) to (x1,y1): a quad rotated to the angle. */
-    fun line(g: GuiGraphicsExtractor, x0: Float, y0: Float, x1: Float, y1: Float, thickness: Float, color: Int) {
+    /**
+     * A straight segment of [thickness] px from (x0,y0) to (x1,y1): a quad rotated to the angle.
+     * When [rounded], a small [dot] is stamped at each endpoint — emulating round caps/joins (§9d),
+     * since the GUI only fills axis-aligned quads. Stamping at shared vertices rounds polyline joints.
+     */
+    fun line(g: GuiGraphicsExtractor, x0: Float, y0: Float, x1: Float, y1: Float,
+             thickness: Float, color: Int, rounded: Boolean = false) {
         val dx = x1 - x0
         val dy = y1 - y0
         val len = sqrt(dx * dx + dy * dy)
@@ -41,6 +46,54 @@ object CanvasRenderer {
         pose.rotate(atan2(dy, dx))
         g.fill(0, top, ceil(len).toInt(), top + ht, color)
         pose.popMatrix()
+        if (rounded) {
+            val r = (thickness / 2f).coerceAtLeast(0.75f)
+            dot(g, x0, y0, r, color); dot(g, x1, y1, r, color)
+        }
+    }
+
+    /**
+     * A filled disc of radius [r] centred on the *true* (sub-pixel) point (x,y) — a round cap/join (§9d).
+     * Built from horizontal `fill` rows whose half-width follows the circle equation, so it reads round
+     * rather than as an off-centre square. Rows span the float centre, so the cap sits on the line end.
+     */
+    fun dot(g: GuiGraphicsExtractor, x: Float, y: Float, r: Float, color: Int) {
+        if (r <= 0f) return
+        val ri = ceil(r).toInt()
+        for (dy in -ri..ri) {
+            val dyf = dy.toFloat()
+            if (dyf * dyf > r * r) continue
+            val half = sqrt(r * r - dyf * dyf)
+            val x0 = Math.round(x - half)
+            val x1 = Math.round(x + half).coerceAtLeast(x0 + 1)
+            val yy = Math.round(y) + dy
+            g.fill(x0, yy, x1, yy + 1, color)
+        }
+    }
+
+    /**
+     * A stroke drawn as overlapping filled discs of radius [r] stamped along the polyline [pts] (§9d).
+     * Round caps and joints come for free (a disc sits at every sample) and there are no rotated-quad
+     * artifacts, so it stays clean and gap-free at every angle. Stamp spacing is < r to stay continuous.
+     * A [closed] path drops a trailing duplicate vertex and stamps the closing segment too.
+     */
+    fun brush(g: GuiGraphicsExtractor, pts: List<Pair<Float, Float>>, r: Float, color: Int, closed: Boolean = false) {
+        val ps = if (closed && pts.size > 1 && pts.first() == pts.last()) pts.dropLast(1) else pts
+        val n = ps.size
+        if (n == 0) return
+        if (n == 1) { dot(g, ps[0].first, ps[0].second, r, color); return }
+        val step = (r * 0.6f).coerceAtLeast(0.5f)
+        val segs = if (closed) n else n - 1
+        for (i in 0 until segs) {
+            val a = ps[i]; val b = ps[(i + 1) % n]
+            val dx = b.first - a.first; val dy = b.second - a.second
+            val len = sqrt(dx * dx + dy * dy)
+            val steps = ceil(len / step).toInt().coerceAtLeast(1)
+            for (s in 0..steps) {
+                val u = s / steps.toFloat()
+                dot(g, a.first + dx * u, a.second + dy * u, r, color)
+            }
+        }
     }
 
     /** Closed wobbling circle outline. */

@@ -24,13 +24,16 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     companion object {
         const val ROOT_R = 100f
-        const val NODE_R = 52f
+        const val NODE_R = 52f          // legacy fixed radius (kept for reference); regular nodes are adaptive (§9b)
+        const val NODE_BASE_R = 32f     // §9b: compact value/operator node
+        const val NODE_TRI_R = 14f      // §9b Δt: extra room when the node carries a subject triangle
+        const val NODE_GLYPH_R = 8f     // §9b Δg: per ring glyph, so 4+ glyphs don't crowd
         const val GAP_W = 18f          // inner→outer band width (the root's embed slot); also outer-arc offset
         const val ARC_HIT = 10f        // commit-gesture tolerance around the outer rim
         const val GHOST_R = 22f        // empty sprouted-slot ghost radius
-        const val TRI_ROOT = 16f       // centred triangle circumradius, root inner circle (§8c)
-        const val TRI_NODE = 12f       // centred triangle circumradius, regular node (§8c)
-        const val RING_NODE = 22f      // head-glyph placement-ring radius (> triangle bbox, §8b)
+        const val TRI_ROOT = 24f       // centred triangle circumradius, root inner circle (§8c) — sized to frame a 4×4 drawn glyph
+        const val TRI_NODE = 20f       // centred triangle circumradius, regular node (§8c)
+        const val RING_NODE = 30f      // head-glyph placement-ring radius (> triangle bbox, §8b)
         const val ROOT_CONTENT_R = 58f // effect-label ring radius inside the root inner circle
         private const val CHILD_DIST = 190f
         private val FAN = Math.toRadians(42.0).toFloat()
@@ -54,7 +57,17 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     init { pos[root] = P(anchorX, anchorY) }
 
-    fun radiusOf(node: Node): Float = if (node === root) ROOT_R else NODE_R
+    /**
+     * §9b: regular-node radius is continuous in content — `base + has_triangle·Δt + glyph_count·Δg` — so
+     * target-bearing nodes read substantial while plain value/operator nodes stay compact. The root keeps
+     * its fixed [ROOT_R] (its effect ring / gap geometry is tuned to it).
+     */
+    fun radiusOf(node: Node): Float {
+        if (node === root) return ROOT_R
+        val tri = if (node.needsSubject) NODE_TRI_R else 0f
+        val glyphCount = if (node.head != null) 1 else 0
+        return NODE_BASE_R + tri + glyphCount * NODE_GLYPH_R
+    }
     fun pos(node: Node): P = pos[node] ?: P(anchorX, anchorY)
 
     /** Assign positions to any not-yet-placed node (idempotent — keeps dragged ones). */
@@ -144,7 +157,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
                 ghostsRadiating(out, p, node.triangle?.inputs ?: emptyList(), DOWN)
             } else {
                 val base = atan2(p.y - parentY(node), p.x - parentX(node))
-                ghostsFromEdge(out, p, NODE_R, node.head?.inputs ?: emptyList(), base)
+                ghostsFromEdge(out, p, radiusOf(node), node.head?.inputs ?: emptyList(), base)
             }
         }
         return out

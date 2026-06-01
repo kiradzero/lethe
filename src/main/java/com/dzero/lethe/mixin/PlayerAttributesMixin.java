@@ -13,10 +13,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(Player.class)
 public class PlayerAttributesMixin {
 
-    @Inject(method = "createAttributes", at = @At("RETURN"))
-    private static void lethe$addAttributes(CallbackInfoReturnable<AttributeSupplier.Builder> cir) {
-        cir.getReturnValue()
-                .add(ModAttributes.INSTANCE.getTHETA())
-                .add(ModAttributes.INSTANCE.getMANA_MAX());
-    }
+  @Inject(method = "createAttributes", at = @At("RETURN"))
+  private static void lethe$addAttributes(CallbackInfoReturnable<AttributeSupplier.Builder> cir) {
+    cir.getReturnValue()
+        .add(ModAttributes.INSTANCE.getTHETA())
+        .add(ModAttributes.INSTANCE.getMANA_MAX());
+  }
 }

@@ -21,15 +21,21 @@ data class CompiledTarget(
 )
 
 data class CompiledSigil(val target: CompiledTarget) {
-    fun describe(): String = buildString {
-        appendLine("target: ${target.glyph.id}" + (target.radius?.let { " (radius=${it.describe()})" } ?: ""))
-        if (target.conditions.isNotEmpty())
-            appendLine("  conditions: ${target.conditions.joinToString { it.glyph.id }}")
-        for (e in target.effects) {
-            append("  effect: ${e.glyph.id}")
-            if (e.args.isNotEmpty()) append(" (${e.args.joinToString { it.describe() }})")
-            if (e.conditions.isNotEmpty()) append(" | if: ${e.conditions.joinToString { it.glyph.id }}")
-            appendLine()
-        }
-    }.trimEnd()
+  fun describe(): String =
+      buildString {
+            appendLine(
+                "target: ${target.glyph.id}" +
+                    (target.radius?.let { " (radius=${it.describe()})" } ?: "")
+            )
+            if (target.conditions.isNotEmpty())
+                appendLine("  conditions: ${target.conditions.joinToString { it.glyph.id }}")
+            for (e in target.effects) {
+              append("  effect: ${e.glyph.id}")
+              if (e.args.isNotEmpty()) append(" (${e.args.joinToString { it.describe() }})")
+              if (e.conditions.isNotEmpty())
+                  append(" | if: ${e.conditions.joinToString { it.glyph.id }}")
+              appendLine()
+            }
+          }
+          .trimEnd()
 }
