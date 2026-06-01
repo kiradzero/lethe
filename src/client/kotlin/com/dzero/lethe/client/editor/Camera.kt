@@ -37,6 +37,13 @@ class Camera {
     panY += dy
   }
 
+  /** Restore a saved view (draft persistence, item 5). */
+  fun restore(panX: Float, panY: Float, scale: Float) {
+    this.panX = panX
+    this.panY = panY
+    this.scale = scale.coerceIn(MIN, MAX)
+  }
+
   companion object {
     private const val MIN = 0.3f
     private const val MAX = 8f

@@ -40,3 +40,26 @@ sealed interface DropTarget {
     override val acceptedRoles = setOf(GlyphRole.VALUE)
   }
 }
+
+/**
+ * A *glyph* under the cursor (subtask 2: RMB delete). Distinct from [DropTarget]: this resolves only
+ * when the point lands on a drawn glyph — never a bare circle interior or a ghost — and names the
+ * model element to remove. [EditorLayout.glyphAt] returns one, mirroring the render geometry; the
+ * screen applies the matching deletion and revalidates. Deleting a node's head takes its subtree.
+ */
+sealed interface GlyphHit {
+  /** A root effect glyph in the inner ring → drop effect [index] (and its argument subtree). */
+  data class EffectGlyph(val root: RootNode, val index: Int) : GlyphHit
+
+  /** The root's centred target glyph → clear `root.triangle` (and the radius subtree). */
+  data class RootSubject(val root: RootNode) : GlyphHit
+
+  /** A gap glyph → clear `root.embed` ([activation]=false) or `root.activation` ([activation]=true). */
+  data class GapGlyph(val root: RootNode, val activation: Boolean) : GlyphHit
+
+  /** A regular node's head glyph → delete the whole node (its subtree goes with it). */
+  data class NodeHead(val node: Node) : GlyphHit
+
+  /** A regular node's subject (triangle) glyph → clear that node's `triangle`. */
+  data class NodeSubject(val node: Node) : GlyphHit
+}

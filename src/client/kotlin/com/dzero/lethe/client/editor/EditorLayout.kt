@@ -39,10 +39,17 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         const val GAP_W = 3 * CELL            // inner→outer band width (the root's embed slot); also outer-arc offset (18.75)
         const val ARC_HIT = 10f        // commit-gesture tolerance around the outer rim (screen tolerance, not a structural size)
         const val GHOST_R = 4 * CELL          // empty sprouted-slot ghost radius (25)
+        const val GHOST_DIST = 14 * CELL      // ghost centre offset from its stub origin — hugs the parent (87.5)
         const val TRI_ROOT = 4 * CELL         // centred triangle circumradius, root inner circle (§8c) (25)
         const val TRI_NODE = 3 * CELL         // centred triangle circumradius, regular node (§8c) (18.75)
         const val RING_NODE = 5 * CELL        // head-glyph placement-ring radius (> triangle bbox, §8b) (31.25)
         const val ROOT_CONTENT_R = 11 * CELL  // effect ring radius; nearer the rim, less glyph↔circle gap (ST6) (68.75)
+        // Glyph-hit radii (subtask 2), mirroring EditorRenderer's display radii.
+        const val GLYPH_HIT_R = 12f            // effect-ring / gap / node-head glyph (= renderer GLYPH_RING/GLYPH_HEAD)
+        private const val TRI_GLYPH_FIT = 0.45f   // subject glyph fits the triangle incircle (= renderer)
+        private const val GAP_CENTER = (3.0 * Math.PI / 4.0).toFloat()  // outer-arc opening, lower-left (= renderer)
+        private const val GAP_HALF_ARC = 0.45f    // embed/activation spread around the opening (= renderer)
+        private const val GAP_HALF_DEG = 15.0     // half-width of the outer-arc opening (= renderer)
         private const val CHILD_DIST = 30 * CELL  // (187.5)
         private val FAN = Math.toRadians(42.0).toFloat()
         private const val TWO_PI = (Math.PI * 2.0).toFloat()
@@ -113,6 +120,18 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     // ── hit-testing ────────────────────────────────────────────────────────────
 
+    /**
+     * The two endpoints of the outer-arc opening (item 4): invisible handles the confirm gesture drags
+     * a straight chord between. Both sit on the outer ring at the gap's edges (lower-left).
+     */
+    fun gapEdges(): Pair<P, P> {
+        val rp = pos(root)
+        val outerR = ROOT_R + GAP_W
+        val h = Math.toRadians(GAP_HALF_DEG).toFloat()
+        return P(rp.x + outerR * cos(GAP_CENTER - h), rp.y + outerR * sin(GAP_CENTER - h)) to
+            P(rp.x + outerR * cos(GAP_CENTER + h), rp.y + outerR * sin(GAP_CENTER + h))
+    }
+
     /** True when the point lands on the root's outer arc rim — the commit-gesture target (M5.3.6). */
     fun onOuterArc(px: Float, py: Float): Boolean {
         val rp = pos(root)
@@ -128,6 +147,49 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
             val p = pos[node] ?: continue
             val d = hypot(px - p.x, py - p.y)
             if (d <= radiusOf(node) && d < bestDist) { best = node; bestDist = d }
+        }
+        return best
+    }
+
+    /**
+     * The glyph under the point (subtask 2 RMB-delete), nearest-first, or null. Mirrors the render
+     * geometry, so only a drawn glyph hits — never a bare circle interior or a ghost.
+     */
+    fun glyphAt(px: Float, py: Float): GlyphHit? {
+        var best: GlyphHit? = null
+        var bestD = Float.MAX_VALUE
+        fun consider(hit: GlyphHit, cx: Float, cy: Float, r: Float) {
+            val d = hypot(px - cx, py - cy)
+            if (d <= r && d < bestD) { best = hit; bestD = d }
+        }
+        for (node in allNodes()) {
+            val p = pos(node)
+            if (node is RootNode) {
+                node.glyphs.forEachIndexed { i, _ ->
+                    val a = effectAnchor(node, p, i)
+                    consider(GlyphHit.EffectGlyph(node, i), a.x, a.y, GLYPH_HIT_R)
+                }
+                // Gap glyphs in the renderer's order: embed then activation, spread across the opening.
+                val gap = buildList {
+                    if (node.embed != null) add(false)
+                    if (node.activation != null) add(true)
+                }
+                val bandR = ROOT_R + GAP_W / 2f
+                gap.forEachIndexed { i, isAct ->
+                    val a = GAP_CENTER + if (gap.size == 1) 0f else GAP_HALF_ARC * (2f * i / (gap.size - 1) - 1f)
+                    consider(GlyphHit.GapGlyph(node, isAct), p.x + bandR * cos(a), p.y + bandR * sin(a), GLYPH_HIT_R)
+                }
+                if (node.triangle != null)
+                    consider(GlyphHit.RootSubject(node), p.x, p.y, TRI_ROOT * TRI_GLYPH_FIT)
+            } else {
+                node.head?.let {
+                    // Centred when the node has no subject, else on the top ring (clears the triangle).
+                    val hy = if (node.needsSubject) p.y - RING_NODE else p.y
+                    consider(GlyphHit.NodeHead(node), p.x, hy, GLYPH_HIT_R)
+                }
+                if (node.triangle != null)
+                    consider(GlyphHit.NodeSubject(node), p.x, p.y, TRI_NODE * TRI_GLYPH_FIT)
+            }
         }
         return best
     }
@@ -165,7 +227,8 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
                     val anchor = effectAnchor(node, p, i)
                     ghostsRadiating(out, anchor, eff.inputs, radial(p, anchor))
                 }
-                ghostsRadiating(out, p, node.triangle?.inputs ?: emptyList(), DOWN)
+                // Radius args hang below the root rim (parent boundary), not from the far-off centre.
+                ghostsRadiating(out, P(p.x, p.y + ROOT_R), node.triangle?.inputs ?: emptyList(), DOWN)
             } else {
                 val base = atan2(p.y - parentY(node), p.x - parentX(node))
                 ghostsFromEdge(out, p, radiusOf(node), node.head?.inputs ?: emptyList(), base)
@@ -187,7 +250,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
             if (slot.filled) return@forEachIndexed
             val a = base + (i - (n - 1) / 2f) * FAN
             out += SlotGhost(slot, origin.x, origin.y,
-                origin.x + cos(a) * CHILD_DIST, origin.y + sin(a) * CHILD_DIST)
+                origin.x + cos(a) * GHOST_DIST, origin.y + sin(a) * GHOST_DIST)
         }
     }
 
@@ -198,8 +261,9 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
             if (slot.filled) return@forEachIndexed
             val a = base + (i - (n - 1) / 2f) * FAN
             val dx = cos(a); val dy = sin(a)
+            // Stub starts on the edge; the ghost sits GHOST_DIST further out so it hugs the node.
             out += SlotGhost(slot, center.x + dx * edgeR, center.y + dy * edgeR,
-                center.x + dx * CHILD_DIST, center.y + dy * CHILD_DIST)
+                center.x + dx * (edgeR + GHOST_DIST), center.y + dy * (edgeR + GHOST_DIST))
         }
     }
 

@@ -105,3 +105,25 @@ class RootNode : Node(null) {
     spellConditions += normalizeGlyph(glyph)
   }
 }
+
+/** Every input [Slot] owned by a node's glyph instances (head/effects + subject triangle). */
+private fun slotsOf(node: Node): List<Slot> =
+    if (node is RootNode) node.glyphs.flatMap { it.inputs } + (node.triangle?.inputs ?: emptyList())
+    else (node.head?.inputs ?: emptyList()) + (node.triangle?.inputs ?: emptyList())
+
+/**
+ * Detach [target] from whichever slot in this tree currently holds it, dropping its whole subtree
+ * (nothing else references it). Returns true if it was found and removed. The root is never a child,
+ * so it cannot be detached.
+ */
+fun RootNode.detach(target: Node): Boolean {
+  fun rec(node: Node): Boolean {
+    for (slot in slotsOf(node)) {
+      val child = slot.child ?: continue
+      if (child === target) { slot.child = null; return true }
+      if (rec(child)) return true
+    }
+    return false
+  }
+  return rec(this)
+}
