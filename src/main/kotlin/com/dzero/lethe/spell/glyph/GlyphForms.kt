@@ -18,7 +18,7 @@ object GlyphForms {
           "lethe:area" to GlyphForm.parse("dc98"),
           // EFFECT — drawn in the roomy inner ring.
           "lethe:heal" to GlyphForm.parse("117427"),
-          "lethe:damage" to GlyphForm.parse("111d338"),
+          "lethe:damage" to GlyphForm.parse("dc98efabbafe896666444422220000cd"),
           "lethe:ignite" to GlyphForm.parse("11c11c11c5770"),
           "lethe:speed" to GlyphForm.parse("30552"),
           "lethe:slow" to GlyphForm.parse("333555777113357"),

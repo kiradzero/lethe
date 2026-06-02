@@ -12,7 +12,6 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.min
 import kotlin.math.sin
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
@@ -71,7 +70,7 @@ object EditorRenderer {
   private val GAP_CENTER =
       (3.0 * PI / 4.0).toFloat() // §9c: outer-arc opening at lower-left (≈7:30); y-down, so +135°
   private const val GAP_HALF_DEG = 15.0 // half-width of the outer-arc opening, degrees
-  private const val GLYPH_RING = 12f // effect-ring + gap form display radius (T3.4)
+  private val GLYPH_RING = 3f * EditorLayout.CELL // effect-ring + gap glyph slot radius: circumradius = 3 cells = the 6×6 frame's inscribed circle
   private const val GLYPH_HEAD =
       12f // centred head-glyph form display radius (node with no triangle); kept compact (§9-fix)
   private const val GAP_HALF_ARC =
@@ -82,7 +81,7 @@ object EditorRenderer {
   private const val GLYPH_W_INNER = 0.7f // zappy glyph stroke: light inner core width
   private const val GLYPH_SPOT_R = 1.0f // zappy hexagon spot radius at form nodes
   private const val GLYPH_VARIANCE = 1.4f // wobble strength for glyph forms (short segments)
-  private const val GLYPH_SCALE = 1.5f // relative scale of drawn glyphs: a form-cell maps to CELL·this world units (still clamped to the slot)
+  private const val GLYPH_FILL = 0.9f // fraction of the slot radius the glyph's circumradius fills (margin → ring gap, no overlap)
   private const val TWO_PI = (2.0 * PI).toFloat()
   // Circles (ST7): ~2× thinner than the glyph line; smooth low-frequency radial wobble (gentle lobes).
   private const val CIRCLE_W_OUTER = 0.9f
@@ -475,8 +474,8 @@ object EditorRenderer {
 
   /**
    * A committed glyph (T3.4): its canonical drawing form, centred on [cx],[cy]. Scale is grid-tied
-   * (item 4): one form-cell = `CELL·GLYPH_SCALE` world units, so a placed glyph is the same size it
-   * was drawn (a bit smaller), clamped so its bbox diagonal still fits inside radius [displayR] (the
+   * (item 4): the form's bbox diagonal is normalized to the slot (radius [displayR]) with a sublinear
+   * size curve (GLYPH_SIZE_K), so a 10×10 form ~fills the slot and smaller forms read only mildly smaller (the
    * slot budget — keeps tight triangle targets from overflowing). Form space is y-up, screen y-down.
    * The stroke is a Hex-style zappy double line (§10): the bare grid polyline is wobbled by
    * [Zappy.makeZappy] (animated by [t], noise lane chosen by [seed]) then drawn as a dark outer +
@@ -502,12 +501,14 @@ object EditorRenderer {
     val maxX = cells.maxOf { it.x }
     val minY = cells.minOf { it.y }
     val maxY = cells.maxOf { it.y }
-    val w = (maxX - minX).toFloat()
-    val h = (maxY - minY).toFloat()
-    val diag = hypot(w, h).coerceAtLeast(1f)
-    val s = min(EditorLayout.CELL * GLYPH_SCALE, 2f * displayR / diag) // grid scale, clamped to the slot
     val bx = (minX + maxX) / 2f
     val by = (minY + maxY) / 2f
+    // Rotation-invariant fit: scale so the cell farthest from the pivot (the bbox centre = the rotation
+    // pivot) lands at GLYPH_FILL·displayR. The glyph then fills the same circular slot at every facing
+    // angle — a square no longer bulges past the frame at 45°, a diamond no longer shrinks. [displayR] is
+    // the slot *radius*. s = world units per form-cell.
+    val maxR = cells.maxOf { hypot(it.x - bx, it.y - by) }.coerceAtLeast(0.5f)
+    val s = GLYPH_FILL * displayR / maxR
 
     // S4 fly-in: ease the just-recognized glyph from its drawn pose to this live target pose (which still
     // tracks the S3-reflowed anchor), colour gold→INK. Absent key / no record → draw at the target pose.
