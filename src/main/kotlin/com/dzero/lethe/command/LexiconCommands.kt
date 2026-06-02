@@ -92,14 +92,12 @@ object LexiconCommands {
           val diagCases =
               listOf(
                   "teleport, no destination" to
-                      RootNode().apply {
-                        setTarget("self")
-                        addEffect("teleport")
-                      },
+                      RootNode().apply { addEffect("effect_teleport").input(0).drop("self") },
                   "heal magnitude = coords (vec3)" to
                       RootNode().apply {
-                        setTarget("self")
-                        addEffect("heal").input(0).drop("coords").setSubject("self")
+                        val heal = addEffect("effect_heal")
+                        heal.input(0).drop("self")
+                        heal.input(1).drop("get_entity_xyz").setSubject("self")
                       },
               )
           for ((label, tree) in diagCases) {

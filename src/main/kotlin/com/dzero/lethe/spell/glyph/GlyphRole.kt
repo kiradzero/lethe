@@ -7,8 +7,6 @@ package com.dzero.lethe.spell.glyph
 enum class GlyphRole {
   /** Independently applicable action in the root inner ordered list; returns [ValueType.NONE]. */
   EFFECT,
-  /** Fills a triangle (subject) slot; returns [ValueType.ENTITY]. */
-  TARGET,
   /** Fills a sprouted child slot; returns a value (the spec's "head"). */
   VALUE,
   /** Root-only zero-input gate placed in the spell-conditions ring; feeds ξ selectivity. */

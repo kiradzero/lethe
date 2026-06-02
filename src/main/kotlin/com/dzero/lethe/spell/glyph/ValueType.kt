@@ -4,16 +4,27 @@ package com.dzero.lethe.spell.glyph
  * The value a node's expression yields, used by the editor for sprouting and live type checking.
  * Authoritative typing for M5; supersedes the coarse [GlyphReturnKind] (kept only for the
  * compiler's existing META/ACTIVATION branches until M5.1 migrates it).
+ *
+ * Types are grouped into render [ShapeClass]es (see [shapeClass]); the "link" family (ENTITY,
+ * INVENTORY, …) shares one shape but stays distinct here so slots can type-check precisely.
  */
 enum class ValueType {
   /** A scalar number. */
   NUMBER,
   /** A 3D vector (position or direction). */
   VEC3,
-  /** A resolved subject (entity/scope) supplied by a triangle target slot. */
+  /** A text string. */
+  STRING,
+  /** Structured NBT data. */
+  NBT,
+  /** A resolved subject (entity/scope) — a "link" value. */
   ENTITY,
+  /** An item container — a "link" value. */
+  INVENTORY,
   /** A boolean gate (spell-level conditions). */
   BOOL,
+  /** An ordered collection of values. */
+  LIST,
   /** No value: effects and meta glyphs. */
   NONE,
 }

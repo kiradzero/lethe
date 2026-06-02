@@ -5,112 +5,147 @@ import com.dzero.lethe.Lethe
 object GlyphRegistry {
   private val registry = mutableMapOf<String, GlyphDef>()
 
-  // ── TARGET ────────────────────────────────────────────────────────────────
-  // xi = breadth multiplier used in ξ formula (M2). role TARGET → fills a triangle slot.
+  // ── Spell root ──────────────────────────────────────────────────────────────
+  // Synthetic head of the root circle: its args are the ordered effect list. Never drawn or
+  // placed; the editor lowers RootNode to `spell(effect…)` and the compiler special-cases it.
+
+  val SPELL =
+      register(
+          GlyphDef(
+              id = id("spell"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.META,
+              returns = ValueType.NONE,
+              xi = 0.0,
+              description = "The spell root: an ordered list of effects",
+          )
+      )
+
+  // ── Selectors (entity targets) ───────────────────────────────────────────────
+  // Value glyphs returning a set of entities (ValueType.ENTITY). They fill each effect's leading
+  // `target` slot. xi = breadth (used by metrics; suppressed for now).
 
   val SELF =
       register(
           GlyphDef(
               id = id("self"),
-              type = GlyphType.TARGET,
-              role = GlyphRole.TARGET,
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
               xi = 1.0,
-              returnKind = GlyphReturnKind.SCOPE,
-              description = "Applies to the caster",
+              description = "The caster",
           )
       )
   val SINGLE =
       register(
           GlyphDef(
               id = id("single"),
-              type = GlyphType.TARGET,
-              role = GlyphRole.TARGET,
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
               xi = 1.5,
-              returnKind = GlyphReturnKind.SCOPE,
-              description = "Applies to the entity the caster is looking at",
+              description = "The entity the caster is looking at",
           )
       )
   val AREA =
       register(
           GlyphDef(
               id = id("area"),
-              type = GlyphType.TARGET,
-              role = GlyphRole.TARGET,
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
               xi = 3.0,
-              returnKind = GlyphReturnKind.SCOPE,
               inputs = listOf(InputSlot(ValueType.NUMBER, "radius")),
-              description = "Applies to all entities within radius",
+              description = "All entities within radius",
           )
       )
 
   // ── EFFECT ────────────────────────────────────────────────────────────────
   // xi = base weight base_e used in ξ formula (M2). role EFFECT → root inner ordered list.
+  // Input slot 0 is always the ENTITY `target` the effect acts on.
 
   val HEAL =
       register(
           GlyphDef(
-              id = id("heal"),
+              id = id("effect_heal"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
               xi = 1.0,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.NUMBER, "magnitude")),
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.NUMBER, "magnitude"),
+                  ),
               description = "Restores health",
           )
       )
   val DAMAGE =
       register(
           GlyphDef(
-              id = id("damage"),
+              id = id("effect_damage"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
               xi = 1.5,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.NUMBER, "magnitude")),
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.NUMBER, "magnitude"),
+                  ),
               description = "Deals damage",
           )
       )
   val IGNITE =
       register(
           GlyphDef(
-              id = id("ignite"),
+              id = id("effect_ignite"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
               xi = 0.8,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.NUMBER, "seconds")),
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.NUMBER, "seconds"),
+                  ),
               description = "Sets target on fire",
           )
       )
   val SLOW =
       register(
           GlyphDef(
-              id = id("slow"),
+              id = id("effect_slow"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
               xi = 0.8,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.NUMBER, "duration")),
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.NUMBER, "duration"),
+                  ),
               description = "Applies slowness",
           )
       )
   val SPEED =
       register(
           GlyphDef(
-              id = id("speed"),
+              id = id("effect_speed"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
               xi = 1.0,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.NUMBER, "duration")),
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.NUMBER, "duration"),
+                  ),
               description = "Applies a speed impulse",
           )
       )
@@ -118,13 +153,17 @@ object GlyphRegistry {
   val TELEPORT =
       register(
           GlyphDef(
-              id = id("teleport"),
+              id = id("effect_teleport"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
               xi = 2.0,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.VEC3, "destination")),
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.VEC3, "destination"),
+                  ),
               description = "Teleports the target to a position",
           )
       )
@@ -184,45 +223,61 @@ object GlyphRegistry {
           )
       )
 
-  // ── TECHNICAL — number values ───────────────────────────────────────────────
+  // ── TECHNICAL — number values (3.0) ──────────────────────────────────────────
+  // Numbers are written digit-by-digit inside a `number` circle (positional decimal). Each digit /
+  // sign / point is its own glyph; the compiler folds the ordered sequence into one literal.
   // xi = 0.0 for all technical glyphs (they do not contribute to ξ). role VALUE → fills a slot.
 
-  val VAL_1 =
+  /** Synthetic container: its ordered args are digit/sign/point glyphs, folded to one literal. */
+  val NUMBER =
       register(
           GlyphDef(
-              id = id("val_1"),
+              id = id("number"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
               xi = 0.0,
-              returnKind = GlyphReturnKind.SCALAR,
-              description = "Scalar constant 1",
+              description = "A decimal number written digit-by-digit",
           )
       )
-  val VAL_5 =
+
+  /** Decimal digits 0–9, the sign, and the decimal point — only meaningful inside a [NUMBER]. */
+  val DIGITS =
+      (0..9).map { d ->
+        register(
+            GlyphDef(
+                id = id("val_$d"),
+                type = GlyphType.TECHNICAL,
+                role = GlyphRole.VALUE,
+                returns = ValueType.NUMBER,
+                xi = 0.0,
+                description = "Digit $d",
+            )
+        )
+      }
+  val NEG =
       register(
           GlyphDef(
-              id = id("val_5"),
+              id = id("val_neg"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
               xi = 0.0,
-              returnKind = GlyphReturnKind.SCALAR,
-              description = "Scalar constant 5",
+              description = "Negative sign (leading)",
           )
       )
-  val VAL_10 =
+  val DOT =
       register(
           GlyphDef(
-              id = id("val_10"),
+              id = id("val_dot"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
               xi = 0.0,
-              returnKind = GlyphReturnKind.SCALAR,
-              description = "Scalar constant 10",
+              description = "Decimal point",
           )
       )
+
   val PLUS =
       register(
           GlyphDef(
@@ -293,7 +348,7 @@ object GlyphRegistry {
   val COORDS =
       register(
           GlyphDef(
-              id = id("coords"),
+              id = id("get_entity_xyz"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -305,7 +360,7 @@ object GlyphRegistry {
   val VIEW_DIRECTION =
       register(
           GlyphDef(
-              id = id("view_direction"),
+              id = id("get_entity_view_direction"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -317,7 +372,7 @@ object GlyphRegistry {
   val HEALTH =
       register(
           GlyphDef(
-              id = id("health"),
+              id = id("get_entity_health"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -329,7 +384,7 @@ object GlyphRegistry {
   val MAX_HEALTH =
       register(
           GlyphDef(
-              id = id("max_health"),
+              id = id("get_entity_max_health"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,

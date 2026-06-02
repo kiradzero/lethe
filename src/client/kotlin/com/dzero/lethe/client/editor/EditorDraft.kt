@@ -2,6 +2,7 @@ package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
+import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
 import com.google.gson.GsonBuilder
@@ -24,6 +25,7 @@ object EditorDraft {
   private class NodeDto(
       val x: Float, val y: Float, val glyph: String,
       val inputs: List<NodeDto?>, val subject: GlyphDto?,
+      val digits: List<String>? = null, // non-null → a number circle (3.0); other fields unused
   )
   private class RootDto(
       val x: Float, val y: Float, val effects: List<GlyphDto>, val target: GlyphDto?,
@@ -59,6 +61,8 @@ object EditorDraft {
 
   private fun serializeNode(node: Node, layout: EditorLayout): NodeDto {
     val p = layout.pos(node)
+    if (node is NumberNode) // 3.0: store the ordered digit ids; no head/inputs/subject
+        return NodeDto(p.x, p.y, "lethe:number", emptyList(), null, node.glyphs.map { it.id })
     val head = node.head!!   // regular nodes always carry exactly one head glyph
     return NodeDto(
         p.x, p.y, head.id,
@@ -88,7 +92,7 @@ object EditorDraft {
   private fun applyRoot(dto: RootDto, root: RootNode, layout: EditorLayout) {
     layout.seedAt(root, dto.x, dto.y)
     dto.effects.forEach { fillInputs(root.addEffect(it.glyph), it.inputs, layout) }
-    dto.target?.let { fillInputs(root.setTarget(it.glyph), it.inputs, layout) }
+    // 1.1: the root no longer has a target; any legacy dto.target is ignored.
     dto.embed?.let { root.embed = GlyphInstance(it) }
     dto.activation?.let { root.activation = it }
     dto.conditions.forEach { root.addSpellCondition(it) }
@@ -101,6 +105,11 @@ object EditorDraft {
   }
 
   private fun restoreNode(slot: Slot, dto: NodeDto, layout: EditorLayout) {
+    if (dto.digits != null) { // 3.0: a number circle
+      val num = slot.dropNumber(*dto.digits.toTypedArray())
+      layout.seedAt(num, dto.x, dto.y)
+      return
+    }
     val node = slot.drop(dto.glyph)
     node.head?.let { fillInputs(it, dto.inputs, layout) }
     dto.subject?.let { node.setSubject(it.glyph); node.triangle?.let { tri -> fillInputs(tri, it.inputs, layout) } }

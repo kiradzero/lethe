@@ -14,9 +14,10 @@ private class Incomplete(message: String) : RuntimeException(message)
 private val HOLE = SigilNode(SigilNode.HOLE)
 
 /**
- * Lowers the editor tree to the linear [SigilNode] IR in the exact forms M5.1's compiler accepts:
- * accessor → selector-as-head `(max_health self)`, arithmetic → `(minus a b)`, root → `(area
- * (val_10) (heal …) (ignite …))`, embed → `(embed (on_use) (<target> …))`.
+ * Lowers the editor tree to the linear [SigilNode] IR in the exact forms the compiler accepts:
+ * accessor → selector-as-head `(max_health self)`, arithmetic → `(minus a b)`, root → `(spell
+ * (effect_heal (area (val_10)) …) …)` where each effect's first arg is its target, embed →
+ * `(embed (on_use) (spell …))`.
  *
  * **Strict** (commit/cast): returns [SerializeResult.Err] if any required slot, subject, or effect
  * is still empty — holes can never reach a real cast.
@@ -36,16 +37,12 @@ fun RootNode.toSigilNode(): SerializeResult =
  */
 fun RootNode.toValidationNode(): SigilNode = buildRoot(this, lenient = true)
 
+private val SPELL_ID = normalizeGlyph("spell")
+
 private fun buildRoot(root: RootNode, lenient: Boolean): SigilNode {
   val children = mutableListOf<SigilNode>()
 
-  val target = root.triangle
-  if (target == null && !lenient) throw Incomplete("the root triangle has no target")
-
-  // Target's own value inputs (e.g. area's radius) connect to the triangle.
-  target?.inputs?.forEach { children += buildSlot(it, lenient) }
-
-  // Inner ordered effect list.
+  // Inner ordered effect list; each effect lowers with its own inputs (target slot 0 included).
   if (root.glyphs.isEmpty() && !lenient) throw Incomplete("the spell has no effect")
   for (effect in root.glyphs) children +=
       SigilNode(effect.id, effect.inputs.map { buildSlot(it, lenient) })
@@ -53,15 +50,20 @@ private fun buildRoot(root: RootNode, lenient: Boolean): SigilNode {
   // Root-only Type-1 spell conditions (arity-0 gates).
   for (condition in root.spellConditions) children += SigilNode(condition)
 
-  val targetNode = SigilNode(target?.id ?: SigilNode.HOLE, children)
+  val spellNode = SigilNode(SPELL_ID, children)
 
-  val embed = root.embed ?: return targetNode
+  val embed = root.embed ?: return spellNode
   val activation = root.activation
   if (activation == null && !lenient) throw Incomplete("embed needs an activation glyph")
-  return SigilNode(embed.id, listOf(SigilNode(activation ?: SigilNode.HOLE), targetNode))
+  return SigilNode(embed.id, listOf(SigilNode(activation ?: SigilNode.HOLE), spellNode))
 }
 
+private val NUMBER_ID = normalizeGlyph("number")
+
 private fun buildExpr(node: Node, lenient: Boolean): SigilNode {
+  // A number circle lowers to (number <digit> <digit> …) in entry order; the compiler folds it.
+  if (node is NumberNode) return SigilNode(NUMBER_ID, node.glyphs.map { SigilNode(it.id) })
+
   val head = node.head ?: return if (lenient) HOLE else throw Incomplete("an empty circle")
   val args = mutableListOf<SigilNode>()
 

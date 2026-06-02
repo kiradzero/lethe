@@ -6,6 +6,7 @@ import com.dzero.lethe.client.render.ZappyMesh
 import com.dzero.lethe.net.LethePackets
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
+import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
 import com.dzero.lethe.spell.editor.Slot
@@ -28,6 +29,7 @@ import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
 import org.joml.Matrix3x2f
 import org.lwjgl.glfw.GLFW
+import org.slf4j.LoggerFactory
 
 /**
  * Opens on an empty [RootNode] (M5.3.4): inner circle + open outer arc + empty triangle + empty
@@ -38,6 +40,8 @@ import org.lwjgl.glfw.GLFW
  * subtree rigidly. Retained-mode render.
  */
 class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
+
+  private val FORM_LOG = LoggerFactory.getLogger("LetheGlyphForm")
 
   private val tree = RootNode()
   private var layout = EditorLayout(tree, 0f, 0f)
@@ -127,7 +131,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
 
   private fun hasContent(): Boolean =
       tree.glyphs.isNotEmpty() ||
-          tree.triangle != null ||
           tree.embed != null ||
           tree.spellConditions.isNotEmpty() ||
           annotations.isNotEmpty()
@@ -391,8 +394,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       val dyingRoots: List<Node> =
           when (hit) {
             is GlyphHit.EffectGlyph -> hit.root.glyphs[hit.index].inputs.mapNotNull { it.child }
-            is GlyphHit.RootSubject ->
-                hit.root.triangle?.inputs?.mapNotNull { it.child } ?: emptyList()
             is GlyphHit.GapGlyph -> emptyList()
             is GlyphHit.NodeHead -> listOf(hit.node)
             is GlyphHit.NodeSubject ->
@@ -402,10 +403,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         is GlyphHit.EffectGlyph -> {
           EditorRenderer.killGlyph(hit.root.glyphs[hit.index])
           hit.root.glyphs.removeAt(hit.index)
-        }
-        is GlyphHit.RootSubject -> {
-          hit.root.triangle?.let { EditorRenderer.killGlyph(it) }
-          hit.root.triangle = null
         }
         is GlyphHit.GapGlyph ->
             if (hit.activation) hit.root.activation = null
@@ -545,8 +542,8 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       }
       is DropTarget.Triangle -> {
         target.owner.setSubject(def.id)
-        val p = layout.pos(target.owner)
-        recenter(p.x, p.y, target.owner.triangle?.inputs ?: emptyList())
+        val tp = layout.subjectTriPos(target.owner) // 1.2: subject sits outside the circle
+        recenter(tp.x, tp.y, emptyList()) // selectors (self/single) have no inputs
         target.owner.triangle
       }
       is DropTarget.Gap -> { // gap glyphs sprout no working area → no recenter, no fly-in
@@ -556,13 +553,30 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       }
       is DropTarget.ValueSlot -> {
         val ghost = layout.ghostPos(target.slot)
-        val child = target.slot.drop(def.id)
-        if (ghost != null) layout.seedAt(child, ghost.x, ghost.y)
-        val p = layout.pos(child)
-        recenter(p.x, p.y, child.head?.inputs ?: emptyList())
-        child.head
+        if (isDigitGlyph(def.id)) {
+          // First digit into a NUMBER slot creates a number circle (3.0); more digits append below.
+          val num = target.slot.dropNumber(def.id)
+          if (ghost != null) layout.seedAt(num, ghost.x, ghost.y)
+          num.glyphs.last()
+        } else {
+          val child = target.slot.drop(def.id)
+          if (ghost != null) layout.seedAt(child, ghost.x, ghost.y)
+          val p = layout.pos(child)
+          recenter(p.x, p.y, child.head?.inputs ?: emptyList())
+          child.head
+        }
+      }
+      is DropTarget.NumberCircle -> { // gated to digits in commitStroke; append in draw order
+        target.node.addDigit(def.id)
+        target.node.glyphs.last()
       }
     }
+  }
+
+  /** True for the digit/sign/point glyphs that make up a number (3.0). */
+  private fun isDigitGlyph(id: String): Boolean {
+    val n = id.substringAfterLast(':')
+    return n == "val_neg" || n == "val_dot" || (n.length == 5 && n.startsWith("val_") && n[4].isDigit())
   }
 
   /**
@@ -730,10 +744,14 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private fun commitStroke(form: GlyphForm, anchor: Pair<Int, Int>, from: EditorLayout.P) {
     val target = strokeTarget ?: return
     val def = GlyphForms.match(form)?.let { GlyphRegistry.getById(it) }
+    // Dev aid (glyph authoring): log the drawn 0x0–0xf move sequence and what it matched.
+    FORM_LOG.info("drawn form: \"{}\" ({} moves) -> {}", form.code, form.code.length, def?.id ?: "no match")
     val (text, rgb) =
         when {
           def == null -> "unrecognized" to FB_MISS
           def.role !in target.acceptedRoles -> "${short(def.id)} can't go here" to FB_ROLE
+          target is DropTarget.NumberCircle && !isDigitGlyph(def.id) ->
+              "${short(def.id)} isn't a digit" to FB_ROLE
           else -> {
             val placed = place(target, def)
             diag = tree.validate()

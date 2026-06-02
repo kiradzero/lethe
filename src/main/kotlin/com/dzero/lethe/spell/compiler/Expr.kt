@@ -32,6 +32,21 @@ sealed class Expr {
   data class Read(val property: Property, val subject: Subject, override val type: ValueType) :
       Expr()
 
+  /**
+   * An entity selector — the target an effect acts on. Always [ValueType.ENTITY] and evaluated
+   * set-valued (`self`/`single` → 0..1 entities, `area` → the entities within [radius]).
+   */
+  data class Targets(val kind: TargetKind, val radius: Expr? = null) : Expr() {
+    override val type
+      get() = ValueType.ENTITY
+  }
+
+  enum class TargetKind {
+    SELF,
+    LOOK,
+    AREA,
+  }
+
   enum class Property {
     COORDS,
     VIEW_DIRECTION,
@@ -56,6 +71,7 @@ sealed class Expr {
       when (this) {
         is Num -> value
         is Read -> null
+        is Targets -> null
         is Arith -> {
           if (type != ValueType.NUMBER) null
           else {
@@ -79,6 +95,8 @@ sealed class Expr {
             if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
         is Arith -> "(${lhs.describe()} ${op.symbol} ${rhs.describe()})"
         is Read -> "${property.name.lowercase()}(${subject.name.lowercase()})"
+        is Targets ->
+            kind.name.lowercase() + (radius?.let { "(${it.describe()})" } ?: "")
       }
 }
 

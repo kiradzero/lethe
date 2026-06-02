@@ -2,11 +2,13 @@ package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.Node
+import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.client.render.Zappy
 import com.dzero.lethe.client.render.ZappyElement
 import com.dzero.lethe.client.render.ZappyMesh
 import com.dzero.lethe.spell.glyph.GlyphForms
+import com.dzero.lethe.spell.glyph.ValueType
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -103,6 +105,8 @@ object EditorRenderer {
   private const val WIRE_SAMPLES = 16   // bezier polyline resolution
   private const val WIRE_HOPS = 3       // makeZappy subdivision per sample segment (only while dragging)
   private const val WIRE_VARIANCE = 0.8f
+  private const val WIRE_DASH = 5f      // dash length (world px) for connection curves
+  private const val WIRE_GAP = 4f       // gap length between dashes
 
   fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean, wobble: Float, dt: Float) {
     this.wobble = wobble
@@ -161,9 +165,12 @@ object EditorRenderer {
       alphaMul = appear
       val r = EditorLayout.GHOST_R * (0.5f + 0.5f * appear)   // slight grow as it fades in
       val (ux, uy) = unit(gh.originX, gh.originY, gh.x, gh.y)
-      wire(g, gh.originX, gh.originY, gh.x - ux * r, gh.y - uy * r, ux, uy, ux, uy, GHOST, t, dragging)
+      // Dashed curve from the parent glyph centre to the ghost centre, fading within each end's
+      // radius (1.2). ENTITY slots (effect targets) draw a triangle; every other type a circle.
+      wire(g, gh.originX, gh.originY, gh.x, gh.y, ux, uy, ux, uy, GHOST, t, dragging, fadeR = r, originR = gh.parentR)
       val s = (System.identityHashCode(gh.slot) % 1000) / 7.0
-      zappyCircle(g, gh.x, gh.y, r, GHOST, t, s)
+      if (gh.slot.type == ValueType.ENTITY) zappyTriangle(g, gh.x, gh.y, r, 0f, GHOST, t, s)
+      else zappyCircle(g, gh.x, gh.y, r, GHOST, t, s)
     }
     alphaMul = 1f
   }
@@ -185,21 +192,12 @@ object EditorRenderer {
         val (lvx, lvy) = unit(p.x, p.y, a.x, a.y) // effect wires leave radially out to the anchor
         eff.inputs.forEachIndexed { i, slot ->
           slot.child?.let { c ->
+            // Origin is the effect glyph centre; it has no container, so fade within the glyph radius.
             connectAndRecurse(
-                g, layout, a.x, a.y, lvx, lvy, c,
+                g, layout, a.x, a.y, GLYPH_RING, lvx, lvy, c,
                 eff.def?.commutative == true, eff.inputs.size, i, t, dragging,
             )
           }
-        }
-      }
-      node.triangle?.let { tri ->
-        tri.inputs.forEachIndexed { i, slot ->
-          slot.child?.let { c ->
-            connectAndRecurse(
-                g, layout, p.x, p.y, 0f, 1f, c,
-                tri.def?.commutative == true, tri.inputs.size, i, t, dragging,
-            )
-          } // radius leaves downward
         }
       }
     } else {
@@ -208,12 +206,10 @@ object EditorRenderer {
       val head = node.head ?: return
       head.inputs.forEachIndexed { i, slot ->
         slot.child?.let { c ->
-          val cp = layout.pos(c)
-          val (ux, uy) = unit(p.x, p.y, cp.x, cp.y)
-          // Leave along the node's incoming flow (so circle-to-circle wires bend, not just central
-          // ones).
+          // Wires run centre→centre and fade within each container's circumradius (1.2); leave along
+          // the node's incoming flow so circle-to-circle wires bend, not just central ones.
           connectAndRecurse(
-              g, layout, p.x + ux * r, p.y + uy * r, flowX, flowY, c,
+              g, layout, p.x, p.y, r, flowX, flowY, c,
               head.def?.commutative == true, head.inputs.size, i, t, dragging,
           )
         }
@@ -230,6 +226,7 @@ object EditorRenderer {
       layout: EditorLayout,
       ox: Float,
       oy: Float,
+      originR: Float,
       lvx: Float,
       lvy: Float,
       child: Node,
@@ -242,10 +239,10 @@ object EditorRenderer {
     val cp = layout.pos(child)
     val (ux, uy) = unit(ox, oy, cp.x, cp.y)
     val r = layout.radiusOf(child)
-    val ex = cp.x - ux * r // arrival point on the child edge
-    val ey = cp.y - uy * r
-    wire(g, ox, oy, ex, ey, lvx, lvy, ux, uy, FAINT, t, dragging)
-    if (!commutative && arity > 1) pips(g, ex - ux * 8f, ey - uy * 8f, index + 1, PIP)
+    // (ox,oy) is the parent glyph centre; run the dashed curve to the child's centre, fading within
+    // each end's circumradius so it meets a circle or triangle cleanly at any angle (1.2).
+    wire(g, ox, oy, cp.x, cp.y, lvx, lvy, ux, uy, FAINT, t, dragging, fadeR = r, originR = originR)
+    if (!commutative && arity > 1) pips(g, cp.x - ux * (r + 8f), cp.y - uy * (r + 8f), index + 1, PIP)
     drawConnections(g, layout, child, ux, uy, t, dragging)
   }
 
@@ -269,6 +266,8 @@ object EditorRenderer {
       color: Int,
       t: Float,
       dragging: Boolean,
+      fadeR: Float = 0f,
+      originR: Float = 0f,
   ) {
     val len = hypot(ex - ox, ey - oy)
     if (len < 1e-3f) return
@@ -278,8 +277,47 @@ object EditorRenderer {
         if (dragging && wobble >= WOBBLE_EPS) Zappy.makeZappy(bare, hops = WIRE_HOPS, variance = WIRE_VARIANCE * wobble, seed = (ox + ey).toDouble(), time = t)
         else bare
     val mesh = ZappyMesh()
-    Zappy.drawLineSeq(mesh, pts, WIRE_W, color)
+    // A wire connects two glyph centres ((ox,oy)→(ex,ey)); the containers are just indicators, so the
+    // dashed line fades to 0 within each end's circumradius ([originR], [fadeR]) and stays solid in the
+    // gap between them — clean against a circle or triangle at any angle (1.2).
+    if (fadeR > 0f || originR > 0f) dashFade(mesh, pts, ox, oy, originR, ex, ey, fadeR, color)
+    else Zappy.drawLineSeq(mesh, pts, WIRE_W, color)
     submit(g, mesh)
+  }
+
+  /** Render [pts] as dashes; each dash's alpha fades to 0 within [oR] of the origin and [fr] of the end. */
+  private fun dashFade(
+      mesh: ZappyMesh, pts: FloatArray,
+      ox: Float, oy: Float, oR: Float, fcx: Float, fcy: Float, fr: Float, color: Int,
+  ) {
+    val period = WIRE_DASH + WIRE_GAP
+    val baseA = (color ushr 24) and 0xFF
+    val rgb = color and 0x00FFFFFF
+    var traveled = 0f
+    for (s in 0 until pts.size / 2 - 1) {
+      val ax = pts[2 * s]; val ay = pts[2 * s + 1]
+      val bx = pts[2 * s + 2]; val by = pts[2 * s + 3]
+      val segLen = hypot(bx - ax, by - ay)
+      if (segLen < 1e-4f) continue
+      var u0 = 0f
+      while (u0 < segLen) {
+        val phase = (traveled + u0) % period
+        val on = phase < WIRE_DASH
+        val span = if (on) WIRE_DASH - phase else period - phase
+        val u1 = minOf(segLen, u0 + span)
+        if (on) {
+          val x0 = ax + (bx - ax) * (u0 / segLen); val y0 = ay + (by - ay) * (u0 / segLen)
+          val x1 = ax + (bx - ax) * (u1 / segLen); val y1 = ay + (by - ay) * (u1 / segLen)
+          val mx = (x0 + x1) * 0.5f; val my = (y0 + y1) * 0.5f
+          val f0 = if (oR > 0f) (hypot(mx - ox, my - oy) / oR).coerceIn(0f, 1f) else 1f
+          val f1 = if (fr > 0f) (hypot(mx - fcx, my - fcy) / fr).coerceIn(0f, 1f) else 1f
+          val a = (baseA * f0 * f1).toInt()
+          if (a > 1) Zappy.drawLineSeq(mesh, floatArrayOf(x0, y0, x1, y1), WIRE_W, (a shl 24) or rgb)
+        }
+        u0 = u1
+      }
+      traveled += segLen
+    }
   }
 
   /** Sample a cubic Bézier (P0..P3) into [n]+1 interleaved x,y points. */
@@ -324,7 +362,6 @@ object EditorRenderer {
       node.glyphs.forEach { eff ->
         eff.inputs.forEach { it.child?.let { c -> drawCircles(g, layout, c, t, diag) } }
       }
-      node.triangle?.inputs?.forEach { it.child?.let { c -> drawCircles(g, layout, c, t, diag) } }
     } else {
       drawNodeShape(g, layout, node, t, diag)
       node.head?.inputs?.forEach { it.child?.let { c -> drawCircles(g, layout, c, t, diag) } }
@@ -370,17 +407,11 @@ object EditorRenderer {
       glyph(g, p.x + bandR * cos(a), p.y + bandR * sin(a), gid, GLYPH_RING, t, seed(root) + 80.0 + i, a - TOP, key = key)
     }
 
-    // Inner ordered effect list on a ring, clockwise from top (root always shows its target
-    // triangle); each effect faces the centre (§ST6).
+    // Inner ordered effect list on a ring, clockwise from top; each effect faces the centre (§ST6).
+    // 1.2: the root no longer has a target triangle — targeting is per-effect (each effect's target
+    // is an argument circle).
     effectPositions(layout, root).forEachIndexed { i, (eff, a) ->
       glyph(g, a.x, a.y, eff.id, GLYPH_RING, t, seed(root) + 100.0 + i, atan2(a.y - p.y, a.x - p.x) - TOP, key = eff)
-    }
-
-    // Triangle is a permanent, centred working area; red while its required target is empty (§8c).
-    val triColor = if (root in diag.missingSubjects) WARN else ACCENT
-    zappyTriangle(g, p.x, p.y, EditorLayout.TRI_ROOT, 0f, triColor, t, seed(root) + 3.0)
-    root.triangle?.let {
-      glyph(g, p.x, p.y, it.id, EditorLayout.TRI_ROOT * TRI_GLYPH_FIT, t, seed(root) + 70.0, key = it)
     }
   }
 
@@ -392,22 +423,62 @@ object EditorRenderer {
       diag: EditorDiagnostics,
   ) {
     val p = layout.pos(node)
-    zappyCircle(g, p.x, p.y, layout.radiusOf(node), INK, t, seed(node).toDouble())
+    val r = layout.radiusOf(node)
 
-    // Head glyph: centred when the node has no subject triangle, else on the ring at top (clears
-    // it).
-    val (hx, hy) = contentPos(p.x, p.y, EditorLayout.RING_NODE, 0, 1, node.needsSubject)
-    val head = node.head
-    if (head != null)
-        glyph(g, hx, hy, head.id, if (node.needsSubject) GLYPH_RING else GLYPH_HEAD, t, seed(node) + 50.0, key = head)
-    else label(g, hx, hy, "?")
-
-    if (node.needsSubject) {
-      val triColor = if (node in diag.missingSubjects) WARN else ACCENT
-      zappyTriangle(g, p.x, p.y, EditorLayout.TRI_NODE, 0f, triColor, t, seed(node) + 3.0)
-      node.triangle?.let {
-        glyph(g, p.x, p.y, it.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = it)
+    // 3.0: a number circle shows its digit/sign/point glyphs evenly on a ring, clockwise from top
+    // (a lone digit sits centred). Digits stay upright — not rotated to face the centre.
+    if (node is NumberNode) {
+      zappyCircle(g, p.x, p.y, r, INK, t, seed(node).toDouble())
+      val n = node.glyphs.size
+      val ringR = layout.numberRingR(n)
+      node.glyphs.forEachIndexed { i, gi ->
+        val a = TOP + TWO_PI * i / n
+        val gx = if (n <= 1) p.x else p.x + ringR * cos(a)
+        val gy = if (n <= 1) p.y else p.y + ringR * sin(a)
+        glyph(g, gx, gy, gi.id, EditorLayout.NUM_DIGIT_R, t, seed(node) + 50.0 + i, key = gi)
       }
+      return
+    }
+
+    val head = node.head
+
+    // 1.2: a placed entity selector (self/single/area) is a triangle, not a circle; its glyph sits
+    // inside it and any sub-input (area's radius) hangs off as a normal child circle.
+    if (head?.def?.returns == ValueType.ENTITY) {
+      zappyTriangle(g, p.x, p.y, r, 0f, ACCENT, t, seed(node) + 3.0)
+      glyph(g, p.x, p.y, head.id, r * TRI_GLYPH_FIT, t, seed(node) + 50.0, key = head)
+      return
+    }
+
+    zappyCircle(g, p.x, p.y, r, INK, t, seed(node).toDouble())
+
+    // Head glyph is always centred now (1.2 — the subject triangle moved outside the circle).
+    if (head != null) glyph(g, p.x, p.y, head.id, GLYPH_HEAD, t, seed(node) + 50.0, key = head)
+    else label(g, p.x, p.y, "?")
+
+    if (node.needsSubject) drawSubject(g, layout, node, p, r, t)
+  }
+
+  /**
+   * 1.2: a node's subject triangle sits just outside the circle, joined by a short stub. Filled →
+   * a solid triangle holding the selector glyph; empty → a faint ghost triangle that fades in like
+   * a value-slot ghost (the missing-required cue moves to the tree panel, item 2.0).
+   */
+  private fun drawSubject(g: GuiGraphicsExtractor, layout: EditorLayout, node: Node, p: EditorLayout.P, r: Float, t: Float) {
+    val tp = layout.subjectTriPos(node)
+    val (ux, uy) = unit(p.x, p.y, tp.x, tp.y)
+    val filled = node.triangle
+    if (filled != null) {
+      wire(g, p.x, p.y, tp.x, tp.y, ux, uy, ux, uy, ACCENT, t, false, fadeR = EditorLayout.TRI_NODE, originR = r)
+      zappyTriangle(g, tp.x, tp.y, EditorLayout.TRI_NODE, 0f, ACCENT, t, seed(node) + 3.0)
+      glyph(g, tp.x, tp.y, filled.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = filled)
+    } else {
+      val appear = layout.subjectGhostAppear(node)
+      if (appear < 0.01f) return
+      alphaMul = appear
+      wire(g, p.x, p.y, tp.x, tp.y, ux, uy, ux, uy, GHOST, t, false, fadeR = EditorLayout.TRI_NODE, originR = r)
+      zappyTriangle(g, tp.x, tp.y, EditorLayout.TRI_NODE, 0f, GHOST, t, seed(node) + 3.0)
+      alphaMul = 1f
     }
   }
 
@@ -420,22 +491,6 @@ object EditorRenderer {
       layout.pos(root).let { p ->
         root.glyphs.mapIndexed { i, eff -> eff to layout.effectAnchor(root, p, i) }
       }
-
-  /**
-   * Placement rule: lone glyph + no triangle → centred; else evenly on a ring, clockwise from top.
-   */
-  private fun contentPos(
-      cx: Float,
-      cy: Float,
-      radius: Float,
-      i: Int,
-      n: Int,
-      hasTriangle: Boolean,
-  ): Pair<Float, Float> {
-    if (n == 1 && !hasTriangle) return cx to cy
-    val a = TOP + (2f * PI.toFloat()) * i / n
-    return (cx + radius * cos(a)) to (cy + radius * sin(a))
-  }
 
   private fun unit(ax: Float, ay: Float, bx: Float, by: Float): Pair<Float, Float> {
     val dx = bx - ax

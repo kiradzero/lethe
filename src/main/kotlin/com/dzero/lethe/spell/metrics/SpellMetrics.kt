@@ -2,7 +2,6 @@ package com.dzero.lethe.spell.metrics
 
 import com.dzero.lethe.spell.compiler.CompiledCondition
 import com.dzero.lethe.spell.compiler.CompiledSigil
-import com.dzero.lethe.spell.compiler.CompiledTarget
 import kotlin.math.exp
 import kotlin.math.pow
 
@@ -35,36 +34,34 @@ object SpellMetrics {
   }
 
   fun compute(sigil: CompiledSigil): Metrics {
-    val xi = xi(sigil.target)
+    val xi = xi(sigil)
     val structural = Tuning.KAPPA * xi.pow(Tuning.ALPHA)
-    val magnitude = magnitudeMana(sigil.target)
+    val magnitude = magnitudeMana(sigil)
     return Metrics(xi, structural, magnitude)
   }
 
   // ξ = ( Σ_e base_e · breadth · (1 + λ(depth_e − 1)) / Π_{c∈effect}(1+sel_c) ) /
-  // Π_{c∈target}(1+sel_c)
-  // v1: effects never nest, so depth_e = 1 and the λ term is inert but kept for correctness.
-  private fun xi(target: CompiledTarget): Double {
-    val breadth = target.glyph.xi
+  // Π_{c∈spell}(1+sel_c)
+  // 1.1: targeting is now per-effect; breadth pricing is suppressed (placeholder 1.0) until the
+  // game-design metrics pass reworks ξ over the new IR. Depth stays 1 (effects never nest).
+  private fun xi(sigil: CompiledSigil): Double {
     val sum =
-        target.effects.sumOf { effect ->
+        sigil.effects.sumOf { effect ->
           val baseE = effect.glyph.xi
+          val breadth = 1.0
           val depth = 1
           val term = baseE * breadth * (1.0 + Tuning.LAMBDA * (depth - 1))
           term / selectivity(effect.conditions)
         }
-    return sum / selectivity(target.conditions)
+    return sum / selectivity(sigil.conditions)
   }
 
   // Magnitude part: each numeric parameter contributes c · value^q, independent of conditions.
   // M5.1: magnitudes are now exprs. Constant-foldable ones keep value pricing; dynamic ones
   // (accessor-based, e.g. max_health − health) contribute 0 for now — per-magnitude cost
   // formulas (e.g. e^n, min(0, n−100)) are a later pass.
-  private fun magnitudeMana(target: CompiledTarget): Double {
-    var sum = target.effects.sumOf { e -> e.args.sumOf { magCost(it.constValue() ?: 0.0) } }
-    target.radius?.constValue()?.let { sum += magCost(it) } // range is a numeric parameter too
-    return sum
-  }
+  private fun magnitudeMana(sigil: CompiledSigil): Double =
+      sigil.effects.sumOf { e -> e.args.sumOf { magCost(it.constValue() ?: 0.0) } }
 
   private fun magCost(value: Double): Double =
       if (value <= 0.0) 0.0 else Tuning.MAG_C * value.pow(Tuning.MAG_Q)

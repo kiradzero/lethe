@@ -36,12 +36,11 @@ fun RootNode.validate(): EditorDiagnostics {
 }
 
 /**
- * Input slots a node owns: root → triangle radius + every effect's inputs; regular → its head's
- * inputs.
+ * Input slots a node owns: root → every effect's inputs (target slot 0 included); regular → its
+ * head's inputs.
  */
 private fun slotsOf(node: Node): List<Slot> =
-    if (node is RootNode) (node.triangle?.inputs ?: emptyList()) + node.glyphs.flatMap { it.inputs }
-    else node.head?.inputs ?: emptyList()
+    if (node is RootNode) node.glyphs.flatMap { it.inputs } else node.head?.inputs ?: emptyList()
 
 private fun walk(node: Node, visit: (Node) -> Unit) {
   visit(node)

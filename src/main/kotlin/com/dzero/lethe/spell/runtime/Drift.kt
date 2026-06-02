@@ -63,22 +63,18 @@ object Drift {
 
   // Wrap each NUMBER-typed effect arg in `factor · arg`; vec3 args (teleport destination) are
   // left unscaled in v1.
-  private fun scaleMagnitudes(sigil: CompiledSigil, factor: Double): CompiledSigil {
-    val t = sigil.target
-    return CompiledSigil(
-        t.copy(
-            effects =
-                t.effects.map { e ->
-                  e.copy(
-                      args =
-                          e.args.map { arg ->
-                            if (arg.type == ValueType.NUMBER)
-                                Expr.Arith(Expr.Op.MUL, Expr.Num(factor), arg, ValueType.NUMBER)
-                            else arg
-                          }
-                  )
-                }
-        ),
-    )
-  }
+  private fun scaleMagnitudes(sigil: CompiledSigil, factor: Double): CompiledSigil =
+      sigil.copy(
+          effects =
+              sigil.effects.map { e ->
+                e.copy(
+                    args =
+                        e.args.map { arg ->
+                          if (arg.type == ValueType.NUMBER)
+                              Expr.Arith(Expr.Op.MUL, Expr.Num(factor), arg, ValueType.NUMBER)
+                          else arg
+                        }
+                )
+              }
+      )
 }

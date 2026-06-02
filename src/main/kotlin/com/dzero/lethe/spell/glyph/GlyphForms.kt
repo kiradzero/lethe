@@ -5,37 +5,46 @@ package com.dzero.lethe.spell.glyph
  * normalized to a [GlyphForm] and matched here. Kept server-reusable (no client deps) so
  * recognition can move server-side for anti-cheat later (M7).
  *
- * `val_1`/`val_10` and the `if_*` conditions are intentionally formless for now (undrawable until
- * authored). Forms are hand-authored single strokes; see docs/spell-editor.md §8a for the move
- * encoding.
+ * The digit/sign/point glyphs (`val_0`..`val_9`, `val_neg`, `val_dot`) and the `if_*` conditions are
+ * formless here for now (digit forms land with 3.0 subtask 3). Forms are hand-authored single
+ * strokes; see docs/spell-editor.md §8a for the move encoding.
  */
 object GlyphForms {
   private val forms: Map<String, GlyphForm> =
       mapOf(
-          // TARGET — drawn inside the subject triangle, so kept compact.
-          "lethe:self" to GlyphForm.parse("274"),
-          "lethe:single" to GlyphForm.parse("1161"),
-          "lethe:area" to GlyphForm.parse("dc98"),
+          // Selectors (entity targets). `single` has no form yet.
+          "lethe:self" to GlyphForm.parse("28e"),
+          "lethe:area" to GlyphForm.parse("53db"),
           // EFFECT — drawn in the roomy inner ring.
-          "lethe:heal" to GlyphForm.parse("117427"),
-          "lethe:damage" to GlyphForm.parse("dc98efabbafe896666444422220000cd"),
-          "lethe:ignite" to GlyphForm.parse("11c11c11c5770"),
-          "lethe:speed" to GlyphForm.parse("30552"),
-          "lethe:slow" to GlyphForm.parse("333555777113357"),
-          "lethe:teleport" to GlyphForm.parse("11414616"),
-          // VALUE — one kept literal, arithmetic operators, and accessors.
-          "lethe:val_5" to GlyphForm.parse("42"),
-          "lethe:plus" to GlyphForm.parse("774633"),
-          "lethe:minus" to GlyphForm.parse("7720335"),
-          "lethe:mul" to GlyphForm.parse("113355"),
-          "lethe:div" to GlyphForm.parse("7557"),
-          "lethe:coords" to GlyphForm.parse("842d"),
-          "lethe:view_direction" to GlyphForm.parse("0642330"),
-          "lethe:health" to GlyphForm.parse("13145750"),
-          "lethe:max_health" to GlyphForm.parse("13145772"),
+          "lethe:effect_heal" to GlyphForm.parse("66aaeeee222266aa"),
+          "lethe:effect_damage" to GlyphForm.parse("66aaeeee222266aaca00ac"),
+          "lethe:effect_ignite" to GlyphForm.parse("44d44d44dc886"),
+          "lethe:effect_speed" to GlyphForm.parse("4e4ea4a4"),
+          "lethe:effect_slow" to GlyphForm.parse("000ccc8884400c8"),
+          "lethe:effect_teleport" to GlyphForm.parse("69f28882cc6"),
+          // VALUE — arithmetic operators and accessors. `mul` has no form yet.
+          "lethe:plus" to GlyphForm.parse("88ea00"),
+          "lethe:minus" to GlyphForm.parse("488ea00"),
+          "lethe:div" to GlyphForm.parse("4400cc6"),
+          "lethe:get_entity_xyz" to GlyphForm.parse("5e2b"),
+          "lethe:get_entity_view_direction" to GlyphForm.parse("06ae2006"),
+          // get_entity_health / get_entity_max_health have no forms yet.
+          // Number digits / sign / point (3.0).
+          "lethe:val_0" to GlyphForm.parse("40c8"),
+          "lethe:val_1" to GlyphForm.parse("c"),
+          "lethe:val_2" to GlyphForm.parse("0a0"),
+          "lethe:val_3" to GlyphForm.parse("0c8"),
+          "lethe:val_4" to GlyphForm.parse("2c8"),
+          "lethe:val_5" to GlyphForm.parse("8e8"),
+          "lethe:val_6" to GlyphForm.parse("8c06"),
+          "lethe:val_7" to GlyphForm.parse("0a"),
+          "lethe:val_8" to GlyphForm.parse("28e8"),
+          "lethe:val_9" to GlyphForm.parse("a060c"),
+          "lethe:val_dot" to GlyphForm.parse("2"),
+          "lethe:val_neg" to GlyphForm.parse("0c"),
           // META — drawn in the root gap.
-          "lethe:embed" to GlyphForm.parse("124506"),
-          "lethe:on_use" to GlyphForm.parse("4201"),
+          "lethe:embed" to GlyphForm.parse("6ae288c004"),
+          "lethe:on_use" to GlyphForm.parse("cae2"),
       )
 
   init {

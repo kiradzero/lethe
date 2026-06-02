@@ -7,32 +7,34 @@ package com.dzero.lethe.spell.editor
 object EditorFixtures {
 
   /**
-   * (embed (on_use) (area (val_10) (heal (minus (max_health self) (health self))) (ignite
-   * (val_5))))
+   * (embed (on_use) (spell (effect_heal (area (number val_1 val_0)) (minus (get_entity_max_health
+   * self) (get_entity_health self))) (effect_ignite (area (number val_1 val_0)) (number val_5))))
    */
   fun exampleA(): RootNode {
     val root = RootNode()
-    val area = root.setTarget("area")
-    area.input(0).drop("val_10")
-    val heal = root.addEffect("heal")
-    val minus = heal.input(0).drop("minus")
-    minus.input(0).drop("max_health").setSubject("self")
-    minus.input(1).drop("health").setSubject("self")
-    root.addEffect("ignite").input(0).drop("val_5")
+    val heal = root.addEffect("effect_heal")
+    heal.input(0).drop("area").input(0).dropNumber("val_1", "val_0") // target: area, radius 10
+    val minus = heal.input(1).drop("minus")
+    minus.input(0).drop("get_entity_max_health").setSubject("self")
+    minus.input(1).drop("get_entity_health").setSubject("self")
+    val ignite = root.addEffect("effect_ignite")
+    ignite.input(0).drop("area").input(0).dropNumber("val_1", "val_0") // target: area, radius 10
+    ignite.input(1).dropNumber("val_5")
     root.setEmbed("embed", "on_use")
     root.outerClosed = true
     return root
   }
 
-  /** (self (teleport (plus (coords self) (mul val_10 (view_direction self))))) */
+  /** (spell (effect_teleport self (plus (get_entity_xyz self) (mul (number val_1 val_0) (get_entity_view_direction self))))) */
   fun exampleB(): RootNode {
     val root = RootNode()
-    root.setTarget("self")
-    val plus = root.addEffect("teleport").input(0).drop("plus")
-    plus.input(0).drop("coords").setSubject("self")
+    val teleport = root.addEffect("effect_teleport")
+    teleport.input(0).drop("self") // target
+    val plus = teleport.input(1).drop("plus")
+    plus.input(0).drop("get_entity_xyz").setSubject("self")
     val mul = plus.input(1).drop("mul")
-    mul.input(0).drop("val_10")
-    mul.input(1).drop("view_direction").setSubject("self")
+    mul.input(0).dropNumber("val_1", "val_0")
+    mul.input(1).drop("get_entity_view_direction").setSubject("self")
     root.outerClosed = true
     return root
   }

@@ -39,42 +39,67 @@ object SigilCompiler {
       def: GlyphDef,
       errs: MutableList<CompileError>,
   ): CompiledSigil? {
-    when (def.type) {
-      GlyphType.TECHNICAL -> {
-        errs += CompileError.TechnicalAtRoot
-        return null
-      }
-      GlyphType.CONDITION -> {
-        errs += CompileError.ConditionAtRoot
-        return null
-      }
-      GlyphType.EFFECT -> {
-        errs += CompileError.EffectAtRoot
-        return null
-      }
-      GlyphType.TARGET -> {
-        /* ok */
-      }
-    }
-    val target = compileTarget(node, def, errs) ?: return null
-    if (target.effects.isEmpty()) {
-      errs += CompileError.NoEffect
+    if (def.id != nid("spell")) {
+      errs +=
+          when (def.type) {
+            GlyphType.CONDITION -> CompileError.ConditionAtRoot
+            GlyphType.EFFECT -> CompileError.EffectAtRoot
+            GlyphType.TECHNICAL -> CompileError.TechnicalAtRoot
+          }
       return null
     }
-    return CompiledSigil(target)
+    return compileSpell(node, errs)
+  }
+
+  // ── Spell (root) ────────────────────────────────────────────────────────────
+  // Children are EFFECT glyphs (the ordered list) and root-only CONDITION gates. A spell with no
+  // effects is invalid.
+
+  private fun compileSpell(node: SigilNode, errs: MutableList<CompileError>): CompiledSigil? {
+    val effects = mutableListOf<CompiledEffect>()
+    val conditions = mutableListOf<CompiledCondition>()
+    var ok = true
+
+    for (child in node.args) {
+      if (child.glyph == SigilNode.HOLE) {
+        errs += CompileError.MissingValue(null)
+        ok = false
+        continue
+      }
+      val cd = lookup(child.glyph, errs)
+      if (cd == null) {
+        ok = false
+        continue
+      }
+      when (cd.type) {
+        GlyphType.EFFECT ->
+            compileEffect(child, cd, errs)?.let { effects += it } ?: run { ok = false }
+        GlyphType.CONDITION ->
+            compileCondition(child, cd, errs)?.let { conditions += it } ?: run { ok = false }
+        GlyphType.TECHNICAL -> {
+          errs += CompileError.UnexpectedChildType(node.glyph, child.glyph, cd.type)
+          ok = false
+        }
+      }
+    }
+
+    if (effects.isEmpty()) {
+      errs += CompileError.NoEffect
+      ok = false
+    }
+    return if (ok) CompiledSigil(effects, conditions) else null
   }
 
   // ── Embed (meta root) ──────────────────────────────────────────────────────
-  // Wraps exactly one target glyph (the spell) and one activation glyph (when to fire).
-  // The inner target is compiled as a normal root so all the usual checks still apply.
+  // Wraps exactly one `spell` node and one activation glyph (when to fire).
 
   private fun compileEmbed(
       node: SigilNode,
       errs: MutableList<CompileError>,
   ): Pair<CompiledSigil, EmbedInfo>? {
-    var targetNode: SigilNode? = null
+    var spellNode: SigilNode? = null
     var activation: Activation? = null
-    var duplicateTarget = false
+    var duplicateSpell = false
     var duplicateActivation = false
     var ok = true
 
@@ -85,8 +110,8 @@ object SigilCompiler {
         continue
       }
       when {
-        cd.type == GlyphType.TARGET ->
-            if (targetNode == null) targetNode = child else duplicateTarget = true
+        cd.id == nid("spell") ->
+            if (spellNode == null) spellNode = child else duplicateSpell = true
         cd.returnKind == GlyphReturnKind.ACTIVATION -> {
           val a = Activation.fromGlyphId(cd.id)
           when {
@@ -105,7 +130,7 @@ object SigilCompiler {
       }
     }
 
-    if (duplicateTarget) {
+    if (duplicateSpell) {
       errs += CompileError.EmbedTooManyTargets
       ok = false
     }
@@ -113,7 +138,7 @@ object SigilCompiler {
       errs += CompileError.EmbedTooManyActivations
       ok = false
     }
-    if (targetNode == null) {
+    if (spellNode == null) {
       errs += CompileError.EmbedNeedsTarget
       ok = false
     }
@@ -123,54 +148,13 @@ object SigilCompiler {
     }
     if (!ok) return null
 
-    val targetDef = lookup(targetNode!!.glyph, errs) ?: return null
-    val inner = compileRoot(targetNode, targetDef, errs) ?: return null
-    return inner to EmbedInfo(activation!!, targetNode)
-  }
-
-  // ── Target ───────────────────────────────────────────────────────────────
-  // Children split by glyph type: EFFECT → effect list, CONDITION → target gates, everything
-  // else → positional value inputs matched against def.inputs (e.g. area's radius).
-
-  private fun compileTarget(
-      node: SigilNode,
-      def: GlyphDef,
-      errs: MutableList<CompileError>,
-  ): CompiledTarget? {
-    val effects = mutableListOf<CompiledEffect>()
-    val conditions = mutableListOf<CompiledCondition>()
-    val values = mutableListOf<SigilNode>()
-    var ok = true
-
-    for (child in node.args) {
-      if (child.glyph == SigilNode.HOLE) {
-        values += child
-        continue
-      } // empty value slot → typed in compileInputs
-      val cd = lookup(child.glyph, errs)
-      if (cd == null) {
-        ok = false
-        continue
-      }
-      when (cd.type) {
-        GlyphType.EFFECT ->
-            compileEffect(child, cd, errs)?.let { effects += it } ?: run { ok = false }
-        GlyphType.CONDITION ->
-            compileCondition(child, cd, errs)?.let { conditions += it } ?: run { ok = false }
-        GlyphType.TARGET -> {
-          errs += CompileError.UnexpectedChildType(def.id, child.glyph, GlyphType.TARGET)
-          ok = false
-        }
-        GlyphType.TECHNICAL -> values += child
-      }
-    }
-
-    val inputs = compileInputs(def, values, errs)
-    if (inputs == null) ok = false
-    return if (ok) CompiledTarget(def, inputs?.getOrNull(0), conditions, effects) else null
+    val inner = compileSpell(spellNode!!, errs) ?: return null
+    return inner to EmbedInfo(activation!!, spellNode)
   }
 
   // ── Effect ───────────────────────────────────────────────────────────────
+  // Input slot 0 is the ENTITY target; the rest are the effect's value args. CONDITION children
+  // are per-effect gates.
 
   private fun compileEffect(
       node: SigilNode,
@@ -196,9 +180,10 @@ object SigilCompiler {
       else values += child
     }
 
-    val args = compileInputs(def, values, errs)
-    if (args == null) ok = false
-    return if (ok) CompiledEffect(def, args ?: emptyList(), conditions) else null
+    val inputs = compileInputs(def, values, errs)
+    if (inputs == null) return null
+    val target = inputs.firstOrNull() ?: return null // slot 0 is always the target by metadata
+    return if (ok) CompiledEffect(def, target, inputs.drop(1), conditions) else null
   }
 
   // ── Condition ────────────────────────────────────────────────────────────
@@ -254,28 +239,113 @@ object SigilCompiler {
   private fun inferExpr(node: SigilNode, errs: MutableList<CompileError>): Expr? {
     val def = lookup(node.glyph, errs) ?: return null
     return when (def.id) {
-      nid("val_1") -> literal(node, 1.0, errs)
-      nid("val_5") -> literal(node, 5.0, errs)
-      nid("val_10") -> literal(node, 10.0, errs)
+      nid("number") -> number(node, errs)
       nid("plus") -> arith(node, Expr.Op.PLUS, errs)
       nid("minus") -> arith(node, Expr.Op.MINUS, errs)
       nid("mul") -> arith(node, Expr.Op.MUL, errs)
       nid("div") -> arith(node, Expr.Op.DIV, errs)
+      nid("self") -> targets(node, Expr.TargetKind.SELF, errs)
+      nid("single") -> targets(node, Expr.TargetKind.LOOK, errs)
+      nid("area") -> area(node, errs)
       else ->
-          if (def.subject) accessor(node, def, errs)
-          else {
-            errs += CompileError.ScalarError("'${def.id}' is not a value expression")
-            null
+          when {
+            def.subject -> accessor(node, def, errs)
+            isDigitPart(def.id) -> {
+              errs += CompileError.ScalarError("'${def.id}' is only valid inside a number circle")
+              null
+            }
+            else -> {
+              errs += CompileError.ScalarError("'${def.id}' is not a value expression")
+              null
+            }
           }
     }
   }
 
-  private fun literal(node: SigilNode, value: Double, errs: MutableList<CompileError>): Expr? {
+  // Folds an ordered digit/sign/point sequence into one literal (3.0). Positional decimal: the glyph
+  // order is the written order, so `(number val_1 val_3 val_5)` = 135.
+  private fun number(node: SigilNode, errs: MutableList<CompileError>): Expr? {
+    val sb = StringBuilder()
+    var digits = 0
+    var dot = false
+    var ok = true
+    node.args.forEachIndexed { i, child ->
+      if (child.args.isNotEmpty()) {
+        errs += CompileError.WrongArity(child.glyph, 0, child.args.size)
+        ok = false
+        return@forEachIndexed
+      }
+      val cid = if (':' in child.glyph) child.glyph else "${Lethe.MOD_ID}:${child.glyph}"
+      when {
+        cid == SigilNode.HOLE -> {
+          errs += CompileError.MissingValue(ValueType.NUMBER)
+          ok = false
+        }
+        cid == nid("val_neg") ->
+            if (i != 0) {
+              errs += CompileError.ScalarError("a number's sign must be its first glyph")
+              ok = false
+            } else sb.append('-')
+        cid == nid("val_dot") ->
+            if (dot) {
+              errs += CompileError.ScalarError("a number has at most one decimal point")
+              ok = false
+            } else {
+              dot = true
+              sb.append('.')
+            }
+        else -> {
+          val d = digitOf(cid)
+          if (d == null) {
+            errs += CompileError.ScalarError("'${child.glyph}' is not a digit")
+            ok = false
+          } else {
+            sb.append(d)
+            digits++
+          }
+        }
+      }
+    }
+    if (digits == 0) errs += CompileError.ScalarError("a number circle has no digits").also { ok = false }
+    if (digits > 12) errs += CompileError.ScalarError("a number has at most 12 digits").also { ok = false }
+    if (!ok) return null
+    val v =
+        sb.toString().toDoubleOrNull()
+            ?: run {
+              errs += CompileError.ScalarError("'$sb' is not a valid number")
+              return null
+            }
+    return Expr.Num(v)
+  }
+
+  /** '0'..'9' for a `val_0`..`val_9` id, else null. */
+  private fun digitOf(fullId: String): Char? =
+      (0..9).firstOrNull { fullId == nid("val_$it") }?.digitToChar()
+
+  private fun isDigitPart(fullId: String): Boolean =
+      digitOf(fullId) != null || fullId == nid("val_neg") || fullId == nid("val_dot")
+
+  // self/single take no args; their entity set is resolved at cast time.
+  private fun targets(
+      node: SigilNode,
+      kind: Expr.TargetKind,
+      errs: MutableList<CompileError>,
+  ): Expr? {
     if (node.args.isNotEmpty()) {
       errs += CompileError.WrongArity(node.glyph, 0, node.args.size)
       return null
     }
-    return Expr.Num(value)
+    return Expr.Targets(kind)
+  }
+
+  // area takes a NUMBER radius and resolves to the entities within it.
+  private fun area(node: SigilNode, errs: MutableList<CompileError>): Expr? {
+    if (node.args.size != 1) {
+      errs += CompileError.WrongArity(node.glyph, 1, node.args.size)
+      return null
+    }
+    val radius = compileExpr(node.args[0], ValueType.NUMBER, errs) ?: return null
+    return Expr.Targets(Expr.TargetKind.AREA, radius)
   }
 
   // plus/minus combine two same-typed operands; mul/div scale a vec3 by a scalar. Result type is
@@ -328,7 +398,7 @@ object SigilCompiler {
     return result
   }
 
-  // Selector head (coords/health/…) carries the read type; its single arg is the subject target.
+  // Selector head (coords/health/…) carries the read type; its single arg is the subject entity.
   private fun accessor(node: SigilNode, def: GlyphDef, errs: MutableList<CompileError>): Expr? {
     if (node.args.size != 1) {
       errs += CompileError.WrongArity(node.glyph, 1, node.args.size)
@@ -336,13 +406,6 @@ object SigilCompiler {
     }
     val subjNode = node.args[0]
     val subjDef = lookup(subjNode.glyph, errs) ?: return null
-    if (subjDef.type != GlyphType.TARGET) {
-      errs +=
-          CompileError.ScalarError(
-              "'${def.id}' subject must be a target glyph, got '${subjDef.id}'"
-          )
-      return null
-    }
     if (subjNode.args.isNotEmpty()) {
       errs += CompileError.WrongArity(subjNode.glyph, 0, subjNode.args.size)
       return null
@@ -358,10 +421,10 @@ object SigilCompiler {
         }
     val property =
         when (def.id) {
-          nid("coords") -> Expr.Property.COORDS
-          nid("view_direction") -> Expr.Property.VIEW_DIRECTION
-          nid("health") -> Expr.Property.HEALTH
-          nid("max_health") -> Expr.Property.MAX_HEALTH
+          nid("get_entity_xyz") -> Expr.Property.COORDS
+          nid("get_entity_view_direction") -> Expr.Property.VIEW_DIRECTION
+          nid("get_entity_health") -> Expr.Property.HEALTH
+          nid("get_entity_max_health") -> Expr.Property.MAX_HEALTH
           else -> {
             errs += CompileError.ScalarError("'${def.id}' is not a known accessor")
             return null
@@ -376,9 +439,8 @@ object SigilCompiler {
 
   private fun lookup(id: String, errs: MutableList<CompileError>): GlyphDef? {
     val fullId = if (':' in id) id else "${Lethe.MOD_ID}:$id"
-    // A hole reaching any non-value position (root target, accessor subject, activation, arith
-    // operand)
-    // is a generic "incomplete"; value slots get the typed message earlier in compileExpr.
+    // A hole reaching any non-value position (accessor subject, activation, arith operand) is a
+    // generic "incomplete"; value slots get the typed message earlier in compileExpr.
     if (fullId == SigilNode.HOLE) {
       errs += CompileError.MissingValue(null)
       return null

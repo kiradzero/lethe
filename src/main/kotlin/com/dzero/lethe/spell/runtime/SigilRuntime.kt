@@ -3,7 +3,6 @@ package com.dzero.lethe.spell.runtime
 import com.dzero.lethe.spell.compiler.CompiledCondition
 import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
-import com.dzero.lethe.spell.compiler.CompiledTarget
 import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.glyph.ValueType
 import net.minecraft.world.effect.MobEffectInstance
@@ -21,36 +20,41 @@ object SigilRuntime {
   }
 
   fun execute(sigil: CompiledSigil, ctx: SpellContext): CastResult {
-    if (!checkAll(sigil.target.conditions, ctx.caster, ctx))
-        return CastResult.Suppressed("target conditions not met")
+    if (!checkAll(sigil.conditions, ctx.caster, ctx))
+        return CastResult.Suppressed("spell conditions not met")
 
-    val entities = resolveTargets(sigil.target, ctx)
-    if (entities.isEmpty()) return CastResult.Suppressed("no valid targets in range")
-
-    for (entity in entities) for (effect in sigil.target.effects) if (
-        checkAll(effect.conditions, entity, ctx)
-    )
-        applyEffect(effect, entity, ctx)
-
-    return CastResult.Cast
+    var anyTarget = false
+    for (effect in sigil.effects) {
+      val entities = evalEntities(effect.target, ctx)
+      if (entities.isEmpty()) continue
+      anyTarget = true
+      for (entity in entities) if (checkAll(effect.conditions, entity, ctx))
+          applyEffect(effect, entity, ctx)
+    }
+    return if (anyTarget) CastResult.Cast
+    else CastResult.Suppressed("no valid targets in range")
   }
 
   // ── Target resolution ────────────────────────────────────────────────────
+  // Entity exprs are set-valued: self → [caster], single → 0..1, area → entities in range.
 
-  private fun resolveTargets(target: CompiledTarget, ctx: SpellContext): List<LivingEntity> =
-      when (target.glyph.id) {
-        "lethe:self" -> listOf(ctx.caster)
-        "lethe:single" -> listOfNotNull(lookTarget(ctx))
-        "lethe:area" -> {
-          val r = (target.radius?.let { evalNumber(it, ctx) } ?: 0.0).coerceIn(1.0, 32.0)
-          val pos = ctx.caster.position()
-          ctx.level.getEntitiesOfClass(
-              LivingEntity::class.java,
-              AABB(pos.x - r, pos.y - r, pos.z - r, pos.x + r, pos.y + r, pos.z + r),
-          ) {
-            it !== ctx.caster
-          }
-        }
+  private fun evalEntities(expr: Expr, ctx: SpellContext): List<LivingEntity> =
+      when (expr) {
+        is Expr.Targets ->
+            when (expr.kind) {
+              Expr.TargetKind.SELF -> listOf(ctx.caster)
+              Expr.TargetKind.LOOK -> listOfNotNull(lookTarget(ctx))
+              Expr.TargetKind.AREA -> {
+                val r = (expr.radius?.let { evalNumber(it, ctx) } ?: 0.0).coerceIn(1.0, 32.0)
+                val pos = ctx.caster.position()
+                ctx.level.getEntitiesOfClass(
+                    LivingEntity::class.java,
+                    AABB(pos.x - r, pos.y - r, pos.z - r, pos.x + r, pos.y + r, pos.z + r),
+                ) {
+                  it !== ctx.caster
+                }
+              }
+            }
         else -> emptyList()
       }
 
@@ -102,18 +106,19 @@ object SigilRuntime {
 
   private fun applyEffect(effect: CompiledEffect, entity: LivingEntity, ctx: SpellContext) {
     when (effect.glyph.id) {
-      "lethe:heal" -> entity.heal(num(effect, ctx).toFloat().coerceAtLeast(0f))
-      "lethe:damage" ->
+      "lethe:effect_heal" -> entity.heal(num(effect, ctx).toFloat().coerceAtLeast(0f))
+      "lethe:effect_damage" ->
           entity.hurt(
               ctx.level.damageSources().magic(),
               num(effect, ctx).toFloat().coerceAtLeast(0f),
           )
-      "lethe:ignite" -> entity.igniteForSeconds(num(effect, ctx).toFloat().coerceAtLeast(1f))
-      "lethe:teleport" -> {
+      "lethe:effect_ignite" ->
+          entity.igniteForSeconds(num(effect, ctx).toFloat().coerceAtLeast(1f))
+      "lethe:effect_teleport" -> {
         val d = evalVec3(effect.args[0], ctx)
         entity.teleportTo(d.x, d.y, d.z)
       }
-      "lethe:slow" ->
+      "lethe:effect_slow" ->
           entity.addEffect(
               MobEffectInstance(
                   MobEffects.SLOWNESS,
@@ -121,7 +126,7 @@ object SigilRuntime {
                   1,
               )
           )
-      "lethe:speed" ->
+      "lethe:effect_speed" ->
           entity.addEffect(
               MobEffectInstance(
                   MobEffects.SPEED,
@@ -161,6 +166,7 @@ object SigilRuntime {
             Expr.Property.VIEW_DIRECTION -> 0.0 // unreachable: compiler types these as VEC3
           }
         }
+        is Expr.Targets -> 0.0 // unreachable: compiler types these as ENTITY
       }
 
   private fun evalVec3(expr: Expr, ctx: SpellContext): Vec3 =
@@ -187,6 +193,7 @@ object SigilRuntime {
               }
             }
         is Expr.Num -> Vec3.ZERO // unreachable: a bare number is never typed VEC3
+        is Expr.Targets -> Vec3.ZERO // unreachable: compiler types these as ENTITY
       }
 
   private fun subject(s: Expr.Subject, ctx: SpellContext): LivingEntity? =

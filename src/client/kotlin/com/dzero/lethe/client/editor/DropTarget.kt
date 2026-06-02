@@ -1,6 +1,7 @@
 package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.Node
+import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.glyph.GlyphRole
@@ -21,11 +22,11 @@ sealed interface DropTarget {
   }
 
   /**
-   * A node's triangle working area: exactly one TARGET glyph, centered & fixed (§8c); replaces any
-   * existing.
+   * A node's subject triangle: exactly one entity-selector glyph (self/single), centered & fixed;
+   * replaces any existing. Selectors are now VALUE/ENTITY glyphs (1.1, the TARGET role is gone).
    */
   data class Triangle(val owner: Node) : DropTarget {
-    override val acceptedRoles = setOf(GlyphRole.TARGET)
+    override val acceptedRoles = setOf(GlyphRole.VALUE)
   }
 
   /** Root gap: the embed meta-glyph + activation glyph (`RootNode.setEmbed`). */
@@ -39,6 +40,14 @@ sealed interface DropTarget {
   data class ValueSlot(val slot: Slot) : DropTarget {
     override val acceptedRoles = setOf(GlyphRole.VALUE)
   }
+
+  /**
+   * An existing number circle (3.0): a drawn digit/sign/point appends to it. Accepts VALUE; the
+   * screen further gates to digit glyphs only.
+   */
+  data class NumberCircle(val node: NumberNode) : DropTarget {
+    override val acceptedRoles = setOf(GlyphRole.VALUE)
+  }
 }
 
 /**
@@ -50,9 +59,6 @@ sealed interface DropTarget {
 sealed interface GlyphHit {
   /** A root effect glyph in the inner ring → drop effect [index] (and its argument subtree). */
   data class EffectGlyph(val root: RootNode, val index: Int) : GlyphHit
-
-  /** The root's centred target glyph → clear `root.triangle` (and the radius subtree). */
-  data class RootSubject(val root: RootNode) : GlyphHit
 
   /** A gap glyph → clear `root.embed` ([activation]=false) or `root.activation` ([activation]=true). */
   data class GapGlyph(val root: RootNode, val activation: Boolean) : GlyphHit
