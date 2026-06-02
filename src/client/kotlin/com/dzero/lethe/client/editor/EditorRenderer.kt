@@ -19,6 +19,7 @@ import net.minecraft.client.gui.TextAlignment
 import net.minecraft.client.gui.navigation.ScreenRectangle
 import net.minecraft.network.chat.Component
 import org.joml.Matrix3x2f
+import java.util.IdentityHashMap
 
 /**
  * M5.3.3: renders the editor tree from [EditorLayout]'s stored positions. Two passes — all
@@ -30,7 +31,36 @@ import org.joml.Matrix3x2f
  */
 object EditorRenderer {
 
+  // Per-frame shared state (set at the top of [draw]; single-threaded render thread, one draw per frame).
+  private var wobble = 1f   // S1: zoom-derived wobble strength in [0,1]; below WOBBLE_EPS we draw bare.
+  private var dt = 0f       // S4: per-frame delta seconds, for fly-in / decay easing
+  private var alphaMul = 1f // S5: global alpha multiplier applied at submit (ghost appear, dying decay)
+  private const val WOBBLE_EPS = 0.02f   // cutoff below which makeZappy/wobblyArcPts is skipped entirely
+
+  // S4: active recognized-glyph fly-ins, keyed by the placed GlyphInstance identity.
+  private val flyIns = IdentityHashMap<Any, FlyIn>()
+  private class FlyIn(val fromCx: Float, val fromCy: Float, val fromScale: Float, var p: Float)
+  private const val FLY_RATE = 8f   // ~0.3 s glide (tunable)
+
+  // S5b: detached subtrees fading out (alpha eased 1→0); rendered via the normal path on the orphan.
+  private val dying = mutableListOf<Dying>()
+  private class Dying(val node: Node, var p: Float)
+  private const val DECAY_RATE = 10f   // ~0.25 s fade-out
+
+  // S5b: last drawn target pose per keyed glyph, so a removed glyph icon can fade from where it sat.
+  private val lastGlyphPose = IdentityHashMap<Any, GlyphPose>()
+  private class GlyphPose(val cx: Float, val cy: Float, val id: String, val displayR: Float, val faceAngle: Float, val seed: Double)
+  private val dyingGlyphs = mutableListOf<DyingGlyph>()
+  private class DyingGlyph(val pose: GlyphPose, var p: Float)
+
+  /** Queue a detached subtree [node] to fade out (S5b). Its child links + layout positions still hold. */
+  fun kill(node: Node) { dying.add(Dying(node, 1f)) }
+
+  /** Fade out a removed glyph icon from its last drawn pose (S5b). No-op if it was never drawn keyed. */
+  fun killGlyph(key: Any) { lastGlyphPose.remove(key)?.let { dyingGlyphs.add(DyingGlyph(it, 1f)) } }
+
   private val INK = 0xFFB6C4FF.toInt()
+  private val GOLD = 0xFFFFE08A.toInt()   // drawn-stroke ink; a fly-in lerps GOLD → INK as it lands
   private val FAINT = 0xFF7C8AD0.toInt()
   private val ACCENT = 0xFFFFD08A.toInt()
   private val PIP = 0xFFFFFFFF.toInt()
@@ -75,34 +105,68 @@ object EditorRenderer {
   private const val WIRE_HOPS = 3       // makeZappy subdivision per sample segment (only while dragging)
   private const val WIRE_VARIANCE = 0.8f
 
-  fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean) {
+  fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean, wobble: Float, dt: Float) {
+    this.wobble = wobble
+    this.dt = dt
+    this.alphaMul = 1f
     layout.ensureSeeded()
     drawGhosts(g, layout, t, dragging)
     drawConnections(g, layout, layout.root, 0f, 0f, t, dragging) // wires, below
     drawCircles(g, layout, layout.root, t, diag) // circles/labels, on top
+    drawDying(g, layout, t, diag) // S5b: fading detached subtrees, on top
+  }
+
+  /**
+   * S5b: render each still-decaying detached subtree by reusing the normal wire+circle path on the
+   * orphaned node (child links + [EditorLayout] positions outlive the delete), at `alphaMul = p`. Eases
+   * [p] 1→0; once faded, forgets its layout positions and drops it.
+   */
+  private fun drawDying(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics) {
+    if (dying.isEmpty() && dyingGlyphs.isEmpty()) return
+    val it = dying.iterator()
+    while (it.hasNext()) {
+      val d = it.next()
+      d.p = approach(d.p, 0f, dt, DECAY_RATE)
+      if (d.p < 0.01f) { layout.forget(d.node); it.remove(); continue }
+      alphaMul = d.p
+      drawConnections(g, layout, d.node, 0f, 0f, t, false)
+      drawCircles(g, layout, d.node, t, diag)
+    }
+    // Lone removed glyph icons (effect / subject / embed) fade in place from their snapshot pose.
+    val gi = dyingGlyphs.iterator()
+    while (gi.hasNext()) {
+      val d = gi.next()
+      d.p = approach(d.p, 0f, dt, DECAY_RATE)
+      if (d.p < 0.01f) { gi.remove(); continue }
+      alphaMul = d.p
+      val ps = d.pose
+      glyph(g, ps.cx, ps.cy, ps.id, ps.displayR, t, ps.seed, ps.faceAngle)
+    }
+    alphaMul = 1f
+  }
+
+  /**
+   * Seed a recognized-glyph fly-in (S4): [key]'s glyph eases from the drawn pose (world ([fromCx],[fromCy])
+   * at the drawn cell scale, no rotation) to its live placement pose, colour gold→INK. Called by the screen
+   * on a successful drawn-stroke placement; the entrance plays over the next [FLY_RATE]-paced frames.
+   */
+  fun flyIn(key: Any, fromCx: Float, fromCy: Float) {
+    flyIns[key] = FlyIn(fromCx, fromCy, EditorLayout.CELL, 0f)
   }
 
   /** Faint placeholder circles for every empty sprouted slot, with a stub to their origin. */
   private fun drawGhosts(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, dragging: Boolean) {
     for (gh in layout.emptyGhosts()) {
+      val appear = layout.ghostAppear(gh.slot)   // S5a: 0→1 fade-in
+      if (appear < 0.01f) continue
+      alphaMul = appear
+      val r = EditorLayout.GHOST_R * (0.5f + 0.5f * appear)   // slight grow as it fades in
       val (ux, uy) = unit(gh.originX, gh.originY, gh.x, gh.y)
-      wire(
-          g,
-          gh.originX,
-          gh.originY,
-          gh.x - ux * EditorLayout.GHOST_R,
-          gh.y - uy * EditorLayout.GHOST_R,
-          ux,
-          uy,
-          ux,
-          uy,
-          GHOST,
-          t,
-          dragging,
-      )
+      wire(g, gh.originX, gh.originY, gh.x - ux * r, gh.y - uy * r, ux, uy, ux, uy, GHOST, t, dragging)
       val s = (System.identityHashCode(gh.slot) % 1000) / 7.0
-      zappyCircle(g, gh.x, gh.y, EditorLayout.GHOST_R, GHOST, t, s)
+      zappyCircle(g, gh.x, gh.y, r, GHOST, t, s)
     }
+    alphaMul = 1f
   }
 
   // ── pass 1: connections (below) ──────────────────────────────────────────
@@ -212,7 +276,7 @@ object EditorRenderer {
     val h = (WIRE_HANDLE * len).coerceAtMost(WIRE_HANDLE_MAX)
     val bare = cubicPts(ox, oy, ox + lvx * h, oy + lvy * h, ex - etx * h, ey - ety * h, ex, ey, WIRE_SAMPLES)
     val pts =
-        if (dragging) Zappy.makeZappy(bare, hops = WIRE_HOPS, variance = WIRE_VARIANCE, seed = (ox + ey).toDouble(), time = t)
+        if (dragging && wobble >= WOBBLE_EPS) Zappy.makeZappy(bare, hops = WIRE_HOPS, variance = WIRE_VARIANCE * wobble, seed = (ox + ey).toDouble(), time = t)
         else bare
     val mesh = ZappyMesh()
     Zappy.drawLineSeq(mesh, pts, WIRE_W, color)
@@ -296,28 +360,28 @@ object EditorRenderer {
     // Root gap (embed slot): embed + activation as separate forms, spread across the opening (the
     // unfilled span of the outer arc, now lower-left); a faint marker when both are empty.
     val bandR = (innerR + outerR) / 2f
-    val gapGlyphs = listOfNotNull(root.embed?.id, root.activation)
-    if (gapGlyphs.isEmpty()) {
-      zappyCircle(g, p.x + bandR * cos(GAP_CENTER), p.y + bandR * sin(GAP_CENTER), 7f, GHOST, t, seed(root) + 6.0)
-    } else {
-      val n = gapGlyphs.size
-      gapGlyphs.forEachIndexed { i, gid ->
-        val a = GAP_CENTER + if (n == 1) 0f else GAP_HALF_ARC * (2f * i / (n - 1) - 1f)
-        glyph(g, p.x + bandR * cos(a), p.y + bandR * sin(a), gid, GLYPH_RING, t, seed(root) + 80.0 + i, a - TOP)
-      }
+    // No empty-gap indicator circle: the band/arc itself is the slot. Glyphs drawn only when present.
+    val gapGlyphs: List<Pair<String, Any?>> = buildList {
+      root.embed?.let { add(it.id to it) }                 // embed has identity → can fade on removal
+      root.activation?.let { add(it to null) }             // activation is a bare id → no fade key
+    }
+    val gapN = gapGlyphs.size
+    gapGlyphs.forEachIndexed { i, (gid, key) ->
+      val a = GAP_CENTER + if (gapN == 1) 0f else GAP_HALF_ARC * (2f * i / (gapN - 1) - 1f)
+      glyph(g, p.x + bandR * cos(a), p.y + bandR * sin(a), gid, GLYPH_RING, t, seed(root) + 80.0 + i, a - TOP, key = key)
     }
 
     // Inner ordered effect list on a ring, clockwise from top (root always shows its target
     // triangle); each effect faces the centre (§ST6).
     effectPositions(layout, root).forEachIndexed { i, (eff, a) ->
-      glyph(g, a.x, a.y, eff.id, GLYPH_RING, t, seed(root) + 100.0 + i, atan2(a.y - p.y, a.x - p.x) - TOP)
+      glyph(g, a.x, a.y, eff.id, GLYPH_RING, t, seed(root) + 100.0 + i, atan2(a.y - p.y, a.x - p.x) - TOP, key = eff)
     }
 
     // Triangle is a permanent, centred working area; red while its required target is empty (§8c).
     val triColor = if (root in diag.missingSubjects) WARN else ACCENT
     zappyTriangle(g, p.x, p.y, EditorLayout.TRI_ROOT, 0f, triColor, t, seed(root) + 3.0)
     root.triangle?.let {
-      glyph(g, p.x, p.y, it.id, EditorLayout.TRI_ROOT * TRI_GLYPH_FIT, t, seed(root) + 70.0)
+      glyph(g, p.x, p.y, it.id, EditorLayout.TRI_ROOT * TRI_GLYPH_FIT, t, seed(root) + 70.0, key = it)
     }
   }
 
@@ -336,14 +400,14 @@ object EditorRenderer {
     val (hx, hy) = contentPos(p.x, p.y, EditorLayout.RING_NODE, 0, 1, node.needsSubject)
     val head = node.head
     if (head != null)
-        glyph(g, hx, hy, head.id, if (node.needsSubject) GLYPH_RING else GLYPH_HEAD, t, seed(node) + 50.0)
+        glyph(g, hx, hy, head.id, if (node.needsSubject) GLYPH_RING else GLYPH_HEAD, t, seed(node) + 50.0, key = head)
     else label(g, hx, hy, "?")
 
     if (node.needsSubject) {
       val triColor = if (node in diag.missingSubjects) WARN else ACCENT
       zappyTriangle(g, p.x, p.y, EditorLayout.TRI_NODE, 0f, triColor, t, seed(node) + 3.0)
       node.triangle?.let {
-        glyph(g, p.x, p.y, it.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, t, seed(node) + 70.0)
+        glyph(g, p.x, p.y, it.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = it)
       }
     }
   }
@@ -383,6 +447,25 @@ object EditorRenderer {
 
   private fun seed(node: Node): Float = (System.identityHashCode(node) % 1000) / 7f
 
+  private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+  /** Shortest signed equivalent of angle [a] in (−π, π], so a fly-in rotation lerps the short way from 0. */
+  private fun normRot(a: Float): Float {
+    var x = a
+    while (x > PI.toFloat()) x -= TWO_PI
+    while (x < -PI.toFloat()) x += TWO_PI
+    return x
+  }
+
+  /** Per-channel ARGB lerp [a]→[b] at [t] (alpha included). */
+  private fun lerpArgb(a: Int, b: Int, t: Float): Int {
+    fun ch(sh: Int): Int {
+      val x = (a ushr sh) and 0xFF; val y = (b ushr sh) and 0xFF
+      return (x + (y - x) * t).toInt().coerceIn(0, 255)
+    }
+    return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+  }
+
   private fun short(id: String): String = id.substringAfter(':')
 
   private fun label(g: GuiGraphicsExtractor, cx: Float, cy: Float, text: String) {
@@ -410,8 +493,10 @@ object EditorRenderer {
       t: Float,
       seed: Double,
       faceAngle: Float = 0f,
+      key: Any? = null,
   ) {
     val form = GlyphForms.formOf(id) ?: return label(g, cx, cy, short(id))
+    if (key != null) lastGlyphPose[key] = GlyphPose(cx, cy, id, displayR, faceAngle, seed) // S5b: for a fade on removal
     val cells = form.cells()
     val minX = cells.minOf { it.x }
     val maxX = cells.maxOf { it.x }
@@ -423,20 +508,37 @@ object EditorRenderer {
     val s = min(EditorLayout.CELL * GLYPH_SCALE, 2f * displayR / diag) // grid scale, clamped to the slot
     val bx = (minX + maxX) / 2f
     val by = (minY + maxY) / 2f
-    // §ST6: rotate the form so its bottom faces the circle centre (faceAngle clockwise, screen y-down).
-    val ca = cos(faceAngle); val sa = sin(faceAngle)
+
+    // S4 fly-in: ease the just-recognized glyph from its drawn pose to this live target pose (which still
+    // tracks the S3-reflowed anchor), colour gold→INK. Absent key / no record → draw at the target pose.
+    var fcx = cx; var fcy = cy; var fs = s; var frot = faceAngle; var col = INK
+    key?.let { flyIns[it] }?.let { fly ->
+      fly.p = approach(fly.p, 1f, dt, FLY_RATE)
+      val p = fly.p
+      fcx = lerp(fly.fromCx, cx, p)
+      fcy = lerp(fly.fromCy, cy, p)
+      fs = lerp(fly.fromScale, s, p)
+      frot = lerp(0f, normRot(faceAngle), p)
+      col = lerpArgb(GOLD, INK, p)
+      if (p > 0.99f) flyIns.remove(key)
+    }
+
+    // §ST6: rotate the form so its bottom faces the circle centre (frot clockwise, screen y-down).
+    val ca = cos(frot); val sa = sin(frot)
     val bare = FloatArray(cells.size * 2)
     cells.forEachIndexed { i, c ->
-      val lx = (c.x - bx) * s
-      val ly = -(c.y - by) * s            // form is y-up, screen y-down
-      bare[i * 2] = cx + lx * ca - ly * sa
-      bare[i * 2 + 1] = cy + lx * sa + ly * ca
+      val lx = (c.x - bx) * fs
+      val ly = -(c.y - by) * fs           // form is y-up, screen y-down
+      bare[i * 2] = fcx + lx * ca - ly * sa
+      bare[i * 2 + 1] = fcy + lx * sa + ly * ca
     }
-    val pts = Zappy.makeZappy(bare, variance = GLYPH_VARIANCE, seed = seed, time = t)
+    val pts =
+        if (wobble < WOBBLE_EPS) bare
+        else Zappy.makeZappy(bare, variance = GLYPH_VARIANCE * wobble, seed = seed, time = t)
     val mesh = ZappyMesh()
-    Zappy.drawLineSeq(mesh, pts, GLYPH_W_OUTER, INK)
-    Zappy.drawLineSeq(mesh, pts, GLYPH_W_INNER, Zappy.screen(INK))
-    val spotCol = Zappy.dodge(INK)
+    Zappy.drawLineSeq(mesh, pts, GLYPH_W_OUTER, col)
+    Zappy.drawLineSeq(mesh, pts, GLYPH_W_INNER, Zappy.screen(col))
+    val spotCol = Zappy.dodge(col)
     var i = 0
     while (i < bare.size) {
       Zappy.drawSpot(mesh, bare[i], bare[i + 1], GLYPH_SPOT_R, spotCol)
@@ -450,9 +552,16 @@ object EditorRenderer {
   /** Hand one frame's [mesh] to the GUI as a world-space [ZappyElement] (camera baked into the pose). */
   private fun submit(g: GuiGraphicsExtractor, mesh: ZappyMesh) {
     if (mesh.isEmpty) return
+    val colors = mesh.colors()
+    if (alphaMul < 0.999f) {
+      for (i in colors.indices) {
+        val a = (((colors[i] ushr 24) and 0xFF) * alphaMul).toInt().coerceIn(0, 255)
+        colors[i] = (a shl 24) or (colors[i] and 0x00FFFFFF)
+      }
+    }
     g.guiRenderState.addGuiElement(
         ZappyElement(
-            mesh.verts(), mesh.colors(), Matrix3x2f(g.pose()),
+            mesh.verts(), colors, Matrix3x2f(g.pose()),
             ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()), null))
   }
 
@@ -468,11 +577,17 @@ object EditorRenderer {
   private fun zappyStroke(
       g: GuiGraphicsExtractor, bare: FloatArray, outerW: Float, innerW: Float, color: Int,
       variance: Float, kink: Float, hops: Int, seed: Double, t: Float,
-  ) = drawDouble(g, Zappy.makeZappy(bare, hops = hops, variance = variance, kinkChance = kink, seed = seed, time = t), outerW, innerW, color)
+  ) = drawDouble(
+      g,
+      if (wobble < WOBBLE_EPS) bare
+      else Zappy.makeZappy(bare, hops = hops, variance = variance * wobble, kinkChance = kink, seed = seed, time = t),
+      outerW, innerW, color)
 
   private fun zappyCircle(g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, color: Int, t: Float, seed: Double) {
     val seg = (r * 0.6f).toInt().coerceIn(28, 72)
-    val pts = Zappy.wobblyArcPts(cx, cy, r, 0f, TWO_PI, seg, CIRCLE_AMP, CIRCLE_FREQ, CIRCLE_SPEED, t, seed, taperEnds = false)
+    val pts =
+        if (wobble < WOBBLE_EPS) Zappy.circlePts(cx, cy, r, seg)
+        else Zappy.wobblyArcPts(cx, cy, r, 0f, TWO_PI, seg, CIRCLE_AMP * wobble, CIRCLE_FREQ, CIRCLE_SPEED, t, seed, taperEnds = false)
     drawDouble(g, pts, CIRCLE_W_OUTER, CIRCLE_W_INNER, color)
   }
 
@@ -480,7 +595,9 @@ object EditorRenderer {
       g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, a0: Float, a1: Float, color: Int, t: Float, seed: Double,
   ) {
     val seg = (r * 0.6f * abs(a1 - a0) / TWO_PI).toInt().coerceIn(8, 72)
-    val pts = Zappy.wobblyArcPts(cx, cy, r, a0, a1, seg, CIRCLE_AMP, CIRCLE_FREQ, CIRCLE_SPEED, t, seed, taperEnds = true)
+    val pts =
+        if (wobble < WOBBLE_EPS) Zappy.arcPts(cx, cy, r, a0, a1, seg)
+        else Zappy.wobblyArcPts(cx, cy, r, a0, a1, seg, CIRCLE_AMP * wobble, CIRCLE_FREQ, CIRCLE_SPEED, t, seed, taperEnds = true)
     drawDouble(g, pts, CIRCLE_W_OUTER, CIRCLE_W_INNER, color)
   }
 

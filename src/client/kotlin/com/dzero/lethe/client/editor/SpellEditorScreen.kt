@@ -8,6 +8,7 @@ import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
+import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.editor.validate
@@ -70,7 +71,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     private val snapR = GridRenderer.SPACING * 0.32f   // tight dead zones so knight moves register
     private val maxStrokeCells = 16                    // cap to stop cyclic junk strokes (e.g. 136136…)
     private val STROKE = 0xFFFFE08A.toInt()
-    private val STROKE_FAINT = 0x66FFE08A
     private val STROKE_W_OUTER = 3f       // live zappy stroke widths (screen space; the stroke is zoomed-in)
     private val STROKE_W_INNER = 1.2f
     private val STROKE_VARIANCE = 0.6f    // gentle wobble so it still tracks the hand (item 1)
@@ -81,6 +81,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     private val FEEDBACK_MS = 1000L
     private val BG_RGB = 0x0B0B12
     private val FB_OK = 0x6AFF8A; private val FB_ROLE = 0xFFE08A; private val FB_MISS = 0xAAAAAA
+
+    private var lastT = -1f           // previous frame's wall-clock seconds, for dt (S2)
+    private val AUTO_RECENTER = true   // idea 2: glide the camera to frame a freshly-sprouted working area
+    private val ANCHOR_WEIGHT = 0.4f   // glyph's weight in the recenter centroid (< 1 → lean toward children)
 
     private var initialized = false   // first init() builds/loads; later inits (resize) keep tree + positions
     private var committed = false     // commit deletes the draft instead of saving it
@@ -111,6 +115,14 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         super.extractRenderState(g, mouseX, mouseY, partialTick)
 
         val t = (System.currentTimeMillis() % 100_000L) / 1000f
+        val dt = when {
+            lastT < 0f -> 0f
+            t < lastT -> 0f                       // 100 s wrap
+            else -> (t - lastT).coerceAtMost(0.1f) // cap a long gap (pause/alt-tab)
+        }
+        lastT = t
+        camera.update(dt)
+        layout.tick(dt)
         g.fill(0, 0, width, height, 0xC00B0B12.toInt())
 
         // Drawing grid sits behind the graph (dots show through open circle interiors), screen-space.
@@ -121,7 +133,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         pose.pushMatrix()
         pose.translate(camera.panX, camera.panY)
         pose.scale(camera.scale)
-        EditorRenderer.draw(g, layout, t, diag, dragNode != null)
+        EditorRenderer.draw(g, layout, t, diag, dragNode != null, camera.wobble(), dt)
         pose.popMatrix()
 
         drawAnnotations(g, t)
@@ -178,25 +190,22 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
      *  plus the rubber-band to the cursor and the fading recognition message at the last stroke end. */
     private fun drawStroke(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {
         if (strokeCells.isNotEmpty()) {
-            val bare = FloatArray(strokeCells.size * 2)
+            // Idea 3: the whole live stroke including the cursor is one continuous gold zappy line (the
+            // trailing segment to the cursor is wobbled with the rest, not a separate straight rubber-band).
+            val n = strokeCells.size
+            val bare = FloatArray((n + 1) * 2)
             strokeCells.forEachIndexed { i, (gi, gj) ->
                 bare[i * 2] = camera.toScreenX(gi * GridRenderer.SPACING)
                 bare[i * 2 + 1] = camera.toScreenY(gj * GridRenderer.SPACING)
             }
+            bare[n * 2] = mouseX.toFloat(); bare[n * 2 + 1] = mouseY.toFloat()
             val mesh = ZappyMesh()
             val pts = Zappy.makeZappy(bare, variance = STROKE_VARIANCE, seed = 7.0, time = t)
             Zappy.drawLineSeq(mesh, pts, STROKE_W_OUTER, STROKE)
             Zappy.drawLineSeq(mesh, pts, STROKE_W_INNER, Zappy.screen(STROKE))
             val spotCol = Zappy.dodge(STROKE)
             var i = 0
-            while (i < bare.size) { Zappy.drawSpot(mesh, bare[i], bare[i + 1], STROKE_W_OUTER * 0.6f, spotCol); i += 2 }
-            // Rubber-band from the last committed node to the cursor — a thin faint single line.
-            Zappy.drawLineSeq(
-                mesh,
-                floatArrayOf(bare[bare.size - 2], bare[bare.size - 1], mouseX.toFloat(), mouseY.toFloat()),
-                STROKE_W_INNER,
-                STROKE_FAINT,
-            )
+            while (i < n * 2) { Zappy.drawSpot(mesh, bare[i], bare[i + 1], STROKE_W_OUTER * 0.6f, spotCol); i += 2 } // spots at snapped nodes only
             g.guiRenderState.addGuiElement(
                 ZappyElement(mesh.verts(), mesh.colors(), Matrix3x2f(g.pose()),
                     ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()), null))
@@ -281,13 +290,24 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     private fun deleteAt(wx: Float, wy: Float): Boolean {
         val hit = layout.glyphAt(wx, wy)
         if (hit != null) {
-            when (hit) {
-                is GlyphHit.EffectGlyph -> hit.root.glyphs.removeAt(hit.index)
-                is GlyphHit.RootSubject -> hit.root.triangle = null
-                is GlyphHit.GapGlyph -> if (hit.activation) hit.root.activation = null else hit.root.embed = null
-                is GlyphHit.NodeHead -> tree.detach(hit.node)
-                is GlyphHit.NodeSubject -> hit.node.triangle = null
+            // Capture the node circles this delete removes, so they can fade out (S5b) before vanishing.
+            val dyingRoots: List<Node> = when (hit) {
+                is GlyphHit.EffectGlyph -> hit.root.glyphs[hit.index].inputs.mapNotNull { it.child }
+                is GlyphHit.RootSubject -> hit.root.triangle?.inputs?.mapNotNull { it.child } ?: emptyList()
+                is GlyphHit.GapGlyph -> emptyList()
+                is GlyphHit.NodeHead -> listOf(hit.node)
+                is GlyphHit.NodeSubject -> hit.node.triangle?.inputs?.mapNotNull { it.child } ?: emptyList()
             }
+            when (hit) {
+                is GlyphHit.EffectGlyph -> { EditorRenderer.killGlyph(hit.root.glyphs[hit.index]); hit.root.glyphs.removeAt(hit.index) }
+                is GlyphHit.RootSubject -> { hit.root.triangle?.let { EditorRenderer.killGlyph(it) }; hit.root.triangle = null }
+                is GlyphHit.GapGlyph ->
+                    if (hit.activation) hit.root.activation = null
+                    else { hit.root.embed?.let { EditorRenderer.killGlyph(it) }; hit.root.embed = null }
+                is GlyphHit.NodeHead -> tree.detach(hit.node)   // whole node fades via its dying subtree
+                is GlyphHit.NodeSubject -> { hit.node.triangle?.let { EditorRenderer.killGlyph(it) }; hit.node.triangle = null }
+            }
+            dyingRoots.forEach { EditorRenderer.kill(it) }
             diag = tree.validate()
             return true
         }
@@ -356,20 +376,55 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     }
 
     /** Apply a click-drop: gate by role, then call the matching model mutator (lets the tree re-sprout). */
-    private fun place(target: DropTarget, def: GlyphDef) {
-        if (def.role !in target.acceptedRoles) return
-        when (target) {
-            is DropTarget.EffectRing -> target.root.addEffect(def.id)
-            is DropTarget.Triangle -> target.owner.setSubject(def.id)
-            is DropTarget.Gap ->
+    /** Apply a click-drop / recognized stroke; returns the placed glyph (for the fly-in key), or null. */
+    private fun place(target: DropTarget, def: GlyphDef): GlyphInstance? {
+        if (def.role !in target.acceptedRoles) return null
+        return when (target) {
+            is DropTarget.EffectRing -> {
+                target.root.addEffect(def.id)
+                val i = target.root.glyphs.lastIndex
+                val eff = target.root.glyphs[i]
+                val a = layout.effectAnchor(target.root, layout.pos(target.root), i)
+                recenter(a.x, a.y, eff.inputs)
+                eff
+            }
+            is DropTarget.Triangle -> {
+                target.owner.setSubject(def.id)
+                val p = layout.pos(target.owner)
+                recenter(p.x, p.y, target.owner.triangle?.inputs ?: emptyList())
+                target.owner.triangle
+            }
+            is DropTarget.Gap -> {   // gap glyphs sprout no working area → no recenter, no fly-in
                 if (def.returnKind == GlyphReturnKind.ACTIVATION) target.root.activation = def.id
                 else target.root.embed = GlyphInstance(def.id)
+                null
+            }
             is DropTarget.ValueSlot -> {
                 val ghost = layout.ghostPos(target.slot)
                 val child = target.slot.drop(def.id)
                 if (ghost != null) layout.seedAt(child, ghost.x, ghost.y)
+                val p = layout.pos(child)
+                recenter(p.x, p.y, child.head?.inputs ?: emptyList())
+                child.head
             }
         }
+    }
+
+    /**
+     * Idea 2: glide the camera so the new working area — the just-placed glyph at ([anchorX],[anchorY])
+     * plus the empty child ghosts it sprouted — is centred on screen. Fires only when there is ≥1 new
+     * ghost to fill (the centroid then includes them); a glyph with no open inputs moves nothing.
+     */
+    private fun recenter(anchorX: Float, anchorY: Float, slots: List<Slot>) {
+        if (!AUTO_RECENTER) return
+        val ghosts = slots.mapNotNull { if (it.filled) null else layout.ghostPos(it) }
+        if (ghosts.isEmpty()) return
+        // Weighted centroid: the glyph counts for ANCHOR_WEIGHT, each child ghost for 1, so the camera
+        // leans toward the new child nodes rather than sitting on the parent glyph.
+        var sx = anchorX * ANCHOR_WEIGHT; var sy = anchorY * ANCHOR_WEIGHT
+        for (gp in ghosts) { sx += gp.x; sy += gp.y }
+        val w = ANCHOR_WEIGHT + ghosts.size
+        camera.centerOn(sx / w, sy / w, width / 2f, height / 2f)
     }
 
     override fun mouseScrolled(mouseX: Double, mouseY: Double, scrollX: Double, scrollY: Double): Boolean {
@@ -454,19 +509,33 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
             val (px, py) = strokeCells[i - 1]; val (cx, cy) = strokeCells[i]
             GlyphForm.moveIndex(cx - px, -(cy - py))!!   // every appended step was validated
         }) else null
+        val from = strokeCentroidWorld()   // drawn pose centre (world), for the fly-in — before clearing
         strokeCells.clear()
         drawnEdges.clear()
-        if (form != null && anchor != null) commitStroke(form, anchor)
+        if (form != null && anchor != null) commitStroke(form, anchor, from)
     }
 
-    /** Match the drawn [form]; place its glyph if the role fits the stroke's region, else report why (T3.3). */
-    private fun commitStroke(form: GlyphForm, anchor: Pair<Int, Int>) {
+    /** World-space centroid of the current stroke cells (the fly-in's from-position). */
+    private fun strokeCentroidWorld(): EditorLayout.P {
+        var sx = 0f; var sy = 0f
+        strokeCells.forEach { (gi, gj) -> sx += gi * GridRenderer.SPACING; sy += gj * GridRenderer.SPACING }
+        val n = strokeCells.size.coerceAtLeast(1)
+        return EditorLayout.P(sx / n, sy / n)
+    }
+
+    /** Match the drawn [form]; place its glyph if the role fits the stroke's region, else report why (T3.3).
+     *  On a successful placement, seed the recognized-glyph fly-in from the drawn centre [from] (S4). */
+    private fun commitStroke(form: GlyphForm, anchor: Pair<Int, Int>, from: EditorLayout.P) {
         val target = strokeTarget ?: return
         val def = GlyphForms.match(form)?.let { GlyphRegistry.getById(it) }
         val (text, rgb) = when {
             def == null -> "unrecognized" to FB_MISS
             def.role !in target.acceptedRoles -> "${short(def.id)} can't go here" to FB_ROLE
-            else -> { place(target, def); diag = tree.validate(); "+${short(def.id)}" to FB_OK }
+            else -> {
+                val placed = place(target, def); diag = tree.validate()
+                placed?.let { EditorRenderer.flyIn(it, from.x, from.y) }
+                "+${short(def.id)}" to FB_OK
+            }
         }
         feedback = Feedback(text, rgb, anchor.first, anchor.second, System.currentTimeMillis() + FEEDBACK_MS)
     }

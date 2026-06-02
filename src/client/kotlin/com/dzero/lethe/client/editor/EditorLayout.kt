@@ -1,5 +1,6 @@
 package com.dzero.lethe.client.editor
 
+import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
@@ -21,6 +22,13 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     class P(var x: Float, var y: Float)
 
     private val pos = IdentityHashMap<Node, P>()
+
+    // S3: current (eased) ring angle per multi-glyph-ring glyph, keyed by identity so index shifts on
+    // add/remove are handled for free. Today only the root effect ring uses it; general for node rings later.
+    private val ringAngle = IdentityHashMap<GlyphInstance, Float>()
+
+    // S5a: per-empty-slot ghost appear factor (0→1), keyed by identity; eased in [tick], read by the renderer.
+    private val ghostAnim = IdentityHashMap<Slot, Float>()
 
     companion object {
         // ── grid standardization (ST5) ───────────────────────────────────────
@@ -50,6 +58,8 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         private const val GAP_CENTER = (3.0 * Math.PI / 4.0).toFloat()  // outer-arc opening, lower-left (= renderer)
         private const val GAP_HALF_ARC = 0.45f    // embed/activation spread around the opening (= renderer)
         private const val GAP_HALF_DEG = 15.0     // half-width of the outer-arc opening (= renderer)
+        private const val RING_RATE = 8f          // S3: effect-ring reflow ease rate (~0.3 s)
+        private const val GHOST_RATE = 9f         // S5a: ghost appear-in ease rate (~0.3 s)
         private const val CHILD_DIST = 30 * CELL  // (187.5)
         private val FAN = Math.toRadians(42.0).toFloat()
         private const val TWO_PI = (Math.PI * 2.0).toFloat()
@@ -65,10 +75,45 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
      * truth for where its label sits and where its argument wires/ghosts originate.
      */
     fun effectAnchor(root: RootNode, p: P, i: Int): P {
-        val n = root.glyphs.size.coerceAtLeast(1)
-        val a = UP + TWO_PI * i / n
+        // Read the eased angle (advanced only in [tick]); fall back to the target when not yet seeded
+        // (e.g. recenter() right after a placement, before the next frame's tick).
+        val a = ringAngle[root.glyphs[i]] ?: ringTarget(root, i)
         return P(p.x + cos(a) * ROOT_CONTENT_R, p.y + sin(a) * ROOT_CONTENT_R)
     }
+
+    /** The count-derived slot angle of root effect glyph [i] (clockwise from top). */
+    private fun ringTarget(root: RootNode, i: Int): Float =
+        UP + TWO_PI * i / root.glyphs.size.coerceAtLeast(1)
+
+    /**
+     * Advance per-frame layout animations (S3). Eases each root effect glyph's ring angle toward its
+     * count-derived slot (shortest angular path) so siblings slide on add/remove; a new glyph starts at
+     * its target (its own entrance is S4's job), and entries for removed glyphs are pruned.
+     */
+    fun tick(dt: Float) {
+        val glyphs = root.glyphs
+        glyphs.forEachIndexed { i, g ->
+            val cur = ringAngle[g]
+            if (cur == null) { ringAngle[g] = ringTarget(root, i); return@forEachIndexed }
+            var target = ringTarget(root, i)
+            val half = TWO_PI / 2f
+            while (target - cur > half) target -= TWO_PI
+            while (target - cur < -half) target += TWO_PI
+            ringAngle[g] = approach(cur, target, dt, RING_RATE)
+        }
+        ringAngle.keys.retainAll(glyphs.toSet())   // prune glyphs that left the ring
+
+        // S5a: ease each currently-empty slot's ghost appear 0→1 (new slots start at 0); prune the rest.
+        val empties = emptyGhosts()
+        empties.forEach { gh -> ghostAnim[gh.slot] = approach(ghostAnim[gh.slot] ?: 0f, 1f, dt, GHOST_RATE) }
+        ghostAnim.keys.retainAll(empties.map { it.slot }.toSet())
+    }
+
+    /** Current ghost appear factor (0→1) for an empty [slot]; 0 if it just sprouted / isn't tracked yet. */
+    fun ghostAppear(slot: Slot): Float = ghostAnim[slot] ?: 0f
+
+    /** Drop layout state for a removed [node] and its subtree, after its fade-out finishes (S5b). */
+    fun forget(node: Node) { for (n in subtree(node)) pos.remove(n) }
 
     /** A computed (never stored) position for one *empty* sprouted slot, plus the origin its stub draws from. */
     class SlotGhost(val slot: Slot, val originX: Float, val originY: Float, val x: Float, val y: Float)
