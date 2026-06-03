@@ -55,41 +55,49 @@ loom-cache jars: `CP="$(find .gradle/loom-cache -name 'minecraft-common-*.jar' !
 Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `SigilCompiler` →
 `CompiledSigil` (typed scopes) → `SpellCaster` → `SigilRuntime` (effect executor).
 
-- `spell/glyph/` — `GlyphRegistry` is the v1 dictionary. `GlyphDef.xi` is overloaded by type:
-  EFFECT=base weight, TARGET=breadth, CONDITION=selectivity (sel_c), TECHNICAL=0. Editor metadata:
-  `inputs` (typed sprouted slots), `returns`, `commutative`, `subject`. (The `get`/companion mechanic
-  was removed: accessors like `coords` are standalone selector-as-head glyphs.)
-  `GlyphForm`/`GlyphForms` (T3.1) = the drawn-shape language: a single-stroke path as a hex string of
-  16-neighbour moves (king 0–7, knight 8–f; **y-up**), translation-invariant, reverse-tolerant exact
-  `match`. Recognition lives here (no client deps, server-reusable). `/lethe formtest` proves it.
-- `spell/compiler/Expr` — typed runtime-evaluated value expression (`Num`/`Arith`/`Read`), replaced
-  M0–M4 compile-time scalar folding (M5.1). `CompiledEffect.args`/`CompiledTarget.radius` are `Expr`;
-  `SigilRuntime` evaluates them per cast. Arithmetic is polymorphic (vec3 inferred from operands).
-- `spell/metrics/SpellMetrics` — pure ξ/μ/φ/P(drift). All constants in `Tuning`. Magnitude pricing
-  folds constant `Expr`s; dynamic (accessor-based) ones contribute 0 for now.
+- `spell/glyph/` — `GlyphRegistry` is the v1 dictionary. `GlyphDef.xi`: EFFECT=base weight,
+  CONDITION=selectivity (sel_c), TECHNICAL=0. Editor metadata: `inputs` (typed sprouted slots — an
+  **effect's slot 0 is its `ENTITY` target**, 1.1), `returns`, `commutative`, `subject`. No
+  `get`/companion and **no TARGET role**: accessors are standalone selector-as-head, named by domain
+  convention (`get_entity_xyz`/`get_entity_health`/`get_entity_view_direction`); selectors
+  `self`/`single`/`area` are ENTITY-valued value glyphs. `ValueType` += STRING/NBT/INVENTORY/LIST;
+  `ShapeClass`/`ValueType.shapeClass()` maps types→decoration shapes (1.6 foundation; render TBD).
+  `GlyphForm`/`GlyphForms` = the drawn-shape language: a single-stroke path as a hex string of
+  16-neighbour moves ordered **radially CCW** (index i = i·22.5°; `0x0`=(+1,0) … `0xf`=(+2,−1);
+  inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. `/lethe formtest` proves it.
+- `spell/compiler/Expr` — typed runtime-evaluated value expr (`Num`/`Arith`/`Read`/`Targets`). IR (1.1):
+  root is a synthetic `lethe:spell` head over an ordered effect list; `CompiledSigil(effects, conditions)`,
+  `CompiledEffect(glyph, target:Expr, args, conditions)` — each effect owns its target (an `Expr.Targets`
+  selector, **set-valued**: self/single/area). `Num` literals are folded from a `number(val_…)` digit
+  sequence (3.0). Arithmetic polymorphic (vec3 inferred). `SigilRuntime` evals per cast.
+- `spell/metrics/SpellMetrics` — pure ξ/μ/φ/P(drift), constants in `Tuning`; iterates `sigil.effects`.
+  Breadth pricing **stubbed (=1.0)** since targeting went per-effect (1.1) — balancing is a release task.
 - `spell/runtime/` — `ManaPool` (transient, lazy tick regen), `Drift` (pure over tree + RandomSource),
   `SpellCaster` (orchestration), `SigilRuntime` (pure executor + `Expr` evaluator), `SpellContext`.
 - `spell/attribute/ModAttributes` — `THETA`, `MANA_MAX`. Attached via `mixin/PlayerAttributesMixin`.
 - `spell/editor/` — the editor's *pure mutable* authoring tree (`Node`/`GlyphInstance`/`Slot`/`RootNode`
-  + sprouting). Lowering: `toSigilNode()` strict (commit/cast) + `toValidationNode()` lenient (emits a
-  `SigilNode.HOLE` sentinel per empty slot). `EditorValidator.validate()` reuses `SigilCompiler` on the
-  lenient tree for live errors + `ready`. Separate from `SigilNode`; positions never touch it.
+  + sprouting; `NumberNode` = ordered digit glyphs for 3.0). Root has **no** target (1.1 — targeting is
+  a per-effect input slot); `RootNode.setTarget` gone. Lowering: `toSigilNode()` strict + `toValidationNode()`
+  lenient (`SigilNode.HOLE` per empty slot); root lowers to `spell(effect…)`, a number to `number(val_…)`.
+  `EditorValidator.validate()` reuses `SigilCompiler` on the lenient tree for live errors + `ready`.
 - `client/render/` — Hex-style **zappy** stroke geometry (per-frame animated double-line; QUADS via the
   custom seam above), the editor's sole renderer: `Zappy` (`makeZappy` wobble + `kinkChance` +
   `drawLineSeq` + `circlePts`/`arcPts`/`wobblyArcPts` + `drawSpot` + `screen`/`dodge`), `ZappyMesh` (QUADS
   accumulator, `tri` = degenerate quad), `ZappyElement`, `LetheRenderPipelines.ZAPPY`.
 - `client/editor/` — the Screen (`SpellEditorScreen`, **G** keybind), `EditorRenderer` (two-pass: wires
-  *below*, then circles/triangles/glyphs — every primitive a zappy double-line: glyphs at grid scale
-  (`GLYPH_SCALE`, clamped to slot), evenly-distributed ring glyphs rotated to face centre, triangles in
-  their own colour, circles/arcs a smooth low-frequency radial wobble (`wobblyArcPts`), wires a thin single
-  line wobbling **only while dragging**; text-label fallback for formless glyphs; validation tint),
-  `EditorLayout` (grid-standardized: `K=32`, `CELL=2·ROOT_R/K=6.25`, radii = integer cells, centres snap to
-  lattice on drag-**release** (`snapToGrid`); rigid subtree drag + ghosts + `effectAnchor` + `dropTargetAt`),
-  `Camera` (scroll=zoom@cursor, MMB-drag=pan; layout *world* space), `GridRenderer` (drawing grid,
-  `SPACING=CELL`, cursor-local dots, zoom-revealed), `DropTarget`, `Pane` (legacy palette, kept for
-  debugging). Stroke capture: zoom past `ZOOM_MIN` over a sub-region → LMB-drag snaps to 16-neighbour moves
-  → a `GlyphForm`, rendered live as a zappy stroke; on release `GlyphForms.match`→glyph→role-gated `place()`.
-  (`CanvasRenderer` deleted — zappy replaced it.)
+  *below*, then circles/triangles/glyphs — every primitive a zappy double-line. **Render rule (1.2):
+  ENTITY-typed = triangle, all else = circle.** Empty ENTITY slot → ghost triangle; placed selector →
+  triangle holding the glyph; accessor subject → triangle **outside** the node (the root no longer has a
+  central triangle). Effect-ring glyphs face centre; a `NumberNode`'s digits sit on an even ring, upright
+  (`numberRingR`). **Wires connect glyph centre→centre, dashed, alpha fading within each end's circumradius**
+  (`dashFade`; containers are indicators only). Text-label fallback for formless glyphs; validation tint),
+  `EditorLayout` (grid-standardized: `K=32`, `CELL=6.25`, radii = integer cells, centres snap on
+  drag-release (`snapToGrid`); rigid subtree drag + ghosts + `effectAnchor` + `subjectTriPos` + `dropTargetAt`),
+  `Camera` (scroll=zoom@cursor, MMB-drag=pan), `GridRenderer` (zoom-revealed dots), `DropTarget`
+  (incl. `NumberCircle`), `Pane` (legacy palette, debug). Stroke capture: zoom in over a sub-region →
+  LMB-drag snaps to 16-neighbour moves → a `GlyphForm` → on release `GlyphForms.match`→glyph→role-gated
+  `place()` (a drawn digit creates/extends a `NumberNode`). `SpellEditorScreen` logs each committed stroke's
+  code (logger `LetheGlyphForm`) as a glyph-authoring aid.
 - Commands: `/cast` (player-only), `/inspect` (anywhere), `/lethe …` in `command/SpellCommands` +
   `command/LexiconCommands` — both on the **SilkMC `command{}` DSL** (`literalText` output, self-registering).
 
@@ -110,25 +118,30 @@ render, layout/rigid-drag, palette placement + live sprouting, live `HOLE`-lower
 SilkMC C2S `submitSpell` → server re-compile/re-gate/cast/store using `net/LethePackets` +
 `spell/runtime/SpellSubmission`) — all done & verified. **M5.3.7 (casting paper) removed.**
 
-Glyph-drawing system (recognition replacing the palette): T3.1 forms+matcher, T3.2 camera/grid/stroke
-capture, T3.3 match→role-gated commit + fading feedback (`val_1`/`val_10`/`if_*` deliberately formless),
-T3.4 committed glyphs drawn as their forms — **done**. **Rendering overhaul (ST5–ST8) done:** grid
-standardized (`K=32`, `CELL=6.25`, radii in cells, centres snap on drag-release); all strokes are Hex-style
-zappy double-lines (`client/render/`), `CanvasRenderer` deleted; glyphs grid-scaled + ring glyphs face
-centre; circles/triangles zappy (triangles own colour, smooth radial wobble); wires a single zappy line
-wobbling only during drag. **Next: remove the `Pane` palette** (kept for debugging for now). Editor tuning
-constants live inline in the source (no separate doc).
+Glyph-drawing system + rendering overhaul (ST5–ST8) — done. Forms are Hex-style zappy double-lines,
+grid standardized (`K=32`, `CELL=6.25`).
 
-Conventions: commands on the **SilkMC `command{}` DSL** + `literalText`, self-registering, no
-`CommandRegistrationCallback` (`SpellCommands`/`LexiconCommands`); `/lethe unlock` suggests short names (':'
-can't be an unquoted brigadier word). Library decisions are in ROADMAP.md — don't re-audit owo/silk. No
-`get`/companion mechanic and no `MODIFIER` role: accessors are standalone selector-as-head; a regular node
-holds one glyph, only the root inner circle is a multi-glyph ordered-effect list.
+**Editor redesign (branch `editor-redesign-targets-numbers`, spec items below) — 1.1/1.2/3.0 done:**
+- **1.1** effects take their target as an argument; root no longer holds a target (synthetic `lethe:spell`
+  head; ≥1 effect required); `GlyphType/Role.TARGET` removed; `Expr.Targets`; `CompiledTarget` gone.
+- **1.2** triangles render **outside** as ghost triangles (ENTITY = triangle); wires center→center dashed
+  with circumradius fade; dead root subject triangle removed.
+- **3.0** per-digit numbers (`val_0..9`/`val_neg`/`val_dot` drawn into a `number` circle, folded to one
+  literal; `NumberNode` digits on a ring). Old `val_1/5/10` removed; accessors renamed `get_entity_*`.
+- Pending: **1.6** shapes render, **1.7/1.9/2.0** left tree panel + errors-in-tree, **1.8** comment glyph.
+  Formless glyphs (text fallback): `single`, `mul`, `get_entity_health`, `get_entity_max_health`.
+- **Next: remove the `Pane` palette.** Editor tuning constants live inline in the source.
+
+Conventions: commands on the **SilkMC `command{}` DSL** + `literalText`, self-registering (`SpellCommands`/
+`LexiconCommands`); `/lethe unlock` suggests short names. Library decisions in ROADMAP.md — don't re-audit.
+Glyph names are a **coding convention only** (no lint): `effect_`, `get_`, `block_`, `player_`, `entity_`
+(`get` before `entity_`). No `get`/companion mechanic; a regular node holds one glyph; the root inner circle
+(effects) and a `number` circle (digits) are the multi-glyph containers.
 
 `/lethe` subcommands: `unlock <glyph>|all`, `reset`, `lexicon`, `formtest` (proves `GlyphForms`: self/
 reverse-match + no collisions), `editortest` (gamemaster-gated). `spell/lexicon/Lexicon` is a 26.x codec
 `SavedData` in `server.overworld().dataStorage` holding the per-world unlocked glyph-id set; `/cast` gates on
 the parsed `SigilNode` *after* compile (unknown-glyph/arity errors report first; folded technical glyphs
-still gated). Editor spec in docs/spell-editor.md: §1–§7 = the durable model (sprouting, argument order,
-validation, examples) + the Conditions / M5.1 addenda; §8–§10 (rendering/placement) are now **as-built** —
-see the §10 zappy summary, which supersedes the old §8a octagon / §8b 45°-anchor / §9 fix notes.
+still gated). Editor spec in docs/spell-editor.md (rewritten to as-built after the 1.1/1.2/3.0 redesign):
+core model + sprouting + argument order + validation + drawing/rendering + the Conditions addendum (Type-1
+spell gates implemented; `if_*` forms + Type-2 comparison nodes deferred).

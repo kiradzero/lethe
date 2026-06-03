@@ -31,14 +31,13 @@ not to the spell as a whole. The player has few degrees of freedom compared to
 wires, so the structure is read unambiguously and does not degenerate into
 spaghetti.
 
-**Scope model, from outside to inside:**
-`condition → target → effect → scalar`.
-The target is an outer wrapper, not a leaf: it resolves into a set of entities
-or positions, and effects are then applied inside that context. The tree
-mirrors the data-dependency graph, and evaluation proceeds naturally from root
-to leaves. A condition wraps what it gates; “scope” and “gate” become one
-mechanism. Effects are siblings inside the target wrapper, while numeric and
-mathematical nodes are the deepest leaves.
+**Scope model.** A spell is an ordered list of **effects**; each effect takes its
+**target** as an argument — a selector that resolves to a set of entities or
+positions — plus its value arguments, so one spell can apply different effects to
+different targets (reworked from the original target-as-outer-wrapper model). A
+**spell-level condition** gates the whole cast; numeric/mathematical nodes are the
+deepest leaves. The tree mirrors the data-dependency graph; evaluation proceeds
+from root to leaves.
 
 **Inversion of “fancier = cheaper.”** A condition narrows the request to reality,
 so it reduces structural complexity ξ. Consequence: a tightly constrained spell
@@ -297,6 +296,13 @@ before any pixel is drawn. Sub-steps:
     glyphs face centre; circles/triangles zappy (triangles own colour, smooth radial wobble); wires a
     single zappy line wobbling only during drag; `CanvasRenderer` deleted. See docs/spell-editor.md §9.
     `Pane` palette kept for debugging.
+  - **redesign (branch `editor-redesign-targets-numbers`)** — **1.1** effects take their target as an
+    argument (root has no target; synthetic `lethe:spell` head; `TARGET` role + `CompiledTarget`
+    removed; `Expr.Targets`); **1.2** triangles render outside as ghost triangles (ENTITY = triangle),
+    wires run glyph-centre→centre dashed with circumradius fade; **3.0** per-digit numbers (`val_0..9`
+    /`val_neg`/`val_dot` drawn into a `number` circle, folded to one literal). Accessors renamed
+    `get_entity_*`; GlyphForm encoding moved to radial-CCW. Pending: 1.6 shape render, 1.7/1.9/2.0 left
+    tree panel + errors-in-tree, 1.8 comment glyph; then remove `Pane`. ✅ for 1.1/1.2/3.0.
 
 May be postponed indefinitely without blocking gameplay.
 
