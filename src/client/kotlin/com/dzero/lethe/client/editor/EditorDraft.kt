@@ -31,19 +31,64 @@ object EditorDraft {
       val x: Float, val y: Float, val effects: List<GlyphDto>, val target: GlyphDto?,
       val embed: String?, val activation: String?, val conditions: List<String>,
   )
-  private class DraftDto(val camera: CameraDto, val root: RootDto, val comments: List<List<IntArray>>)
+  // 1.8: a note anchored to a graph element, addressed by a structural [path] (effect index then
+  // slot-index / subject steps) so it round-trips object identity through the rebuild.
+  private class CommentDto(val path: List<String>, val text: String)
+  private class DraftDto(val camera: CameraDto, val root: RootDto, val comments: List<CommentDto>)
 
   private val gson = GsonBuilder().setPrettyPrinting().create()
   private val path get() = FabricLoader.getInstance().configDir.resolve("lethe_editor_draft.json")
 
   // ── capture (current state → file) ──────────────────────────────────────────
-  fun capture(root: RootNode, layout: EditorLayout, comments: List<List<Pair<Int, Int>>>, camera: Camera) {
+  /** [comments] maps each anchor element (effect/node/subject) to its note text; anchors whose path
+   *  can't be found are dropped. */
+  fun capture(root: RootNode, layout: EditorLayout, comments: Map<Any, String>, camera: Camera) {
     val dto = DraftDto(
         CameraDto(camera.panX, camera.panY, camera.scale),
         serializeRoot(root, layout),
-        comments.map { stroke -> stroke.map { intArrayOf(it.first, it.second) } },
+        comments.mapNotNull { (target, text) -> pathOf(root, target)?.let { CommentDto(it, text) } },
     )
     Files.writeString(path, gson.toJson(dto))
+  }
+
+  // ── comment anchor paths (mirror the serialize traversal) ────────────────────
+  /** Structural path to [target] (a node / effect / subject [GlyphInstance]) from [root], or null. */
+  private fun pathOf(root: RootNode, target: Any): List<String>? {
+    root.glyphs.forEachIndexed { e, eff -> inGlyph(eff, listOf("e$e"), target)?.let { return it } }
+    return null
+  }
+
+  private fun inGlyph(gi: GlyphInstance, path: List<String>, target: Any): List<String>? {
+    if (gi === target) return path
+    gi.inputs.forEachIndexed { s, slot -> slot.child?.let { inNode(it, path + "s$s", target)?.let { r -> return r } } }
+    return null
+  }
+
+  private fun inNode(node: Node, path: List<String>, target: Any): List<String>? {
+    if (node === target) return path
+    if (node is NumberNode) return null
+    node.head?.inputs?.forEachIndexed { s, slot -> slot.child?.let { inNode(it, path + "s$s", target)?.let { r -> return r } } }
+    node.triangle?.let { inGlyph(it, path + "t", target)?.let { r -> return r } }
+    return null
+  }
+
+  /** Resolve a stored [path] back to its live element in [root], or null if the tree no longer has it. */
+  private fun resolve(root: RootNode, path: List<String>): Any? {
+    val first = path.firstOrNull() ?: return null
+    if (!first.startsWith("e")) return null
+    var cur: Any = root.glyphs.getOrNull(first.drop(1).toIntOrNull() ?: return null) ?: return null
+    for (step in path.drop(1)) {
+      cur = when {
+        step == "t" -> (cur as? Node)?.triangle ?: return null
+        step.startsWith("s") -> {
+          val i = step.drop(1).toIntOrNull() ?: return null
+          val slots = when (cur) { is GlyphInstance -> cur.inputs; is Node -> cur.head?.inputs ?: return null; else -> return null }
+          slots.getOrNull(i)?.child ?: return null
+        }
+        else -> return null
+      }
+    }
+    return cur
   }
 
   private fun serializeRoot(root: RootNode, layout: EditorLayout): RootDto {
@@ -73,10 +118,11 @@ object EditorDraft {
 
   // ── load (file → tree/layout/camera) ─────────────────────────────────────────
   /**
-   * Rebuild the draft into [root]/[layout]/[camera]; returns the comment strokes, or null when there
-   * is no draft or it failed to parse. The given [root] must be empty.
+   * Rebuild the draft into [root]/[layout]/[camera]; returns each note as (anchor element → text),
+   * resolved against the rebuilt tree (unresolved anchors dropped), or null when there is no draft or
+   * it failed to parse. The given [root] must be empty.
    */
-  fun load(root: RootNode, layout: EditorLayout, camera: Camera): List<List<Pair<Int, Int>>>? {
+  fun load(root: RootNode, layout: EditorLayout, camera: Camera): List<Pair<Any, String>>? {
     val p = path
     if (!Files.exists(p)) return null
     val dto = try {
@@ -86,7 +132,7 @@ object EditorDraft {
     } ?: return null
     applyRoot(dto.root, root, layout)
     camera.restore(dto.camera.panX, dto.camera.panY, dto.camera.scale)
-    return dto.comments.map { stroke -> stroke.map { it[0] to it[1] } }
+    return dto.comments.orEmpty().mapNotNull { cd -> resolve(root, cd.path)?.let { it to cd.text } }
   }
 
   private fun applyRoot(dto: RootDto, root: RootNode, layout: EditorLayout) {

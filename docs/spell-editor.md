@@ -180,16 +180,63 @@ index buffer for every element regardless of `Mode`, so geometry MUST be
 `Mode.QUADS` (4 verts → 0,1,2,2,3,0); a triangle is a degenerate quad. The pose
 carries the camera, so geometry is world-space.
 
-**Grid.** One base unit `CELL = 2·ROOT_R/K`, `K=32` (`CELL=6.25`); radii are
-integer cell counts; circle centres snap to the lattice on drag-**release** (free
-during the drag).
+**Grid.** One base unit `CELL = 2·ROOT_R/K`, `K=32` (`CELL=6.25`). Node positions
+are **not** hand-placed — they come from `SpellLayout` (§10); the grid only governs
+glyph-stroke authoring.
 
 | Primitive | How |
 |---|---|
 | circle / inner / outer ring | smooth low-frequency radial wobble (`wobblyArcPts`), thin double-line |
 | triangle (ENTITY slot / accessor subject) | closed 3-pt zappy loop in its own colour; faint ghost when empty |
 | glyph | form polyline → `makeZappy` → double-line + corner `drawSpot`s |
-| wire | cubic bézier centre→centre, **dashed**, alpha fading within each end's circumradius (`dashFade`); wobbles only while a node is dragged |
+| wire | **quadratic** bézier centre→centre, bowed perpendicular ∝ angular separation about the root (3b), **dashed**, alpha fading within each end's circumradius (`dashFade`); wobbles only while a node is dragged |
+| collapse badge (2b) | rotating filled squares orbiting a collapsed node/effect, one per hidden depth |
+
+---
+
+## 10. Layout — deterministic radial mandala
+
+`SpellLayout` (model source set, headless-provable via `/lethe layouttest`) is a
+**pure function `graph → form`**: the same graph — complete or not — yields the
+same shape, so `EditorLayout` only **eases** its live positions toward the targets
+each `tick` (no node dragging; the lone manual override is whole-graph `rotation`).
+
+- **Scope.** The root is the fixed hub; each effect sits at an evenly-spaced angle
+  on the root content ring (`effectAnchor`). `SpellLayout` lays out only the
+  **argument subtrees** (depth ≥ 2), each confined to its effect's angular slice.
+- **Algorithm.** Per effect, a two-pass radial Reingold–Tilford: weight(v) = leaf
+  count → angular share (top-down split); an internal node's angle = centroid of
+  its children (bottom-up).
+- **Adaptive radius (option C).** Ring radii are computed *per slice* from
+  occupancy (`R_d ≥ k_d · NODE_SPAN / fanWidth`, floored, monotonic) — a heavy
+  branch reaches further, overlap is structurally impossible. A path-keyed radius
+  jitter breaks perfect rings.
+- **Animation.** New nodes grow from their parent; a removed/collapsed subtree
+  retracts into its parent while fading (`appear`/`isFading`); subjects ease the
+  same way off-mandala.
+
+## 11. Tree panel & collapse (1.7 / 1.9 / 2b / 2c)
+
+A collapsible, width-resizable left `TreePanel` lists the spell as indented rows
+(effects → argument nodes → subjects; root excluded). Fold state/width persist in
+`EditorPrefs`. Row click selects + glides the camera and syncs with canvas
+selection (clicking a circle highlights its row); the fold **arrow** (or re-clicking
+an already-selected node on the canvas) **collapses** it — the subtree drops out of
+`SpellLayout` (mandala shrinks), becomes non-interactive, and shows a rotating dot
+badge counting hidden depth. **RMB a row deletes** it (shared `deleteTarget` with
+canvas RMB).
+
+## 12. Comments (1.8)
+
+Notes pinned to a **graph element** (a node, an effect, or a subject) — not free
+floating — so they ride reflow/zoom/collapse via the layout anchor. One per
+element. Every commented element shows a gold note badge; the editable box renders
+only for the **selected** element, popped radially outward with a leader line, box
+width fits the text up to a max. **Select an element + press C** to create/edit
+(no selection → C ignored); Esc/click-away blurs (empty notes discarded); a
+"notes: all" toggle shows every shown element's box at once. Persisted in
+`EditorDraft` by **structural path** (`e<i>` then `s<i>`/`t` steps), resolved
+against the rebuilt tree on load (unresolved → dropped).
 
 ---
 

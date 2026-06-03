@@ -96,10 +96,8 @@ object EditorRenderer {
   private const val TRI_W_INNER = 0.45f
   private const val TRI_VARIANCE = 0.7f
   private const val TRI_KINK = 0.25f
-  private const val WIRE_HANDLE =
-      0.18f // bezier handle as a fraction of chord — how much wires bend
-  private const val WIRE_HANDLE_MAX =
-      24f // px cap on the handle, so the curve can't bow inside a circle
+  private const val WIRE_BOW =
+      0.6f // 3b: chord-perpendicular bow as a fraction of chord·sin(Δ/2); 0 for radial spokes
   // Wires (ST8): a thin single zappy line; wobble animates only while a circle is being dragged, else clean.
   private const val WIRE_W = 0.9f
   private const val WIRE_SAMPLES = 16   // bezier polyline resolution
@@ -107,14 +105,18 @@ object EditorRenderer {
   private const val WIRE_VARIANCE = 0.8f
   private const val WIRE_DASH = 5f      // dash length (world px) for connection curves
   private const val WIRE_GAP = 4f       // gap length between dashes
+  // Collapsed-node badge (2b): a ring of tiny circles ("almost dots") orbiting the node, one per hidden
+  // depth level, slowly rotating — a glance reads how much is folded away.
+  private const val BADGE_GAP = 6f      // orbit radius beyond the node/effect rim
+  private const val BADGE_DOT_R = 1.6f  // each dot's radius
+  private const val BADGE_SPEED = 0.9f  // orbit angular speed (rad/s) — ~one turn per 7 s
 
   fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean, wobble: Float, dt: Float) {
     this.wobble = wobble
     this.dt = dt
     this.alphaMul = 1f
-    layout.ensureSeeded()
     drawGhosts(g, layout, t, dragging)
-    drawConnections(g, layout, layout.root, 0f, 0f, t, dragging) // wires, below
+    drawConnections(g, layout, layout.root, t, dragging) // wires, below
     drawCircles(g, layout, layout.root, t, diag) // circles/labels, on top
     drawDying(g, layout, t, diag) // S5b: fading detached subtrees, on top
   }
@@ -132,7 +134,7 @@ object EditorRenderer {
       d.p = approach(d.p, 0f, dt, DECAY_RATE)
       if (d.p < 0.01f) { layout.forget(d.node); it.remove(); continue }
       alphaMul = d.p
-      drawConnections(g, layout, d.node, 0f, 0f, t, false)
+      drawConnections(g, layout, d.node, t, false)
       drawCircles(g, layout, d.node, t, diag)
     }
     // Lone removed glyph icons (effect / subject / embed) fade in place from their snapshot pose.
@@ -163,17 +165,22 @@ object EditorRenderer {
       val appear = layout.ghostAppear(gh.slot)   // S5a: 0→1 fade-in
       if (appear < 0.01f) continue
       alphaMul = appear
-      val r = EditorLayout.GHOST_R * (0.5f + 0.5f * appear)   // slight grow as it fades in
-      val (ux, uy) = unit(gh.originX, gh.originY, gh.x, gh.y)
-      // Dashed curve from the parent glyph centre to the ghost centre, fading within each end's
-      // radius (1.2). ENTITY slots (effect targets) draw a triangle; every other type a circle.
-      wire(g, gh.originX, gh.originY, gh.x, gh.y, ux, uy, ux, uy, GHOST, t, dragging, fadeR = r, originR = gh.parentR)
+      // ENTITY slots (effect targets) draw a triangle sized to match subject/placed triangles
+      // (TRI_NODE); every other type a circle (GHOST_R). Slight grow as it fades in.
+      val isEntity = gh.slot.type == ValueType.ENTITY
+      val r = (if (isEntity) EditorLayout.TRI_NODE else EditorLayout.GHOST_R) * (0.5f + 0.5f * appear)
+      // Dashed curve from the parent glyph centre to the ghost centre, fading within each end's radius (1.2).
+      val rc = layout.pos(layout.root)
+      wire(g, gh.originX, gh.originY, gh.x, gh.y, rc.x, rc.y, GHOST, t, dragging, fadeR = r, originR = gh.parentR)
       val s = (System.identityHashCode(gh.slot) % 1000) / 7.0
-      if (gh.slot.type == ValueType.ENTITY) zappyTriangle(g, gh.x, gh.y, r, 0f, GHOST, t, s)
+      if (isEntity) zappyTriangle(g, gh.x, gh.y, r, 0f, GHOST, t, s)
       else zappyCircle(g, gh.x, gh.y, r, GHOST, t, s)
     }
     alphaMul = 1f
   }
+
+  /** A child is rendered while it's laid out (visible) or still fading out from a collapse/delete (2b). */
+  private fun drawn(layout: EditorLayout, node: Node): Boolean = layout.isVisible(node) || layout.isFading(node)
 
   // ── pass 1: connections (below) ──────────────────────────────────────────
 
@@ -181,20 +188,17 @@ object EditorRenderer {
       g: GuiGraphicsExtractor,
       layout: EditorLayout,
       node: Node,
-      flowX: Float,
-      flowY: Float,
       t: Float,
       dragging: Boolean,
   ) {
     if (node is RootNode) {
-      val p = layout.pos(node)
       effectPositions(layout, node).forEach { (eff, a) ->
-        val (lvx, lvy) = unit(p.x, p.y, a.x, a.y) // effect wires leave radially out to the anchor
         eff.inputs.forEachIndexed { i, slot ->
           slot.child?.let { c ->
+            if (!drawn(layout, c)) return@let   // 2b: skip a fully-hidden (collapsed) child's wire
             // Origin is the effect glyph centre; it has no container, so fade within the glyph radius.
             connectAndRecurse(
-                g, layout, a.x, a.y, GLYPH_RING, lvx, lvy, c,
+                g, layout, a.x, a.y, GLYPH_RING, c,
                 eff.def?.commutative == true, eff.inputs.size, i, t, dragging,
             )
           }
@@ -206,10 +210,11 @@ object EditorRenderer {
       val head = node.head ?: return
       head.inputs.forEachIndexed { i, slot ->
         slot.child?.let { c ->
-          // Wires run centre→centre and fade within each container's circumradius (1.2); leave along
-          // the node's incoming flow so circle-to-circle wires bend, not just central ones.
+          if (!drawn(layout, c)) return@let   // 2b: skip a fully-hidden (collapsed) child's wire
+          // Wires run centre→centre and fade within each container's circumradius (1.2). The bow
+          // (3b) comes from the endpoints' angular separation about the root, not an incoming flow.
           connectAndRecurse(
-              g, layout, p.x, p.y, r, flowX, flowY, c,
+              g, layout, p.x, p.y, r, c,
               head.def?.commutative == true, head.inputs.size, i, t, dragging,
           )
         }
@@ -227,8 +232,6 @@ object EditorRenderer {
       ox: Float,
       oy: Float,
       originR: Float,
-      lvx: Float,
-      lvy: Float,
       child: Node,
       commutative: Boolean,
       arity: Int,
@@ -239,19 +242,24 @@ object EditorRenderer {
     val cp = layout.pos(child)
     val (ux, uy) = unit(ox, oy, cp.x, cp.y)
     val r = layout.radiusOf(child)
+    val rc = layout.pos(layout.root)
     // (ox,oy) is the parent glyph centre; run the dashed curve to the child's centre, fading within
-    // each end's circumradius so it meets a circle or triangle cleanly at any angle (1.2).
-    wire(g, ox, oy, cp.x, cp.y, lvx, lvy, ux, uy, FAINT, t, dragging, fadeR = r, originR = originR)
+    // each end's circumradius so it meets a circle or triangle cleanly at any angle (1.2). The wire
+    // fades in with the child it leads to (multiply, preserving any decay alpha).
+    val prev = alphaMul
+    alphaMul = prev * layout.nodeAppear(child)
+    wire(g, ox, oy, cp.x, cp.y, rc.x, rc.y, FAINT, t, dragging, fadeR = r, originR = originR)
+    alphaMul = prev
     if (!commutative && arity > 1) pips(g, cp.x - ux * (r + 8f), cp.y - uy * (r + 8f), index + 1, PIP)
-    drawConnections(g, layout, child, ux, uy, t, dragging)
+    drawConnections(g, layout, child, t, dragging)
   }
 
   /**
-   * A cubic Bézier whose end tangents follow the leave (lvx,lvy) and enter (etx,ety) unit directions —
-   * leaving along the parent's flow, entering along the line into the child. The bend depends on the
-   * anchor positions: near-straight when those align with the chord, bowing when they don't. Drawn as a
-   * thin single zappy line (ST8); the wobble animates only while a circle is being [dragging]-ged, else
-   * it's the clean Bézier so static wires read smooth.
+   * 3b: a quadratic Bézier from (ox,oy) to (ex,ey), bowed perpendicular to the chord. The bow scales
+   * with the endpoints' angular separation about the root centre ([cx],[cy]) — a radial spoke (same
+   * angle) stays straight, endpoints far apart in angle arc outward (away from centre) — giving the
+   * organic petal/spiral look. Drawn as a thin single zappy line (ST8); the wobble animates only while
+   * a circle is being [dragging]-ged, else it's the clean curve so static wires read smooth.
    */
   private fun wire(
       g: GuiGraphicsExtractor,
@@ -259,10 +267,8 @@ object EditorRenderer {
       oy: Float,
       ex: Float,
       ey: Float,
-      lvx: Float,
-      lvy: Float,
-      etx: Float,
-      ety: Float,
+      cx: Float,
+      cy: Float,
       color: Int,
       t: Float,
       dragging: Boolean,
@@ -271,8 +277,15 @@ object EditorRenderer {
   ) {
     val len = hypot(ex - ox, ey - oy)
     if (len < 1e-3f) return
-    val h = (WIRE_HANDLE * len).coerceAtMost(WIRE_HANDLE_MAX)
-    val bare = cubicPts(ox, oy, ox + lvx * h, oy + lvy * h, ex - etx * h, ey - ety * h, ex, ey, WIRE_SAMPLES)
+    // Angular separation of the endpoints about the centre → bow magnitude (0 for radial spokes).
+    var da = atan2(ey - cy, ex - cx) - atan2(oy - cy, ox - cx)
+    while (da > PI) da -= TWO_PI
+    while (da < -PI) da += TWO_PI
+    val bow = WIRE_BOW * len * sin(abs(da) / 2f)
+    val mx = (ox + ex) / 2f; val my = (oy + ey) / 2f
+    var nx = -(ey - oy) / len; var ny = (ex - ox) / len           // a unit normal to the chord
+    if (nx * (mx - cx) + ny * (my - cy) < 0f) { nx = -nx; ny = -ny } // point it away from the centre
+    val bare = quadPts(ox, oy, mx + nx * bow, my + ny * bow, ex, ey, WIRE_SAMPLES)
     val pts =
         if (dragging && wobble >= WOBBLE_EPS) Zappy.makeZappy(bare, hops = WIRE_HOPS, variance = WIRE_VARIANCE * wobble, seed = (ox + ey).toDouble(), time = t)
         else bare
@@ -320,22 +333,17 @@ object EditorRenderer {
     }
   }
 
-  /** Sample a cubic Bézier (P0..P3) into [n]+1 interleaved x,y points. */
-  private fun cubicPts(
-      p0x: Float, p0y: Float, p1x: Float, p1y: Float, p2x: Float, p2y: Float, p3x: Float, p3y: Float, n: Int,
+  /** Sample a quadratic Bézier (P0, control Q, P2) into [n]+1 interleaved x,y points. */
+  private fun quadPts(
+      p0x: Float, p0y: Float, qx: Float, qy: Float, p2x: Float, p2y: Float, n: Int,
   ): FloatArray {
     val out = FloatArray((n + 1) * 2)
     for (i in 0..n) {
-      val u = i.toFloat() / n
-      out[i * 2] = cubic(p0x, p1x, p2x, p3x, u)
-      out[i * 2 + 1] = cubic(p0y, p1y, p2y, p3y, u)
+      val u = i.toFloat() / n; val m = 1f - u
+      out[i * 2] = m * m * p0x + 2f * m * u * qx + u * u * p2x
+      out[i * 2 + 1] = m * m * p0y + 2f * m * u * qy + u * u * p2y
     }
     return out
-  }
-
-  private fun cubic(a: Float, b: Float, c: Float, d: Float, u: Float): Float {
-    val m = 1f - u
-    return m * m * m * a + 3f * m * m * u * b + 3f * m * u * u * c + u * u * u * d
   }
 
   /** Ordinal marker: [count] small axis-aligned dots in a row centred on (x,y). */
@@ -360,11 +368,25 @@ object EditorRenderer {
     if (node is RootNode) {
       drawRootShape(g, layout, node, t, diag)
       node.glyphs.forEach { eff ->
-        eff.inputs.forEach { it.child?.let { c -> drawCircles(g, layout, c, t, diag) } }
+        if (layout.isCollapsed(eff)) {   // 2b: collapsed effect — fan hidden, badge instead.
+          val a = layout.effectAnchor(node, layout.pos(node), node.glyphs.indexOf(eff))
+          collapsedBadge(g, a.x, a.y, GLYPH_RING + BADGE_GAP, layout.hiddenDepth(eff), t)
+        }
+        // Recurse into children still shown (laid out) or fading out from a fresh collapse (2b ease+fade).
+        eff.inputs.forEach { it.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) } }
       }
     } else {
+      // Grow/fade: a node's alpha eases 0→1 (appear) or 1→0 (collapsing/dying); multiply, so a dying
+      // subtree's decay alpha still applies. Root is excluded — it has no appear entry.
+      val prev = alphaMul
+      alphaMul = prev * layout.nodeAppear(node)
       drawNodeShape(g, layout, node, t, diag)
-      node.head?.inputs?.forEach { it.child?.let { c -> drawCircles(g, layout, c, t, diag) } }
+      if (layout.isCollapsed(node)) {  // 2b: badge orbits the collapsed node, one dot per hidden depth.
+        val p = layout.pos(node)
+        collapsedBadge(g, p.x, p.y, layout.radiusOf(node) + BADGE_GAP, layout.hiddenDepth(node), t)
+      }
+      alphaMul = prev
+      node.head?.inputs?.forEach { it.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) } }
     }
   }
 
@@ -466,19 +488,28 @@ object EditorRenderer {
    */
   private fun drawSubject(g: GuiGraphicsExtractor, layout: EditorLayout, node: Node, p: EditorLayout.P, r: Float, t: Float) {
     val tp = layout.subjectTriPos(node)
-    val (ux, uy) = unit(p.x, p.y, tp.x, tp.y)
+    val rc = layout.pos(layout.root)
     val filled = node.triangle
+    // 2b: the subject lives off the mandala, so it eases/fades on its own — fading out and retracting
+    // into the node as it collapses (show: 1→0), in (0→1) on expand. Position lerps centre↔outside.
+    val prev = alphaMul
     if (filled != null) {
-      wire(g, p.x, p.y, tp.x, tp.y, ux, uy, ux, uy, ACCENT, t, false, fadeR = EditorLayout.TRI_NODE, originR = r)
-      zappyTriangle(g, tp.x, tp.y, EditorLayout.TRI_NODE, 0f, ACCENT, t, seed(node) + 3.0)
-      glyph(g, tp.x, tp.y, filled.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = filled)
+      val show = layout.subjectShow(node)
+      if (show < 0.01f) return
+      val sx = lerp(p.x, tp.x, show); val sy = lerp(p.y, tp.y, show)
+      alphaMul = prev * show
+      wire(g, p.x, p.y, sx, sy, rc.x, rc.y, ACCENT, t, false, fadeR = EditorLayout.TRI_NODE, originR = r)
+      zappyTriangle(g, sx, sy, EditorLayout.TRI_NODE, 0f, ACCENT, t, seed(node) + 3.0)
+      glyph(g, sx, sy, filled.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = filled)
+      alphaMul = prev
     } else {
       val appear = layout.subjectGhostAppear(node)
       if (appear < 0.01f) return
-      alphaMul = appear
-      wire(g, p.x, p.y, tp.x, tp.y, ux, uy, ux, uy, GHOST, t, false, fadeR = EditorLayout.TRI_NODE, originR = r)
-      zappyTriangle(g, tp.x, tp.y, EditorLayout.TRI_NODE, 0f, GHOST, t, seed(node) + 3.0)
-      alphaMul = 1f
+      val sx = lerp(p.x, tp.x, appear); val sy = lerp(p.y, tp.y, appear)
+      alphaMul = prev * appear
+      wire(g, p.x, p.y, sx, sy, rc.x, rc.y, GHOST, t, false, fadeR = EditorLayout.TRI_NODE, originR = r)
+      zappyTriangle(g, sx, sy, EditorLayout.TRI_NODE, 0f, GHOST, t, seed(node) + 3.0)
+      alphaMul = prev
     }
   }
 
@@ -603,7 +634,38 @@ object EditorRenderer {
     submit(g, mesh)
   }
 
+  /**
+   * 2b: [count] tiny zappy dots evenly spaced on an orbit of radius [orbitR] around ([cx],[cy]), the
+   * whole ring rotating with time [t]. One dot per hidden depth level marks a collapsed subtree; faded
+   * by the caller's [alphaMul]. No dots → nothing drawn (defensive; a collapsible node has ≥1).
+   */
+  private fun collapsedBadge(g: GuiGraphicsExtractor, cx: Float, cy: Float, orbitR: Float, count: Int, t: Float) {
+    if (count <= 0) return
+    val base = t * BADGE_SPEED
+    val mesh = ZappyMesh()
+    val h = BADGE_DOT_R
+    for (i in 0 until count) {
+      val a = base + TWO_PI * i / count
+      val dx = cx + orbitR * cos(a); val dy = cy + orbitR * sin(a)
+      // Crisp filled square (a tiny circle wobbles at this size), spun by its orbit angle so it floats.
+      val ca = cos(a); val sa = sin(a)
+      fun corner(ox: Float, oy: Float) = (dx + (ox * ca - oy * sa)) to (dy + (ox * sa + oy * ca))
+      val (ax, ay) = corner(-h, -h); val (bx, by) = corner(h, -h)
+      val (px, py) = corner(h, h); val (qx, qy) = corner(-h, h)
+      mesh.quad(ax, ay, bx, by, px, py, qx, qy, FAINT)
+    }
+    submit(g, mesh)
+  }
+
   // ── zappy shape helpers (ST7) ──────────────────────────────────────────────
+
+  /** A thin straight zappy line in the *current* pose space — used for the screen-space comment leader
+   *  (1.8), drawn after the camera pose is popped so it stays a constant size. */
+  fun overlayLine(g: GuiGraphicsExtractor, x0: Float, y0: Float, x1: Float, y1: Float, color: Int) {
+    val mesh = ZappyMesh()
+    Zappy.drawLineSeq(mesh, floatArrayOf(x0, y0, x1, y1), 1f, color)
+    submit(g, mesh)
+  }
 
   /** Hand one frame's [mesh] to the GUI as a world-space [ZappyElement] (camera baked into the pose). */
   private fun submit(g: GuiGraphicsExtractor, mesh: ZappyMesh) {

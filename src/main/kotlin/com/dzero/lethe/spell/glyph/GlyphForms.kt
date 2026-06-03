@@ -5,8 +5,8 @@ package com.dzero.lethe.spell.glyph
  * normalized to a [GlyphForm] and matched here. Kept server-reusable (no client deps) so
  * recognition can move server-side for anti-cheat later (M7).
  *
- * The digit/sign/point glyphs (`val_0`..`val_9`, `val_neg`, `val_dot`) and the `if_*` conditions are
- * formless here for now (digit forms land with 3.0 subtask 3). Forms are hand-authored single
+ * The digit/sign/point glyphs (`val_0`..`val_9`, `val_neg`, `val_dot`) and the `if_*` conditions
+ * are formless here for now (digit forms land with 3.0 subtask 3). Forms are hand-authored single
  * strokes; see docs/spell-editor.md §8a for the move encoding.
  */
 object GlyphForms {
@@ -25,6 +25,7 @@ object GlyphForms {
           // VALUE — arithmetic operators and accessors. `mul` has no form yet.
           "lethe:plus" to GlyphForm.parse("88ea00"),
           "lethe:minus" to GlyphForm.parse("488ea00"),
+          "lethe:mul" to GlyphForm.parse("4400cc"),
           "lethe:div" to GlyphForm.parse("4400cc6"),
           "lethe:get_entity_xyz" to GlyphForm.parse("5e2b"),
           "lethe:get_entity_view_direction" to GlyphForm.parse("06ae2006"),

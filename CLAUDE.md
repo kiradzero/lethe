@@ -90,14 +90,25 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   triangle holding the glyph; accessor subject → triangle **outside** the node (the root no longer has a
   central triangle). Effect-ring glyphs face centre; a `NumberNode`'s digits sit on an even ring, upright
   (`numberRingR`). **Wires connect glyph centre→centre, dashed, alpha fading within each end's circumradius**
-  (`dashFade`; containers are indicators only). Text-label fallback for formless glyphs; validation tint),
-  `EditorLayout` (grid-standardized: `K=32`, `CELL=6.25`, radii = integer cells, centres snap on
-  drag-release (`snapToGrid`); rigid subtree drag + ghosts + `effectAnchor` + `subjectTriPos` + `dropTargetAt`),
-  `Camera` (scroll=zoom@cursor, MMB-drag=pan), `GridRenderer` (zoom-revealed dots), `DropTarget`
-  (incl. `NumberCircle`), `Pane` (legacy palette, debug). Stroke capture: zoom in over a sub-region →
-  LMB-drag snaps to 16-neighbour moves → a `GlyphForm` → on release `GlyphForms.match`→glyph→role-gated
-  `place()` (a drawn digit creates/extends a `NumberNode`). `SpellEditorScreen` logs each committed stroke's
-  code (logger `LetheGlyphForm`) as a glyph-authoring aid.
+  (`dashFade`; containers are indicators only). Bowed wires (3b: chord-perpendicular bow ∝ angular
+  separation). Collapsed node/effect (2b) draws a rotating-square badge, one per hidden depth; `overlayLine`
+  = screen-space leader for comment boxes. Text-label fallback for formless glyphs; validation tint),
+  `SpellLayout` (model source set — **pure deterministic radial mandala**: `graph → form`; lays out only the
+  argument subtrees per effect within its angular slice, adaptive per-slice ring radius (option C) so no
+  overlap; root+effects fixed by `EditorLayout`. Headless-proved by `/lethe layouttest`. Takes an
+  `isCollapsed` predicate (2b)), `EditorLayout` (**eases** current positions toward `SpellLayout` targets each
+  `tick` — no node dragging; `K=32`, `CELL=6.25`; `effectAnchor`/`subjectTriPos`/`dropTargetAt`; appear/fade
+  + retract-to-parent on collapse; `isVisible`/`isFading`/`hiddenDepth`/`toggleCollapse`; `rotation` is the
+  one manual override), `TreePanel` (1.7 collapsible/width-resizable left tree: rows = effects→nodes→subjects,
+  fold arrows, RMB row = delete (2c), select↔canvas sync), `EditorPrefs` (tree fold/width persist across
+  spells), `Camera` (scroll=zoom@cursor, MMB-drag=pan), `GridRenderer` (zoom-revealed dots), `DropTarget`
+  (incl. `NumberCircle`), `Pane` (legacy palette, debug). **Comments (1.8):** notes pinned to a graph element
+  (node/effect/subject) via the layout anchor; one per target; badge on each, editable box only for the
+  selected one (popped radially outward, leader line, max-width-only), **C** to create/edit on the selection,
+  "notes: all" toggle; persisted in `EditorDraft` by structural path. Stroke capture: zoom in over a
+  sub-region → LMB-drag snaps to 16-neighbour moves → a `GlyphForm` → on release `GlyphForms.match`→glyph→
+  role-gated `place()` (a drawn digit creates/extends a `NumberNode`). `SpellEditorScreen` logs each committed
+  stroke's code (logger `LetheGlyphForm`) as a glyph-authoring aid.
 - Commands: `/cast` (player-only), `/inspect` (anywhere), `/lethe …` in `command/SpellCommands` +
   `command/LexiconCommands` — both on the **SilkMC `command{}` DSL** (`literalText` output, self-registering).
 
@@ -121,16 +132,25 @@ SilkMC C2S `submitSpell` → server re-compile/re-gate/cast/store using `net/Let
 Glyph-drawing system + rendering overhaul (ST5–ST8) — done. Forms are Hex-style zappy double-lines,
 grid standardized (`K=32`, `CELL=6.25`).
 
-**Editor redesign (branch `editor-redesign-targets-numbers`, spec items below) — 1.1/1.2/3.0 done:**
+**Editor redesign (branch `editor-comment-glyph`, spec items below) — 1.1/1.2/3.0/1.7/1.9/2b/2c/1.8 done:**
 - **1.1** effects take their target as an argument; root no longer holds a target (synthetic `lethe:spell`
   head; ≥1 effect required); `GlyphType/Role.TARGET` removed; `Expr.Targets`; `CompiledTarget` gone.
 - **1.2** triangles render **outside** as ghost triangles (ENTITY = triangle); wires center→center dashed
   with circumradius fade; dead root subject triangle removed.
 - **3.0** per-digit numbers (`val_0..9`/`val_neg`/`val_dot` drawn into a `number` circle, folded to one
   literal; `NumberNode` digits on a ring). Old `val_1/5/10` removed; accessors renamed `get_entity_*`.
-- Pending: **1.6** shapes render, **1.7/1.9/2.0** left tree panel + errors-in-tree, **1.8** comment glyph.
-  Formless glyphs (text fallback): `single`, `mul`, `get_entity_health`, `get_entity_max_health`.
-- **Next: remove the `Pane` palette.** Editor tuning constants live inline in the source.
+- **Mandala auto-layout** — `SpellLayout` pure radial Reingold–Tilford (`graph → form`, no dragging);
+  `EditorLayout` eases toward it; bowed wires + node appear/fade. Headless `/lethe layouttest`.
+- **1.7/1.9** left `TreePanel` (collapsible/width-resizable; rows effects→nodes→subjects; select↔canvas sync;
+  prefs in `EditorPrefs`). **2b** collapse=hide (tree arrow / re-click selected node; subtree dropped from
+  layout → mandala shrinks; ease+fade retract; rotating badge = hidden depth). **2c** RMB tree row delete
+  (shared `deleteTarget`). **1.8** node-anchored comments (one per element; badge + on-select box; "show all";
+  persisted by path).
+- Pending: **1.6** shapes render, **2.0** errors-in-tree (parked design: reuse the comment anchor — structural
+  diagnostics `missingSubjects`/`emptySlots`→owner node mark; typed `CompileError`s lack node identity so stay
+  a list for now), then **#4** errors-as-node-badges. Formless glyphs (text fallback): `single`,
+  `get_entity_health`, `get_entity_max_health` (`mul` now has a form).
+- **Cleanup pending: remove the `Pane` palette.** Editor tuning constants live inline in the source.
 
 Conventions: commands on the **SilkMC `command{}` DSL** + `literalText`, self-registering (`SpellCommands`/
 `LexiconCommands`); `/lethe unlock` suggests short names. Library decisions in ROADMAP.md — don't re-audit.
@@ -139,7 +159,8 @@ Glyph names are a **coding convention only** (no lint): `effect_`, `get_`, `bloc
 (effects) and a `number` circle (digits) are the multi-glyph containers.
 
 `/lethe` subcommands: `unlock <glyph>|all`, `reset`, `lexicon`, `formtest` (proves `GlyphForms`: self/
-reverse-match + no collisions), `editortest` (gamemaster-gated). `spell/lexicon/Lexicon` is a 26.x codec
+reverse-match + no collisions), `layouttest` (proves `SpellLayout`: all nodes/ghosts placed, depths=BFS,
+distinct positions, 12-effect stress = no overlap), `editortest` (gamemaster-gated). `spell/lexicon/Lexicon` is a 26.x codec
 `SavedData` in `server.overworld().dataStorage` holding the per-world unlocked glyph-id set; `/cast` gates on
 the parsed `SigilNode` *after* compile (unknown-glyph/arity errors report first; folded technical glyphs
 still gated). Editor spec in docs/spell-editor.md (rewritten to as-built after the 1.1/1.2/3.0 redesign):

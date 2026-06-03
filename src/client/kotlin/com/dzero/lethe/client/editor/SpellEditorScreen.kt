@@ -25,6 +25,8 @@ import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
 import net.minecraft.client.gui.navigation.ScreenRectangle
 import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.input.CharacterEvent
+import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
 import org.joml.Matrix3x2f
@@ -51,9 +53,14 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private val paletteLabels: List<String> = palette.map { short(it.id) }
   private lateinit var pane: Pane
 
+  // Left spell-tree panel (1.7); debug glyph palette [pane] moves to the right.
+  private val treePanel = TreePanel()
+  private var resizingTree = false
+  // Selected tree target (a GlyphInstance effect or a Node), by identity; synced both ways (1.9).
+  private var selectedTreeTarget: Any? = null
+
   private val camera = Camera()
   private var held: GlyphDef? = null
-  private var dragNode: Node? = null
 
   // Commit gesture (item 4): a 2-node confirm stroke over the ready arc; fills as drawn, cancels if
   // short.
@@ -72,12 +79,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private val strokeCells = mutableListOf<Pair<Int, Int>>()
   private val drawnEdges = mutableSetOf<Pair<Pair<Int, Int>, Pair<Int, Int>>>()
   private var strokeTarget: DropTarget? = null
-  private var strokeFree = false // item 1: stroke is an inert annotation, not a glyph
-  private val annotations =
-      mutableListOf<List<Pair<Int, Int>>>() // committed free strokes (grid cells, y-down)
-  private val ANNOT = 0xAA9BA7C0.toInt() // dim "comment" ink, distinct from glyph ink
-  private val ANNOT_W_OUTER = 2.4f
-  private val ANNOT_W_INNER = 0.9f
   private val snapR = GridRenderer.SPACING * 0.32f // tight dead zones so knight moves register
   private val maxStrokeCells = 64 // cap to stop cyclic junk strokes (e.g. 136136…)
   private val STROKE = 0xFFFFE08A.toInt()
@@ -107,16 +108,39 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       false // first init() builds/loads; later inits (resize) keep tree + positions
   private var committed = false // commit deletes the draft instead of saving it
 
+  // Comments (item 1.8): notes pinned to a graph element (a node, an effect, or a subject) — the
+  // anchor rides reflow/zoom/collapse via the layout. One per target. A note badge marks every
+  // commented element; the text box shows only for the *selected* one. Press C with a selection to
+  // create/edit. Drawn at a fixed screen size regardless of zoom.
+  private class Comment(val target: Any, var text: String = "") {
+    var caret: Int = text.length // edit position, index into [text]
+  }
+
+  // One wrapped display line: its rendered text + the raw [Comment.text] index of its first char,
+  // so the caret can map between text offset and screen position.
+  private class WLine(val text: String, val start: Int)
+
+  private val comments = java.util.IdentityHashMap<Any, Comment>()
+  private var focusedComment: Comment? = null
+  private var showAllComments = false // "show all" toggle: draw every shown element's note, not just the selected one
+  private val COMMENT_W = 120 // *max* box width (screen px); a short note shrinks to fit (no min, just a tiny floor)
+  private val COMMENT_MIN = 12 // tiny floor so an empty/short box stays visible & clickable
+  private val COMMENT_PAD = 4
+  private var lastMx = 0f // last cursor position (screen), tracked for the C keybind
+  private var lastMy = 0f
+  private var swallowNextChar = false // eat the 'c' charTyped that follows the create keybind
+
   override fun isPauseScreen(): Boolean = false
 
   override fun init() {
-    pane = Pane(6f, 6f, 92f)
+    pane = Pane(width - 98f, 6f, 92f) // debug palette docked right (1.7: left is the tree panel)
     if (initialized) return
     initialized = true
     layout = EditorLayout(tree, width / 2f, height * 0.6f)
-    EditorDraft.load(tree, layout, camera)?.let {
-      annotations.addAll(it)
-    } // resume the saved draft (item 5)
+    EditorDraft.load(tree, layout, camera)?.forEach { (target, text) -> comments[target] = Comment(target, text) }
+    val prefs = EditorPrefs.load() // tree panel fold/width persist across spells (1.7)
+    treePanel.folded = prefs.treeFolded
+    treePanel.width = prefs.treeWidth.coerceIn(TreePanel.MIN_W, TreePanel.MAX_W)
     diag = tree.validate()
   }
 
@@ -124,8 +148,9 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
    * Save the in-progress draft on close, or drop it once committed / when there's nothing to keep.
    */
   override fun onClose() {
+    EditorPrefs.save(treePanel.folded, treePanel.width) // remember the tree panel layout (1.7)
     if (committed || !hasContent()) EditorDraft.clear()
-    else EditorDraft.capture(tree, layout, annotations, camera)
+    else EditorDraft.capture(tree, layout, comments.filterValues { it.text.isNotEmpty() }.mapValues { it.value.text }, camera)
     super.onClose()
   }
 
@@ -133,7 +158,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       tree.glyphs.isNotEmpty() ||
           tree.embed != null ||
           tree.spellConditions.isNotEmpty() ||
-          annotations.isNotEmpty()
+          comments.isNotEmpty()
 
   override fun extractRenderState(
       g: GuiGraphicsExtractor,
@@ -142,6 +167,8 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       partialTick: Float,
   ) {
     super.extractRenderState(g, mouseX, mouseY, partialTick)
+    lastMx = mouseX.toFloat()
+    lastMy = mouseY.toFloat()
 
     val t = (System.currentTimeMillis() % 100_000L) / 1000f
     val dt =
@@ -163,10 +190,11 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     pose.pushMatrix()
     pose.translate(camera.panX, camera.panY)
     pose.scale(camera.scale)
-    EditorRenderer.draw(g, layout, t, diag, dragNode != null, camera.wobble(), dt)
+    EditorRenderer.draw(g, layout, t, diag, false, camera.wobble(), dt)
     pose.popMatrix()
 
-    drawAnnotations(g, t)
+    drawComments(g, t)
+    drawShowAllButton(g)
     drawStroke(g, mouseX, mouseY, t)
     drawCommitLine(g, mouseX, mouseY, t)
 
@@ -174,6 +202,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val selected = held?.let { palette.indexOf(it) } ?: -1
     pane.draw(g, paletteLabels, selected, hovered)
 
+    treePanel.draw(g, height, buildTreeRows())
     drawErrors(g)
     held?.let {
       g.textRenderer()
@@ -182,37 +211,220 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   }
 
   /**
-   * Committed free annotations (item 1) — inert zappy double-lines in a dim comment ink, projected
-   * from grid to screen space so they pan/zoom with the canvas.
+   * Comments (item 1.8): a note badge on every commented graph element; the editable text box only for
+   * the *selected* one, popped radially outward from the root so it reaches into the mandala's sparser
+   * outer space, clamped on-screen. Drawn at a fixed screen size regardless of zoom.
    */
-  private fun drawAnnotations(g: GuiGraphicsExtractor, t: Float) {
-    if (annotations.isEmpty()) return
-    val mesh = ZappyMesh()
-    for (cells in annotations) {
-      val bare = FloatArray(cells.size * 2)
-      cells.forEachIndexed { i, (gi, gj) ->
-        bare[i * 2] = camera.toScreenX(gi * GridRenderer.SPACING)
-        bare[i * 2 + 1] = camera.toScreenY(gj * GridRenderer.SPACING)
-      }
-      val pts =
-          Zappy.makeZappy(
-              bare,
-              variance = STROKE_VARIANCE,
-              seed = (cells.hashCode() % 1000).toDouble(),
-              time = t,
-          )
-      Zappy.drawLineSeq(mesh, pts, ANNOT_W_OUTER, ANNOT)
-      Zappy.drawLineSeq(mesh, pts, ANNOT_W_INNER, Zappy.screen(ANNOT))
+  private fun drawComments(g: GuiGraphicsExtractor, t: Float) {
+    for ((target, c) in comments) {
+      if (!anchorShown(target)) continue // hidden by a collapse (or detached): no badge/box
+      val (sx, sy, rim) = anchorScreen(target) ?: continue
+      if (showAllComments || target === selectedTreeTarget) drawCommentBox(g, sx, sy, rim, c, t)
+      else drawCommentBadge(g, sx, sy, rim)
     }
-    g.guiRenderState.addGuiElement(
-        ZappyElement(
-            mesh.verts(),
-            mesh.colors(),
-            Matrix3x2f(g.pose()),
-            ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()),
-            null,
-        )
-    )
+  }
+
+  /** Drawn box width: the widest wrapped line plus padding, capped at [COMMENT_W] (max), floored small. */
+  private fun commentWidth(lines: List<WLine>): Int =
+      (lines.maxOf { font.width(it.text) } + COMMENT_PAD * 2).coerceIn(COMMENT_MIN, COMMENT_W)
+
+  private fun drawCommentBox(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, c: Comment, t: Float) {
+    val focused = c === focusedComment
+    val empty = c.text.isEmpty()
+    val lines = layoutComment(c.text)
+    val w = commentWidth(lines)
+    val h = COMMENT_PAD * 2 + lines.size * font.lineHeight
+    val (x, y) = commentBoxXY(sx, sy, rim, w, h)
+    val border = if (focused) 0xFFE0C060.toInt() else 0xFF6A6A78.toInt()
+    // Leader: a thin screen-space zappy line from the anchor's outward rim to the box's near edge.
+    val (dx, dy) = outward(sx, sy)
+    val rimX = sx + dx * rim; val rimY = sy + dy * rim
+    val nearX = if (dx >= 0f) x.toFloat() else (x + w).toFloat()
+    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), 0xFF6A6A78.toInt())
+    g.fill(x, y, x + w, y + h, 0xE0141420.toInt())
+    g.outline(x, y, w, h, border) // outline is (x,y,width,height), unlike fill's (x1,y1,x2,y2)
+    if (empty && !focused) {
+      g.textRenderer().accept(TextAlignment.LEFT, x + COMMENT_PAD, y + COMMENT_PAD, Component.literal("…").withColor(0x66FFFFFF))
+    } else {
+      lines.forEachIndexed { i, line ->
+        g.textRenderer().accept(
+            TextAlignment.LEFT, x + COMMENT_PAD, y + COMMENT_PAD + i * font.lineHeight,
+            Component.literal(line.text).withColor(0xFFD8D2C8.toInt()))
+      }
+    }
+    if (focused && ((t * 2f).toLong() % 2L == 0L)) { // blinking caret (~0.5 s on/off)
+      val (li, col) = caretPos(lines, c.caret)
+      val cx = x + COMMENT_PAD + font.width(lines[li].text.substring(0, col))
+      val cy = y + COMMENT_PAD + li * font.lineHeight
+      g.fill(cx, cy, cx + 1, cy + font.lineHeight, 0xFFE0C060.toInt())
+    }
+  }
+
+  /**
+   * A note marker just beyond the collapse-dot orbit at the anchor's outward rim point: a gold chip
+   * (static + distinct colour) so it reads apart from the faint rotating collapse squares (2b).
+   */
+  private fun drawCommentBadge(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float) {
+    val (dx, dy) = outward(sx, sy)
+    val bx = (sx + dx * (rim + 11f)).toInt(); val by = (sy + dy * (rim + 11f)).toInt()
+    g.fill(bx - 3, by - 3, bx + 3, by + 3, 0xFF3A3320.toInt()) // dark chip backing
+    g.fill(bx - 2, by - 2, bx + 2, by + 2, 0xFFE0C060.toInt()) // gold note mark
+  }
+
+  /** Unit direction from the root centre out through ([sx],[sy]) (screen space); (1,0) at the centre. */
+  private fun outward(sx: Float, sy: Float): Pair<Float, Float> {
+    val rcx = camera.toScreenX(layout.pos(tree).x); val rcy = camera.toScreenY(layout.pos(tree).y)
+    val dx = sx - rcx; val dy = sy - rcy
+    val len = hypot(dx, dy)
+    return if (len < 1e-3f) 1f to 0f else (dx / len) to (dy / len)
+  }
+
+  /** Screen position + screen-space rim radius of a commentable [target] (node/effect/subject), or null. */
+  private fun anchorScreen(target: Any): Triple<Float, Float, Float>? {
+    val (wx, wy, rimW) = when (target) {
+      is Node -> { if (target === tree) return null; val p = layout.pos(target); Triple(p.x, p.y, layout.radiusOf(target)) }
+      is GlyphInstance -> {
+        val ei = tree.glyphs.indexOf(target)
+        if (ei >= 0) { val p = layout.effectAnchor(tree, layout.pos(tree), ei); Triple(p.x, p.y, 3f * EditorLayout.CELL) }
+        else {
+          val owner = layout.allNodes().firstOrNull { it.triangle === target } ?: return null
+          val tp = layout.subjectTriPos(owner); Triple(tp.x, tp.y, EditorLayout.TRI_NODE)
+        }
+      }
+      else -> return null
+    }
+    return Triple(camera.toScreenX(wx), camera.toScreenY(wy), rimW * camera.scale)
+  }
+
+  /** Top-left of a [w]×[h] comment box: popped radially outward from the anchor, clamped to the screen. */
+  private fun commentBoxXY(sx: Float, sy: Float, rim: Float, w: Int, h: Int): Pair<Int, Int> {
+    val (dx, dy) = outward(sx, sy)
+    val gap = rim + 10f
+    val ax = sx + dx * gap; val ay = sy + dy * gap
+    val x = (if (dx >= 0f) ax else ax - w).coerceIn(2f, (width - w - 2).toFloat())
+    val y = (ay - h / 2f).coerceIn(2f, (height - h - 2).toFloat())
+    return x.toInt() to y.toInt()
+  }
+
+  /** Whether [target]'s anchor is currently on the canvas (not hidden by a collapse, not detached). */
+  private fun anchorShown(target: Any): Boolean = when (target) {
+    is Node -> target !== tree && layout.isVisible(target)
+    is GlyphInstance ->
+        if (tree.glyphs.contains(target)) true // an effect is always shown
+        else layout.allNodes().firstOrNull { it.triangle === target }
+            ?.let { layout.isVisible(it) && !layout.isCollapsed(it) } ?: false
+    else -> false
+  }
+
+  /**
+   * Greedy word-wrap of [text] to the comment box's inner width, tracking each display line's raw
+   * start index. Honours explicit newlines (incl. a trailing blank line); a word wider than the box
+   * is hard-broken by characters. Empty text yields a single empty line at index 0.
+   */
+  private fun layoutComment(text: String): List<WLine> {
+    val inner = COMMENT_W - COMMENT_PAD * 2
+    val out = mutableListOf<WLine>()
+    var paraStart = 0
+    while (true) {
+      val nl = text.indexOf('\n', paraStart)
+      val end = if (nl < 0) text.length else nl
+      layoutParagraph(text, paraStart, end, inner, out)
+      if (nl < 0) break
+      paraStart = nl + 1
+    }
+    if (out.isEmpty()) out += WLine("", 0)
+    return out
+  }
+
+  /** Wrap one newline-free run [start, end) of [text] into [out], collapsing runs of spaces. */
+  private fun layoutParagraph(text: String, start: Int, end: Int, inner: Int, out: MutableList<WLine>) {
+    val before = out.size
+    var line = StringBuilder()
+    var lineStart = -1
+    fun flush() {
+      if (lineStart >= 0) {
+        out += WLine(line.toString(), lineStart)
+        line = StringBuilder()
+        lineStart = -1
+      }
+    }
+    var k = start
+    while (k < end) {
+      if (text[k] == ' ') { k++; continue } // collapse/skip leading & inter-word spaces
+      val ws = k
+      while (k < end && text[k] != ' ') k++
+      val word = text.substring(ws, k)
+      val cand = if (line.isEmpty()) word else "$line $word"
+      if (font.width(cand) <= inner) {
+        if (lineStart < 0) lineStart = ws
+        line = StringBuilder(cand)
+      } else {
+        flush()
+        var w = word
+        var wpos = ws
+        while (font.width(w) > inner) { // hard-break an over-wide word by characters
+          var cut = 1
+          while (cut < w.length && font.width(w.substring(0, cut + 1)) <= inner) cut++
+          out += WLine(w.substring(0, cut), wpos)
+          w = w.substring(cut)
+          wpos += cut
+        }
+        lineStart = wpos
+        line = StringBuilder(w)
+      }
+    }
+    flush()
+    if (out.size == before) out += WLine("", start) // a blank paragraph is one empty line
+  }
+
+  /** The comment box under screen point [mx],[my]. Only the focusable box (the selected element's) is
+   *  hittable; in show-all mode the other boxes are read-only and fall through. */
+  private fun commentAt(mx: Float, my: Float): Comment? {
+    val sel = selectedTreeTarget ?: return null
+    val c = comments[sel] ?: return null
+    val a = anchorScreen(sel) ?: return null
+    val lines = layoutComment(c.text)
+    val w = commentWidth(lines)
+    val h = COMMENT_PAD * 2 + lines.size * font.lineHeight
+    val (x, y) = commentBoxXY(a.first, a.second, a.third, w, h)
+    return if (mx >= x && mx <= x + w && my >= y && my <= y + h) c else null
+  }
+
+  // ── "show all" notes toggle (1.8) ─────────────────────────────────────────────
+  private fun showAllBtnRect(): IntArray { val w = 58; val h = 14; return intArrayOf(width - w - 6, height - h - 6, w, h) }
+
+  private fun drawShowAllButton(g: GuiGraphicsExtractor) {
+    if (comments.isEmpty()) return // nothing to show all of
+    val (x, y, w, h) = showAllBtnRect()
+    val on = showAllComments
+    g.fill(x, y, x + w, y + h, if (on) 0xE0322A14.toInt() else 0xC0141420.toInt())
+    g.outline(x, y, w, h, if (on) 0xFFE0C060.toInt() else 0xFF6A6A78.toInt())
+    g.textRenderer().accept(
+        TextAlignment.LEFT, x + 5, y + 3,
+        Component.literal("notes: ${if (on) "all" else "sel"}").withColor(if (on) 0xFFE0C060.toInt() else 0xFFAAB0C0.toInt()))
+  }
+
+  private fun showAllButtonAt(mx: Float, my: Float): Boolean {
+    if (comments.isEmpty()) return false
+    val (x, y, w, h) = showAllBtnRect()
+    return mx >= x && mx <= x + w && my >= y && my <= y + h
+  }
+
+  /** Blur the focused comment; an empty one is discarded (no badge for a note with no text). */
+  private fun blurComment() {
+    focusedComment?.let { if (it.text.isEmpty()) comments.remove(it.target) }
+    focusedComment = null
+  }
+
+  /** Whether [target] can hold a comment (any selectable graph element — not the root). */
+  private fun commentable(target: Any?): Boolean = target != null && anchorScreen(target) != null
+
+  /** Map caret offset [ci] to a (displayLineIndex, columnWithinLine) over wrapped [lines]. */
+  private fun caretPos(lines: List<WLine>, ci: Int): Pair<Int, Int> {
+    var idx = 0
+    for (j in lines.indices) if (lines[j].start <= ci) idx = j else break
+    val col = (ci - lines[idx].start).coerceIn(0, lines[idx].text.length)
+    return idx to col
   }
 
   /**
@@ -304,6 +516,114 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   /**
    * Live error list (bottom-left, capped) — the rich expected/got/empty feedback from validation.
    */
+  // ── tree panel (1.7) ─────────────────────────────────────────────────────────
+
+  /** One flattened tree entry; [target] is a GlyphInstance (effect/subject) or a Node. [owner] is the
+   *  node a subject triangle hangs off (for positioning it), null otherwise. */
+  private class TreeEntry(val target: Any, val owner: Node?, val depth: Int, val hasChildren: Boolean, val collapsed: Boolean, val label: String)
+
+  /** Flatten the spell into indented entries: root is excluded, so effects are the top level. A node's
+   *  children are its filled input-slot nodes **plus its subject triangle**, so accessor subjects
+   *  (e.g. `get_entity_view_direction`'s `self`) show up too. */
+  private fun buildTree(): List<TreeEntry> {
+    val out = mutableListOf<TreeEntry>()
+    tree.glyphs.forEach { emitEntry(out, it, null, 0) }
+    return out
+  }
+
+  private fun emitEntry(out: MutableList<TreeEntry>, target: Any, owner: Node?, depth: Int) {
+    val kids = childTargets(target)
+    val collapsed = layout.isCollapsed(target)
+    out += TreeEntry(target, owner, depth, kids.isNotEmpty(), collapsed, labelOf(target))
+    if (collapsed) return // 2b: hide descendant rows of a collapsed target
+    val parent = target as? Node // only a node owns a subject; passed down for subject positioning
+    kids.forEach { emitEntry(out, it, parent, depth + 1) }
+  }
+
+  /** Tree children of an entry: its filled input-slot nodes, plus a node's subject glyph. */
+  private fun childTargets(target: Any): List<Any> = when (target) {
+    is NumberNode -> emptyList()
+    is Node -> (target.head?.inputs?.mapNotNull { it.child } ?: emptyList()) + listOfNotNull(target.triangle)
+    is GlyphInstance -> target.inputs.mapNotNull { it.child }
+    else -> emptyList()
+  }
+
+  // Placeholder labels; a translatable display-name layer (self → "Mind's Reflection", …) lands later.
+  private fun labelOf(target: Any): String = when (target) {
+    is NumberNode -> "number"
+    is Node -> target.head?.let { short(it.id) } ?: "?"
+    is GlyphInstance -> short(target.id)
+    else -> "?"
+  }
+
+  /** Render rows for the panel, marking the selected entry. */
+  private fun buildTreeRows(): List<TreeRow> =
+      buildTree().map { TreeRow(it.depth, it.hasChildren, it.collapsed, it.label, selected = it.target === selectedTreeTarget) }
+
+  /** Canvas position of a tree entry: an effect's ring anchor, a subject triangle, or a node's centre. */
+  private fun treeTargetPos(entry: TreeEntry): EditorLayout.P? = when (val target = entry.target) {
+    is GlyphInstance -> {
+      val i = tree.glyphs.indexOf(target)
+      if (i >= 0) layout.effectAnchor(tree, layout.pos(tree), i) else entry.owner?.let { layout.subjectTriPos(it) }
+    }
+    is Node -> layout.pos(target)
+    else -> null
+  }
+
+  /** The tree target under a canvas point (canvas→tree sync), or null. */
+  private fun canvasTreeTarget(wx: Float, wy: Float): Any? {
+    when (val hit = layout.glyphAt(wx, wy)) {
+      is GlyphHit.EffectGlyph -> return tree.glyphs.getOrNull(hit.index)
+      is GlyphHit.NodeHead -> return hit.node
+      is GlyphHit.NodeSubject -> return hit.node.triangle // select the subject entry itself
+      is GlyphHit.GapGlyph -> return null
+      null -> {}
+    }
+    return layout.nodeAt(wx, wy)?.takeIf { it !== tree } // root is excluded from the tree
+  }
+
+  /** Scroll the (unfolded) tree so the row for [target] is visible. */
+  private fun scrollTreeTo(target: Any) {
+    val rows = buildTree()
+    val i = rows.indexOfFirst { it.target === target }.takeIf { it >= 0 } ?: return
+    val rowY = i * TreePanel.ROW_H
+    val viewH = height - 2f * TreePanel.TOP - TreePanel.HEADER_H
+    if (rowY < treePanel.scroll) treePanel.scroll = rowY
+    else if (rowY + TreePanel.ROW_H > treePanel.scroll + viewH) treePanel.scroll = rowY + TreePanel.ROW_H - viewH
+    treePanel.scroll = treePanel.scroll.coerceIn(0f, treePanel.maxScroll(height, rows.size))
+  }
+
+  /** Tree-panel clicks: LMB chrome (unfold icon, header collapse, resize) + row select/fold (1.9/2b);
+   *  RMB on a row deletes it (2c). Returns true to swallow any click landing inside the panel. */
+  private fun handleTreeClick(mx: Float, my: Float, button: Int): Boolean {
+    val left = button == GLFW.GLFW_MOUSE_BUTTON_LEFT
+    if (left) {
+      if (treePanel.iconAt(mx, my)) { treePanel.folded = false; return true }
+      if (treePanel.headerAt(mx, my)) { treePanel.folded = true; return true }
+      if (treePanel.resizeAt(mx, my, height)) { resizingTree = true; return true }
+    }
+    if (!treePanel.contains(mx, my, height)) return false
+    val rows = buildTree()
+    val ri = treePanel.rowAt(mx, my, rows.size)
+    if (ri >= 0) {
+      val entry = rows[ri]
+      if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+        deleteTarget(entry.target, entry.owner) // RMB row delete (2c)
+      } else if (left) {
+        // Fold-arrow column toggles collapse (2b); elsewhere selects + glides the camera (1.9).
+        val ax = TreePanel.MARGIN + TreePanel.PAD + entry.depth * TreePanel.INDENT
+        if (entry.hasChildren && mx >= ax && mx < ax + TreePanel.ARROW_W) {
+          layout.toggleCollapse(entry.target) // fold/unfold; selection + scroll unchanged
+        } else {
+          blurComment() // switching selection blurs any open note
+          selectedTreeTarget = entry.target
+          treeTargetPos(entry)?.let { camera.centerOn(it.x, it.y, width / 2f, height / 2f) }
+        }
+      }
+    }
+    return true // swallow clicks inside the panel
+  }
+
   private fun drawErrors(g: GuiGraphicsExtractor) {
     val errors = diag.errors
     if (errors.isEmpty()) return
@@ -330,9 +650,74 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
             )
   }
 
+  override fun keyPressed(event: KeyEvent): Boolean {
+    val c = focusedComment
+    if (c != null) { // editing a comment captures navigation/edit keys (char input via charTyped)
+      when (event.key()) {
+        GLFW.GLFW_KEY_ESCAPE -> { blurComment(); return true }
+        GLFW.GLFW_KEY_BACKSPACE -> {
+          if (c.caret > 0) { c.text = c.text.removeRange(c.caret - 1, c.caret); c.caret-- }
+          return true
+        }
+        GLFW.GLFW_KEY_DELETE -> {
+          if (c.caret < c.text.length) c.text = c.text.removeRange(c.caret, c.caret + 1)
+          return true
+        }
+        GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> {
+          c.text = c.text.substring(0, c.caret) + "\n" + c.text.substring(c.caret); c.caret++
+          return true
+        }
+        GLFW.GLFW_KEY_LEFT -> { if (c.caret > 0) c.caret--; return true }
+        GLFW.GLFW_KEY_RIGHT -> { if (c.caret < c.text.length) c.caret++; return true }
+        GLFW.GLFW_KEY_HOME -> { c.caret = 0; return true }
+        GLFW.GLFW_KEY_END -> { c.caret = c.text.length; return true }
+      }
+      return super.keyPressed(event) // letters fall through to charTyped
+    }
+    // Esc deselects the current graph element before falling through to close the screen (1.8).
+    if (event.key() == GLFW.GLFW_KEY_ESCAPE && selectedTreeTarget != null) {
+      selectedTreeTarget = null
+      return true
+    }
+    // C attaches/edits a comment on the selected element; no (commentable) selection → ignored (1.8).
+    if (event.key() == GLFW.GLFW_KEY_C) {
+      val sel = selectedTreeTarget
+      if (commentable(sel)) {
+        focusedComment = comments.getOrPut(sel!!) { Comment(sel) }
+        focusedComment!!.caret = focusedComment!!.text.length
+        swallowNextChar = true // the matching 'c' char event would otherwise type into the box
+        return true
+      }
+    }
+    return super.keyPressed(event)
+  }
+
+  override fun charTyped(event: CharacterEvent): Boolean {
+    if (swallowNextChar) { swallowNextChar = false; return true }
+    val c = focusedComment ?: return super.charTyped(event)
+    val s = event.codepointAsString()
+    c.text = c.text.substring(0, c.caret) + s + c.text.substring(c.caret)
+    c.caret += s.length
+    return true
+  }
+
   override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
     val mx = event.x().toFloat()
     val my = event.y().toFloat()
+    if (handleTreeClick(mx, my, event.button())) return true // tree panel sits above the canvas
+    if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT && showAllButtonAt(mx, my)) {
+      showAllComments = !showAllComments
+      return true
+    }
+    // The selected element's comment box sits above the canvas: a click on it focuses it (LMB) and
+    // consumes; a click elsewhere blurs (discarding an empty note) and falls through to canvas handling.
+    val onComment = commentAt(mx, my)
+    if (onComment == null) blurComment()
+    else if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+      focusedComment = onComment
+      onComment.caret = onComment.text.length
+      return true
+    }
     when (event.button()) {
       GLFW.GLFW_MOUSE_BUTTON_LEFT -> {
         pane.rowAt(mx, my, palette.size)?.let { row ->
@@ -351,24 +736,31 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
           return true
         }
         if (beginCommit(wx, wy)) return true
-        // Zoomed in + inside a working sub-region → draw a glyph stroke (shadows node-drag here);
-        // on truly empty canvas → a free annotation stroke (item 1); over a bare circle → drag.
+        // Zoomed in + inside a working sub-region → draw a glyph stroke. Nodes are auto-placed now
+        // (no dragging); empty canvas no longer captures strokes (1.8: comments are C).
         if (camera.scale >= GridRenderer.ZOOM_MIN) {
           layout.dropTargetAt(wx, wy)?.let { target ->
             startStroke(wx, wy)
             strokeTarget = target
             return true
           }
-          if (layout.nodeAt(wx, wy) == null) {
-            startStroke(wx, wy)
-            strokeFree = true
-            return true
-          }
         }
-        layout.nodeAt(wx, wy)?.let {
-          dragNode = it
+        // Plain click on a circle/glyph selects it in the tree (canvas→tree); clicking an already-
+        // selected target that has children folds/unfolds it (2b — like a double-click). Never unfolds
+        // the panel.
+        val target = canvasTreeTarget(wx, wy)
+        if (target != null) {
+          if (target === selectedTreeTarget && childTargets(target).isNotEmpty()) layout.toggleCollapse(target)
+          else {
+            blurComment() // switching selection blurs any open note
+            selectedTreeTarget = target
+            if (!treePanel.folded) scrollTreeTo(target)
+          }
           return true
         }
+        // Click on empty canvas (nothing hit) deselects the current element (1.8).
+        blurComment()
+        selectedTreeTarget = null
       }
       GLFW.GLFW_MOUSE_BUTTON_MIDDLE -> return true // consume so the drag pans the camera
       GLFW.GLFW_MOUSE_BUTTON_RIGHT -> {
@@ -385,92 +777,70 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   /**
    * RMB delete (subtask 2): remove the glyph under the cursor, if any. Fires only on a drawn glyph
    * — never a bare circle or a ghost. A node's head takes its whole subtree; a subject clears that
-   * triangle; effect/gap glyphs drop from the root. Revalidates on success.
+   * triangle; effect glyphs drop from the root. The canvas-only gap glyphs (embed/activation) are
+   * handled inline; everything else goes through the shared [deleteTarget] (reused by the tree, 2c).
    */
-  private fun deleteAt(wx: Float, wy: Float): Boolean {
-    val hit = layout.glyphAt(wx, wy)
-    if (hit != null) {
-      // Capture the node circles this delete removes, so they can fade out (S5b) before vanishing.
-      val dyingRoots: List<Node> =
-          when (hit) {
-            is GlyphHit.EffectGlyph -> hit.root.glyphs[hit.index].inputs.mapNotNull { it.child }
-            is GlyphHit.GapGlyph -> emptyList()
-            is GlyphHit.NodeHead -> listOf(hit.node)
-            is GlyphHit.NodeSubject ->
-                hit.node.triangle?.inputs?.mapNotNull { it.child } ?: emptyList()
-          }
-      when (hit) {
-        is GlyphHit.EffectGlyph -> {
-          EditorRenderer.killGlyph(hit.root.glyphs[hit.index])
-          hit.root.glyphs.removeAt(hit.index)
+  private fun deleteAt(wx: Float, wy: Float): Boolean =
+      when (val hit = layout.glyphAt(wx, wy)) {
+        is GlyphHit.EffectGlyph -> deleteTarget(hit.root.glyphs[hit.index], null)
+        is GlyphHit.NodeHead -> deleteTarget(hit.node, null)
+        is GlyphHit.NodeSubject -> deleteTarget(hit.node.triangle ?: return false, hit.node)
+        is GlyphHit.GapGlyph -> { // root embed/activation slot — not in the tree
+          if (hit.activation) hit.root.activation = null
+          else { hit.root.embed?.let { EditorRenderer.killGlyph(it) }; hit.root.embed = null }
+          diag = tree.validate()
+          true
         }
-        is GlyphHit.GapGlyph ->
-            if (hit.activation) hit.root.activation = null
-            else {
-              hit.root.embed?.let { EditorRenderer.killGlyph(it) }
-              hit.root.embed = null
-            }
-        is GlyphHit.NodeHead -> tree.detach(hit.node) // whole node fades via its dying subtree
-        is GlyphHit.NodeSubject -> {
-          hit.node.triangle?.let { EditorRenderer.killGlyph(it) }
-          hit.node.triangle = null
-        }
+        null -> false
       }
-      dyingRoots.forEach { EditorRenderer.kill(it) }
-      diag = tree.validate()
-      return true
-    }
-    val ai = annotationAt(wx, wy)
-    if (ai >= 0) {
-      annotations.removeAt(ai)
-      return true
-    } // erase a free comment (not a glyph)
-    return false
-  }
 
   /**
-   * Index of the free annotation nearest world point [wx],[wy] within a small threshold, else -1.
+   * Remove a tree/canvas [target] — an effect [GlyphInstance], an argument [Node]/[NumberNode], or a
+   * subject [GlyphInstance] (whose [owner] node holds it). Reuses the fade-out ([EditorRenderer.kill])
+   * and ghost-retract ([EditorLayout.seedGhost]) animations, clears it from the selection, and
+   * revalidates. The root itself can't be deleted. Returns true if something was removed (2c).
    */
-  private fun annotationAt(wx: Float, wy: Float): Int {
-    val tol = GridRenderer.SPACING * 1.5f
-    var best = -1
-    var bestD = tol
-    annotations.forEachIndexed { idx, cells ->
-      for (i in 1 until cells.size) {
-        val (ax, ay) = cells[i - 1]
-        val (bx, by) = cells[i]
-        val d =
-            pointSegDist(
-                wx,
-                wy,
-                ax * GridRenderer.SPACING,
-                ay * GridRenderer.SPACING,
-                bx * GridRenderer.SPACING,
-                by * GridRenderer.SPACING,
-            )
-        if (d < bestD) {
-          bestD = d
-          best = idx
+  private fun deleteTarget(target: Any, owner: Node?): Boolean {
+    when {
+      target === tree -> return false
+      target is Node -> { // argument node / number circle held in a slot: detach, fade, seed its ghost
+        val slot = layout.slotHolding(target) // capture before detach cuts the link
+        val p = layout.pos(target)
+        tree.detach(target)
+        EditorRenderer.kill(target) // whole subtree fades via its retained links + positions
+        if (slot != null) {
+          layout.refresh() // the vacated slot is now a ghost target
+          layout.seedGhost(slot, p.x, p.y) // ghost eases out from where the node sat, not the centre
         }
       }
+      target is GlyphInstance -> {
+        val ei = tree.glyphs.indexOf(target)
+        if (ei >= 0) { // an effect on the root ring
+          target.inputs.mapNotNull { it.child }.forEach { EditorRenderer.kill(it) }
+          EditorRenderer.killGlyph(target)
+          tree.glyphs.removeAt(ei)
+        } else if (owner != null && owner.triangle === target) { // a subject triangle
+          target.inputs.mapNotNull { it.child }.forEach { EditorRenderer.kill(it) }
+          EditorRenderer.killGlyph(target)
+          owner.triangle = null
+        } else return false
+      }
+      else -> return false
     }
-    return best
+    pruneComments() // drop notes on the deleted element and any of its now-unreachable descendants
+    if (selectedTreeTarget === target) selectedTreeTarget = null
+    diag = tree.validate()
+    return true
   }
 
-  /** Distance from point P to segment AB. */
-  private fun pointSegDist(
-      px: Float,
-      py: Float,
-      ax: Float,
-      ay: Float,
-      bx: Float,
-      by: Float,
-  ): Float {
-    val dx = bx - ax
-    val dy = by - ay
-    val len2 = dx * dx + dy * dy
-    val t = if (len2 < 1e-6f) 0f else (((px - ax) * dx + (py - ay) * dy) / len2).coerceIn(0f, 1f)
-    return hypot(px - (ax + t * dx), py - (ay + t * dy))
+  /** Drop comments whose anchor is no longer reachable in the tree (after a delete). */
+  private fun pruneComments() {
+    if (comments.isEmpty()) return
+    val live = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+    layout.allNodes().forEach { n -> live.add(n); n.triangle?.let { live.add(it) } }
+    tree.glyphs.forEach { live.add(it) }
+    comments.keys.retainAll(live)
+    if (focusedComment?.let { it.target !in live } == true) focusedComment = null
   }
 
   /**
@@ -536,6 +906,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         target.root.addEffect(def.id)
         val i = target.root.glyphs.lastIndex
         val eff = target.root.glyphs[i]
+        layout.refresh() // the new effect's argument ghosts now have target positions
         val a = layout.effectAnchor(target.root, layout.pos(target.root), i)
         recenter(a.x, a.y, eff.inputs)
         eff
@@ -552,7 +923,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         null
       }
       is DropTarget.ValueSlot -> {
-        val ghost = layout.ghostPos(target.slot)
+        val ghost = layout.ghostPos(target.slot) // where the ghost sat — start the new node there
         if (isDigitGlyph(def.id)) {
           // First digit into a NUMBER slot creates a number circle (3.0); more digits append below.
           val num = target.slot.dropNumber(def.id)
@@ -561,6 +932,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         } else {
           val child = target.slot.drop(def.id)
           if (ghost != null) layout.seedAt(child, ghost.x, ghost.y)
+          layout.refresh() // the new child + its argument ghosts now have target positions
           val p = layout.pos(child)
           recenter(p.x, p.y, child.head?.inputs ?: emptyList())
           child.head
@@ -607,6 +979,12 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       scrollX: Double,
       scrollY: Double,
   ): Boolean {
+    if (treePanel.contains(mouseX.toFloat(), mouseY.toFloat(), height)) {
+      val rows = buildTreeRows().size
+      treePanel.scroll = (treePanel.scroll - scrollY.toFloat() * TreePanel.ROW_H * 2f)
+          .coerceIn(0f, treePanel.maxScroll(height, rows))
+      return true
+    }
     if (scrollY != 0.0) {
       camera.zoomAt(mouseX.toFloat(), mouseY.toFloat(), if (scrollY > 0) 1.1f else 1f / 1.1f)
       return true
@@ -615,6 +993,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   }
 
   override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
+    if (resizingTree) {
+      treePanel.width = (event.x().toFloat() - TreePanel.MARGIN).coerceIn(TreePanel.MIN_W, TreePanel.MAX_W)
+      return true
+    }
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
       camera.pan(dragX.toFloat(), dragY.toFloat())
       return true
@@ -623,34 +1005,23 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       updateCommit(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
     }
-    if (strokeTarget != null || strokeFree) {
+    if (strokeTarget != null) {
       appendStroke(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
     }
-    val node = dragNode ?: return super.mouseDragged(event, dragX, dragY)
-    layout.drag(
-        node,
-        dragX.toFloat() / camera.scale,
-        dragY.toFloat() / camera.scale,
-    ) // screen Δ → world Δ
-    return true
+    return super.mouseDragged(event, dragX, dragY)
   }
 
   override fun mouseReleased(event: MouseButtonEvent): Boolean {
+    if (resizingTree) { resizingTree = false; return true }
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
       if (committing) {
         finishCommit()
         return true
       }
-      if (strokeTarget != null || strokeFree) {
+      if (strokeTarget != null) {
         finalizeStroke()
         strokeTarget = null
-        strokeFree = false
-        return true
-      }
-      dragNode?.let {
-        layout.snapToGrid(it)
-        dragNode = null
         return true
       }
     }
@@ -700,13 +1071,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   }
 
   private fun finalizeStroke() {
-    if (strokeFree) {
-      if (strokeCells.size >= 2)
-          annotations += strokeCells.toList() // inert comment, no recognition
-      strokeCells.clear()
-      drawnEdges.clear()
-      return
-    }
     val anchor = strokeCells.lastOrNull()
     val form =
         if (strokeCells.size >= 2)
