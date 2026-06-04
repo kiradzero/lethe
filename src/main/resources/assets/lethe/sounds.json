@@ -1,0 +1,8 @@
+{
+  "add_segment": {
+    "subtitle": "subtitles.lethe.add_segment",
+    "sounds": [
+      "lethe:add_segment"
+    ]
+  }
+}

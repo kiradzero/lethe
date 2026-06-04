@@ -7,6 +7,7 @@ import com.dzero.lethe.item.ModItems
 import com.dzero.lethe.net.LethePackets
 import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.glyph.GlyphRegistry
+import com.dzero.lethe.spell.sound.ModSounds
 import net.fabricmc.api.ModInitializer
 
 object Lethe : ModInitializer {
@@ -16,6 +17,7 @@ object Lethe : ModInitializer {
     ModDataComponents.initialize()
     ModItems.initialize()
     ModAttributes.initialize()
+    ModSounds.initialize()
     GlyphRegistry.initialize()
     LethePackets.initialize()
     // silk commands self-register via their own registration callback; just build them here.

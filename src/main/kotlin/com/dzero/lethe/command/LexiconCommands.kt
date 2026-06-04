@@ -18,6 +18,7 @@ import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
+import com.dzero.lethe.spell.sound.GlyphTone
 import com.mojang.brigadier.arguments.StringArgumentType
 import net.minecraft.commands.CommandSourceStack
 import net.silkmc.silk.commands.command
@@ -50,6 +51,7 @@ object LexiconCommands {
       literal("editortest") { runs { editorTest(source) } }
       literal("formtest") { runs { formTest(source) } }
       literal("layouttest") { runs { layoutTest(source) } }
+      literal("soundtest") { runs { soundTest(source) } }
     }
   }
 
@@ -229,6 +231,80 @@ object LexiconCommands {
           val passed = checks.count { it.ok }
           text("$passed/${checks.size} passed") {
             color = if (passed == checks.size) GREEN else RED
+          }
+        }
+    source.sendSuccess({ msg }, false)
+  }
+
+  // Sound-core proof: GlyphTone is a pure (dir, radius) -> Note mapping. Assert every snap lands a
+  // pitch inside MC's [0.5, 2.0] clamp, on the just-intonation pentatonic grid, with degree rising
+  // monotonically in direction and deterministic output; then print the pitch table to eyeball the
+  // melody before any audio is wired.
+  private fun soundTest(source: CommandSourceStack) {
+    data class Check(val label: String, val ok: Boolean, val detail: String = "")
+    val checks = mutableListOf<Check>()
+    val tol = 1e-4
+
+    val radii = listOf(0.0, 1.0, 3.0, 4.0, 7.0, 12.0, 40.0)
+
+    // Allowed pitches: each register (a fifth apart, capped) over the pentatonic scale, plus the
+    // start tonic (lowest register's root in some key — already a subset of register 0).
+    val grid =
+        (0 until GlyphTone.REGISTERS).flatMap { reg ->
+          GlyphTone.PENTATONIC.map { GlyphTone.BASE * Math.pow(GlyphTone.REGISTER_STEP, reg.toDouble()) * it }
+        }
+    fun onGrid(p: Float) = grid.any { kotlin.math.abs(it - p) < tol }
+
+    var clampOk = true
+    var gridOk = true
+    var detOk = true
+    // Every direction, radius, and key must stay in-scale and in-clamp, and be deterministic.
+    for (shift in 0 until GlyphTone.PENTATONIC.size) for (dir in 0..15) for (r in radii) {
+      val n = GlyphTone.note(dir, r, shift)
+      if (n.pitch < 0.5f - tol || n.pitch > 2.0f + tol) clampOk = false
+      if (!onGrid(n.pitch)) gridOk = false
+      if (n != GlyphTone.note(dir, r, shift)) detOk = false
+    }
+    checks += Check("all pitches in [0.5, 2.0]", clampOk)
+    checks += Check("all pitches on the JI register grid", gridOk)
+    checks += Check("deterministic", detOk)
+
+    // Degree rises monotonically as direction sweeps CCW (contained register, base key).
+    val degrees = (0..15).map { GlyphTone.note(it, 0.0, 0).pitch }
+    checks += Check("degree monotonic in direction", degrees.zipWithNext().all { (a, b) -> b >= a - tol })
+
+    // The climb caps: a far stroke is exactly one fifth above the contained note, and a very long
+    // stroke is no higher than that (register saturates at REGISTERS-1).
+    var capOk = true
+    for (dir in 0..15) {
+      val near = GlyphTone.note(dir, 0.0).pitch
+      val far = GlyphTone.note(dir, GlyphTone.RING).pitch
+      val veryFar = GlyphTone.note(dir, 1000.0).pitch
+      if (kotlin.math.abs(far - GlyphTone.REGISTER_STEP.toFloat() * near) > tol) capOk = false
+      if (veryFar > far + tol) capOk = false
+    }
+    checks += Check("climb steps a fifth and caps", capOk)
+
+    val msg =
+        literalText("") {
+          text("Glyph tone tests") { color = GOLD }
+          newLine()
+          checks.forEach { c ->
+            text(if (c.ok) "  + " else "  x ") { color = if (c.ok) GREEN else RED }
+            text(c.label + if (c.detail.isNotEmpty()) "  (${c.detail})" else "")
+            newLine()
+          }
+          val passed = checks.count { it.ok }
+          text("$passed/${checks.size} passed") { color = if (passed == checks.size) GREEN else RED }
+          newLine()
+          // Pitch table (base key): one row per register, the 16 directions across.
+          text("pitch table (dir 0..15 across, register down, key 0):") { color = GOLD }
+          newLine()
+          for (reg in 0 until GlyphTone.REGISTERS) {
+            val r = reg * GlyphTone.RING
+            text("  r=%.0f  ".format(r))
+            text((0..15).joinToString(" ") { "%.2f".format(GlyphTone.note(it, r, 0).pitch) })
+            newLine()
           }
         }
     source.sendSuccess({ msg }, false)

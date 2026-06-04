@@ -20,8 +20,12 @@ import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
+import com.dzero.lethe.spell.sound.GlyphTone
+import com.dzero.lethe.spell.sound.ModSounds
 import kotlin.math.hypot
+import kotlin.random.Random
 import kotlin.math.roundToInt
+import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
 import net.minecraft.client.gui.navigation.ScreenRectangle
@@ -29,6 +33,7 @@ import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
+import net.minecraft.client.resources.sounds.SimpleSoundInstance
 import net.minecraft.network.chat.Component
 import org.joml.Matrix3x2f
 import org.lwjgl.glfw.GLFW
@@ -1226,17 +1231,32 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     if (strokeCells.size >= 2 && node == strokeCells[strokeCells.size - 2]) {
       strokeCells.removeAt(strokeCells.size - 1)
       drawnEdges.remove(edgeOf(node, last))
+      playTone(GlyphTone.start(toneRoot), volume = 0.12f) // soft low tone on backtrack/undo
       return
     }
     if (strokeCells.size > maxStrokeCells) return
     // form delta is y-up, so flip the y step.
-    if (GlyphForm.moveIndex(node.first - last.first, -(node.second - last.second)) == null) return
+    val dir = GlyphForm.moveIndex(node.first - last.first, -(node.second - last.second)) ?: return
     // Each line may be drawn once (revisiting a node is fine, retracing an edge isn't) — kills
     // 35713571….
     val edge = edgeOf(last, node)
     if (edge in drawnEdges) return
     drawnEdges += edge
     strokeCells += node
+    // per-snap tone (sound system): direction → degree, radius from origin → register
+    val origin = strokeCells.first()
+    val radius = hypot((node.first - origin.first).toDouble(), (node.second - origin.second).toDouble())
+    playTone(GlyphTone.note(dir, radius, toneRoot))
+  }
+
+  /** Key-drift (sound system): rotates the scale; advanced once per completed stroke. */
+  private var toneRoot = 0
+
+  private fun playTone(tone: GlyphTone.Note, volume: Float = 0.25f) {
+    val v = volume * (0.9f + Random.nextFloat() * 0.2f) // ±10% humanization so repeats aren't mechanical
+    Minecraft.getInstance()
+        .soundManager
+        .play(SimpleSoundInstance.forUI(ModSounds.ADD_SEGMENT, tone.pitch, v))
   }
 
   /** Canonical (order-independent) key for the undirected segment between two grid nodes. */
@@ -1248,6 +1268,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     strokeCells.clear()
     drawnEdges.clear()
     strokeCells += nearestNode(wx, wy)
+    playTone(GlyphTone.start(toneRoot)) // opening tonic on the start dot, in the current key
   }
 
   private fun finalizeStroke() {
@@ -1265,6 +1286,8 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val from = strokeCentroidWorld() // drawn pose centre (world), for the fly-in — before clearing
     strokeCells.clear()
     drawnEdges.clear()
+    // Key-drift: step by 2 (coprime with 5) so each new stroke lands in a different rotation.
+    toneRoot = (toneRoot + 2) % GlyphTone.PENTATONIC.size
     if (form != null && anchor != null) commitStroke(form, anchor, from)
   }
 
