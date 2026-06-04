@@ -111,6 +111,15 @@ object EditorRenderer {
   private const val WIRE_VARIANCE = 0.8f
   private const val WIRE_DASH = 5f      // dash length (world px) for connection curves
   private const val WIRE_GAP = 4f       // gap length between dashes
+
+  // Mana flow (subtask 3): a bright mote rides each wire from child → parent (toward the root), fading
+  // in at the child inradius and out at the parent inradius — a continuous slow current to the root.
+  private const val MOTE_R = 1.3f       // mote circle radius (world px)
+  private const val MOTE_W = 0.75f      // mote stroke width
+  private const val MOTE_SEG = 6        // circle segments (cheap)
+  private const val MOTE_SPEED = 0.08f  // traversals per second; 100·speed integer → clean 100 s wrap
+  private const val MOTE_ALPHA = 0.95f  // mote brightness vs the wire's full hue
+  private const val WIRE_DIM = 0.5f     // dashed-line alpha vs full hue, so motes read brighter
   // Collapsed-node badge (2b): a ring of tiny circles ("almost dots") orbiting the node, one per hidden
   // depth level, slowly rotating — a glance reads how much is folded away.
   private const val BADGE_GAP = 6f      // orbit radius beyond the node/effect rim
@@ -204,7 +213,7 @@ object EditorRenderer {
             if (!drawn(layout, c)) return@let   // 2b: skip a fully-hidden (collapsed) child's wire
             // Origin is the effect glyph centre; it has no container, so fade within the glyph radius.
             connectAndRecurse(
-                g, layout, a.x, a.y, GLYPH_RING, c,
+                g, layout, a.x, a.y, GLYPH_RING, c, slot.type,
                 eff.def?.commutative == true, eff.inputs.size, i, t, dragging,
             )
           }
@@ -220,7 +229,7 @@ object EditorRenderer {
           // Wires run centre→centre and fade within each container's circumradius (1.2). The bow
           // (3b) comes from the endpoints' angular separation about the root, not an incoming flow.
           connectAndRecurse(
-              g, layout, p.x, p.y, r, c,
+              g, layout, p.x, p.y, r, c, slot.type,
               head.def?.commutative == true, head.inputs.size, i, t, dragging,
           )
         }
@@ -239,6 +248,7 @@ object EditorRenderer {
       oy: Float,
       originR: Float,
       child: Node,
+      type: ValueType,
       commutative: Boolean,
       arity: Int,
       index: Int,
@@ -254,7 +264,11 @@ object EditorRenderer {
     // fades in with the child it leads to (multiply, preserving any decay alpha).
     val prev = alphaMul
     alphaMul = prev * layout.nodeAppear(child)
-    wire(g, ox, oy, cp.x, cp.y, rc.x, rc.y, FAINT, t, dragging, fadeR = r, originR = originR)
+    // 1.6: the edge is hued by the value type it carries (TypePalette); the shape channel is role.
+    // Flow texture: events (BOOL gate/trigger) read as discrete dots, values as a continuous stream.
+    val (dash, gap) = if (type == ValueType.BOOL) 1.5f to 5f else WIRE_DASH to WIRE_GAP
+    wire(g, ox, oy, cp.x, cp.y, rc.x, rc.y, TypePalette.hue(type), t, dragging,
+        fadeR = r, originR = originR, dash = dash, gap = gap)
     alphaMul = prev
     if (!commutative && arity > 1) pips(g, cp.x - ux * (r + 8f), cp.y - uy * (r + 8f), index + 1, PIP)
     drawConnections(g, layout, child, t, dragging)
@@ -280,6 +294,8 @@ object EditorRenderer {
       dragging: Boolean,
       fadeR: Float = 0f,
       originR: Float = 0f,
+      dash: Float = WIRE_DASH,
+      gap: Float = WIRE_GAP,
   ) {
     val len = hypot(ex - ox, ey - oy)
     if (len < 1e-3f) return
@@ -299,17 +315,48 @@ object EditorRenderer {
     // A wire connects two glyph centres ((ox,oy)→(ex,ey)); the containers are just indicators, so the
     // dashed line fades to 0 within each end's circumradius ([originR], [fadeR]) and stays solid in the
     // gap between them — clean against a circle or triangle at any angle (1.2).
-    if (fadeR > 0f || originR > 0f) dashFade(mesh, pts, ox, oy, originR, ex, ey, fadeR, color)
-    else Zappy.drawLineSeq(mesh, pts, WIRE_W, color)
+    if (fadeR > 0f || originR > 0f) {
+      // Dim the dashed line so the bright mote stands out against it.
+      val dimA = (((color ushr 24) and 0xFF) * WIRE_DIM).toInt().coerceIn(0, 255)
+      val dashColor = (dimA shl 24) or (color and 0x00FFFFFF)
+      dashFade(mesh, pts, ox, oy, originR, ex, ey, fadeR, dashColor, dash, gap)
+      motes(mesh, ox, oy, mx + nx * bow, my + ny * bow, ex, ey, originR, fadeR, color, t)
+    } else Zappy.drawLineSeq(mesh, pts, WIRE_W, color)
     submit(g, mesh)
+  }
+
+  /**
+   * Mana-flow motes (subtask 3): a small bright circle riding the wire's quadratic bézier
+   * (P0=parent → control Q → P2=child) from the child toward the parent — net flow toward the root.
+   * Phase advances with time [t] independent of the fade, so a mote starts moving the instant it
+   * spawns at the child; its alpha is the same envelope as [dashFade] (0 at the child inradius [fr],
+   * rising, then 0 at the parent inradius [oR]). Hued [color] = the wire's value type.
+   */
+  private fun motes(
+      mesh: ZappyMesh,
+      ox: Float, oy: Float, qx: Float, qy: Float, ex: Float, ey: Float,
+      oR: Float, fr: Float, color: Int, t: Float,
+  ) {
+    val baseA = ((color ushr 24) and 0xFF) * MOTE_ALPHA
+    val rgb = color and 0x00FFFFFF
+    val phase = (t * MOTE_SPEED) % 1f // one mote per wire at a time
+    val u = 1f - phase // u: 1 = child (P2), 0 = parent (P0); the mote drifts child → parent
+    val omu = 1f - u
+    val px = omu * omu * ox + 2f * omu * u * qx + u * u * ex
+    val py = omu * omu * oy + 2f * omu * u * qy + u * u * ey
+    val f0 = if (oR > 0f) (hypot(px - ox, py - oy) / oR).coerceIn(0f, 1f) else 1f // 0 at parent
+    val f1 = if (fr > 0f) (hypot(px - ex, py - ey) / fr).coerceIn(0f, 1f) else 1f // 0 at child
+    val a = (baseA * f0 * f1).toInt()
+    if (a > 2) Zappy.drawLineSeq(mesh, Zappy.circlePts(px, py, MOTE_R, MOTE_SEG), MOTE_W, (a shl 24) or rgb)
   }
 
   /** Render [pts] as dashes; each dash's alpha fades to 0 within [oR] of the origin and [fr] of the end. */
   private fun dashFade(
       mesh: ZappyMesh, pts: FloatArray,
       ox: Float, oy: Float, oR: Float, fcx: Float, fcy: Float, fr: Float, color: Int,
+      dash: Float = WIRE_DASH, gap: Float = WIRE_GAP,
   ) {
-    val period = WIRE_DASH + WIRE_GAP
+    val period = dash + gap
     val baseA = (color ushr 24) and 0xFF
     val rgb = color and 0x00FFFFFF
     var traveled = 0f
@@ -321,8 +368,8 @@ object EditorRenderer {
       var u0 = 0f
       while (u0 < segLen) {
         val phase = (traveled + u0) % period
-        val on = phase < WIRE_DASH
-        val span = if (on) WIRE_DASH - phase else period - phase
+        val on = phase < dash
+        val span = if (on) dash - phase else period - phase
         val u1 = minOf(segLen, u0 + span)
         if (on) {
           val x0 = ax + (bx - ax) * (u0 / segLen); val y0 = ay + (by - ay) * (u0 / segLen)

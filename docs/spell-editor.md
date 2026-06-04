@@ -122,12 +122,26 @@ inside the circle (clockwise from top, upright), the circle widening to fit.
 
 ---
 
-## 7. Data-type decoration shapes (1.6 — foundation only)
+## 7. Data type on the edge — hue, flow texture, mana flow (1.6)
 
-`ValueType.shapeClass()` maps each type to one of five shapes: `{number,vec3}`→1,
-`{string,nbt}`→2, `{entity,inventory}`→3, `{bool}`→4, `{list}`→5. Intended as a
-decoration around a functional glyph signalling its data type. Mapping exists;
-rendering is not yet built.
+The container **shape** channel was taken over by structural role (§9: rhombus /
+hexagon / triangle / circle), so data type moved onto the **connection** instead.
+
+- **Edge hue** — each wire is coloured by the `ValueType` it carries (the slot's
+  `type`). `client/editor/TypePalette.hue(ValueType)` is the single source of truth
+  (low-sat arcane hues; `ENTITY` reuses the amber accent so it matches the entity
+  triangle). `EditorRenderer.connectAndRecurse` threads `slot.type` into `wire`.
+- **Flow texture** — `BOOL` (gate/trigger) wires dash as discrete **dots**
+  (`dash 1.5 / gap 5`); all value types stay the continuous `5/4` stream.
+- **Mana flow** — one small bright type-hued mote rides each wire along its bézier
+  from child → parent (net current toward the root), fading in at the child
+  inradius and out at the parent inradius (same envelope as `dashFade`). Phase is
+  time-driven (`MOTE_SPEED`), independent of the fade. The dashed line is dimmed
+  (`WIRE_DIM`) so the mote reads brighter. `EditorRenderer.motes`.
+
+`ValueType.shapeClass()` (5 `ShapeClass` buckets) is retained as latent data but is
+**not** used for rendering. Pending: role-personality animations (rhombus breathe /
+hexagon flash / triangle micro-rotation) and metrics-driven ambient (φ/ξ/μ/drift).
 
 ---
 
