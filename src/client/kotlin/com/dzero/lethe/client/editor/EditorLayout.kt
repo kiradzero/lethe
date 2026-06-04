@@ -42,6 +42,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     private val curNode = IdentityHashMap<Node, P>()
     private val curGhost = IdentityHashMap<Slot, P>()
     private val appearNode = IdentityHashMap<Node, Float>()   // 0→1 appear/fade factor (ease + fade-in)
+    private val morphNode = IdentityHashMap<Node, Float>()    // 1.6: 0→1 ghost-circle→shape morph (slower, alpha-independent)
     private val appearGhost = IdentityHashMap<Slot, Float>()
 
     private var targetNodes: Map<Node, SpellLayout.Pos> = emptyMap()
@@ -63,8 +64,8 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         const val ROOT_R = 100f                // = (K/2)·CELL by construction (the anchor size)
         const val CELL = 2f * ROOT_R / K       // world units per grid cell (= 6.25)
 
-        const val NODE_BASE_R = 4 * CELL      // compact value/operator node radius (25)
-        const val NODE_GLYPH_R = 1 * CELL     // per head glyph (6.25)
+        const val NODE_BASE_R = 4 * CELL      // number-node minimum radius floor (25)
+        const val SINGLE_NODE_R = 3 * CELL    // 1.6: single-glyph rhombus circumradius — compact (18.75)
         const val GAP_W = 3 * CELL            // inner→outer band width (the root's embed slot) (18.75)
         const val ARC_HIT = 10f               // commit-gesture tolerance around the outer rim
         const val GHOST_R = 4 * CELL          // empty sprouted-slot ghost radius (25)
@@ -81,6 +82,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         private const val GHOST_RATE = 9f         // ghost appear-in ease rate
         private const val POS_RATE = 9f           // argument-node position ease rate (reflow tween)
         private const val APPEAR_RATE = 9f        // argument-node appear/fade ease rate
+        private const val MORPH_RATE = 5f         // 1.6: ghost-circle→shape morph rate (slower than appear, so it reads)
         private const val FADE_GONE = 0.02f       // appear factor below which a fading-out node is dropped
         private const val TWO_PI = (Math.PI * 2.0).toFloat()
         private const val UP = (-Math.PI / 2.0).toFloat()
@@ -163,10 +165,11 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         // 3. argument nodes ease toward target; a new one grows from its parent's position (so an
         //    expanded subtree unfolds outward, not from the hub centre).
         for ((node, tp) in targetNodes) {
-            val c = curNode.getOrPut(node) { appearNode[node] = 0f; parentStart(node) }
+            val c = curNode.getOrPut(node) { appearNode[node] = 0f; morphNode[node] = 0f; parentStart(node) }
             c.x = approach(c.x, tp.x, dt, POS_RATE)
             c.y = approach(c.y, tp.y, dt, POS_RATE)
             appearNode[node] = approach(appearNode[node] ?: 0f, 1f, dt, APPEAR_RATE)
+            morphNode[node] = approach(morphNode[node] ?: 0f, 1f, dt, MORPH_RATE)
         }
 
         // 3b. nodes hidden by a collapse (still in the model, but not laid out): retract toward their
@@ -212,6 +215,9 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     /** Appear/fade factor (0→1) for an argument [node] — for the renderer's grow/fade in & out. */
     fun nodeAppear(node: Node): Float = appearNode[node] ?: 0f
 
+    /** 1.6 ghost-circle→shape morph factor (0→1) for [node]; defaults to 1 (fully morphed) when untracked. */
+    fun nodeMorph(node: Node): Float = morphNode[node] ?: 1f
+
     /** True while [node] is laid out (a non-collapsed argument node) — the renderer draws it at full reach. */
     fun isVisible(node: Node): Boolean = targetNodes.containsKey(node)
 
@@ -226,8 +232,11 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     /** Appear factor (0→1) for a node's empty subject ghost triangle; 0 until tracked. */
     fun subjectGhostAppear(node: Node): Float = subjGhostAnim[node] ?: 0f
 
-    /** Show factor (1=shown, 0=hidden) for a node's *filled* subject triangle; fades out on collapse. */
-    fun subjectShow(node: Node): Float = subjShowAnim[node] ?: 1f
+    /** Show factor (1=shown, 0=hidden) for a node's *filled* subject triangle; fades out on collapse.
+     *  When the anim entry is gone (node no longer in [visibleNodes] — e.g. hidden under a collapsed
+     *  ancestor), a collapsed node defaults to hidden so its subject can't snap back during the
+     *  ancestor's collapse animation. */
+    fun subjectShow(node: Node): Float = subjShowAnim[node] ?: if (isCollapsed(node)) 0f else 1f
 
     /**
      * Where a node's subject triangle sits — just outside the circle rim in the outward direction
@@ -242,7 +251,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     /** Drop eased layout state for a removed [node] and its subtree, after its fade-out finishes. */
     fun forget(node: Node) {
-        for (n in subtree(node)) { curNode.remove(n); appearNode.remove(n) }
+        for (n in subtree(node)) { curNode.remove(n); appearNode.remove(n); morphNode.remove(n) }
     }
 
     /**
@@ -262,8 +271,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         // An entity selector renders as a triangle; keep it the same compact size as a subject triangle
         // (not the larger circle-node radius), so target triangles match subject triangles everywhere.
         if (node.head?.def?.returns == ValueType.ENTITY) return TRI_NODE
-        val glyphCount = if (node.head != null) 1 else 0
-        return NODE_BASE_R + glyphCount * NODE_GLYPH_R
+        return SINGLE_NODE_R
     }
 
     /** Radius of the digit ring inside a number circle of [count] digits (0 for ≤1 — centred). */

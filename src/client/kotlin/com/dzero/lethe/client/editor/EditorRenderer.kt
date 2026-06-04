@@ -73,8 +73,6 @@ object EditorRenderer {
       (3.0 * PI / 4.0).toFloat() // §9c: outer-arc opening at lower-left (≈7:30); y-down, so +135°
   private const val GAP_HALF_DEG = 15.0 // half-width of the outer-arc opening, degrees
   private val GLYPH_RING = 3f * EditorLayout.CELL // effect-ring + gap glyph slot radius: circumradius = 3 cells = the 6×6 frame's inscribed circle
-  private const val GLYPH_HEAD =
-      12f // centred head-glyph form display radius (node with no triangle); kept compact (§9-fix)
   private const val GAP_HALF_ARC =
       0.45f // half-angle embed/activation forms spread over, around the opening
   private const val TRI_GLYPH_FIT =
@@ -96,6 +94,14 @@ object EditorRenderer {
   private const val TRI_W_INNER = 0.45f
   private const val TRI_VARIANCE = 0.7f
   private const val TRI_KINK = 0.25f
+  // Rhombus (1.6 single-glyph container): circle-thin ink weight, gentle kink so it reads as a quiet frame.
+  private const val RHOMBUS_W_OUTER = 0.9f
+  private const val RHOMBUS_W_INNER = 0.4f
+  private const val RHOMBUS_VARIANCE = 0.7f
+  private const val RHOMBUS_KINK = 0.2f
+  private const val RHOMBUS_GLYPH_FIT = 0.62f // glyph display radius vs rhombus circumR; below the incircle (1/√2) for breathing room
+  private const val HEX_GLYPH_FIT = 0.7f // glyph display radius vs hexagon circumR; roomier (apothem ≈ 0.866·r)
+  private const val MORPH_SAMPLES = 48 // closed-loop samples for the ghost-circle→polygon container morph
   private const val WIRE_BOW =
       0.6f // 3b: chord-perpendicular bow as a fraction of chord·sin(Δ/2); 0 for radial spokes
   // Wires (ST8): a thin single zappy line; wobble animates only while a circle is being dragged, else clean.
@@ -472,10 +478,13 @@ object EditorRenderer {
       return
     }
 
-    zappyCircle(g, p.x, p.y, r, INK, t, seed(node).toDouble())
+    // 1.6: a single-glyph node container encodes its structural role (circles are reserved for the
+    // multi-glyph root + number). The shape morphs out of the ghost circle as the node appears.
+    val spec = containerSpec(node)
+    containerShape(g, p.x, p.y, r, spec, layout.nodeMorph(node), INK, t, seed(node).toDouble())
 
     // Head glyph is always centred now (1.2 — the subject triangle moved outside the circle).
-    if (head != null) glyph(g, p.x, p.y, head.id, GLYPH_HEAD, t, seed(node) + 50.0, key = head)
+    if (head != null) glyph(g, p.x, p.y, head.id, r * spec.glyphFit, t, seed(node) + 50.0, key = head)
     else label(g, p.x, p.y, "?")
 
     if (node.needsSubject) drawSubject(g, layout, node, p, r, t)
@@ -719,17 +728,84 @@ object EditorRenderer {
     drawDouble(g, pts, CIRCLE_W_OUTER, CIRCLE_W_INNER, color)
   }
 
-  /** Equilateral triangle (circumradius [r], [rotation] rad) as a closed zappy loop in its own [color]. */
-  private fun zappyTriangle(
-      g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, rotation: Float, color: Int, t: Float, seed: Double,
+  /**
+   * A closed regular [sides]-gon (circumradius [r]) as a zappy loop. The first vertex sits at
+   * [rotation]+[startAngle]; the loop repeats the first corner so [Zappy.makeZappy] pins & closes it.
+   * Shared by the triangle (target/subject) and rhombus (single-glyph) containers.
+   */
+  private fun zappyPolygon(
+      g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, sides: Int, rotation: Float, startAngle: Float,
+      color: Int, t: Float, seed: Double, outerW: Float, innerW: Float, variance: Float, kink: Float,
   ) {
-    val bare = FloatArray(8) // corners 0,1,2 then back to 0 → makeZappy pins & closes it
-    for (i in 0..3) {
-      val a = rotation + TWO_PI * (i % 3) / 3f + (PI / 2.0).toFloat()
+    val bare = FloatArray((sides + 1) * 2)
+    for (i in 0..sides) {
+      val a = rotation + startAngle + TWO_PI * (i % sides) / sides
       bare[i * 2] = cx + r * cos(a)
       bare[i * 2 + 1] = cy + r * sin(a)
     }
-    zappyStroke(g, bare, TRI_W_OUTER, TRI_W_INNER, color, TRI_VARIANCE, TRI_KINK, 6, seed, t)
+    zappyStroke(g, bare, outerW, innerW, color, variance, kink, 6, seed, t)
+  }
+
+  /** Equilateral triangle (circumradius [r], [rotation] rad) as a closed zappy loop in its own [color]. */
+  private fun zappyTriangle(
+      g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, rotation: Float, color: Int, t: Float, seed: Double,
+  ) = zappyPolygon(
+      g, cx, cy, r, 3, rotation, (PI / 2.0).toFloat(), color, t, seed,
+      TRI_W_OUTER, TRI_W_INNER, TRI_VARIANCE, TRI_KINK)
+
+  /**
+   * 1.6: the single-glyph container's shape, by structural role. An accessor (reads a property from a
+   * subject) is a pointy-top **hexagon** (vertices top & bottom → flat vertical left/right edges); an
+   * operator (transforms value inputs) is a **rhombus**. A future glyph just supplies its own
+   * ([sides], [startAngle]) here and the canonical draw + ghost morph follow automatically.
+   */
+  private data class ContainerSpec(val sides: Int, val startAngle: Float, val glyphFit: Float)
+
+  private fun containerSpec(node: Node): ContainerSpec =
+      if (node.needsSubject) ContainerSpec(6, (-PI / 2.0).toFloat(), HEX_GLYPH_FIT)
+      else ContainerSpec(4, (-PI / 2.0).toFloat(), RHOMBUS_GLYPH_FIT)
+
+  /**
+   * Draw a single-glyph container, morphing the ghost **circle** into the [spec] polygon by [morph]
+   * (= [EditorLayout.nodeMorph], a slower, alpha-independent factor so the transition reads). At
+   * `morph=0` it's the [EditorLayout.GHOST_R] circle the empty slot showed; as `morph→1` the radial
+   * profile lerps to the polygon (edges deflate to corners while it shrinks to [r]) — one continuous
+   * "the ghost springs into the glyph's shape". Settled (`morph≈1`) draws the crisp canonical polygon
+   * so the resting look matches [zappyPolygon].
+   */
+  private fun containerShape(
+      g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, spec: ContainerSpec,
+      morph: Float, color: Int, t: Float, seed: Double,
+  ) {
+    if (morph >= 0.999f) {
+      zappyPolygon(g, cx, cy, r, spec.sides, 0f, spec.startAngle, color, t, seed,
+          RHOMBUS_W_OUTER, RHOMBUS_W_INNER, RHOMBUS_VARIANCE, RHOMBUS_KINK)
+      return
+    }
+    val ghostR = EditorLayout.GHOST_R
+    val bare = FloatArray((MORPH_SAMPLES + 1) * 2)
+    for (i in 0..MORPH_SAMPLES) {
+      val th = TWO_PI * (i % MORPH_SAMPLES) / MORPH_SAMPLES
+      val rr = lerp(ghostR, polyRadius(th, r, spec.sides, spec.startAngle), morph)
+      bare[i * 2] = cx + rr * cos(th)
+      bare[i * 2 + 1] = cy + rr * sin(th)
+    }
+    val pts =
+        if (wobble < WOBBLE_EPS) bare
+        else Zappy.makeZappy(bare, variance = RHOMBUS_VARIANCE * wobble, seed = seed, time = t)
+    drawDouble(g, pts, RHOMBUS_W_OUTER, RHOMBUS_W_INNER, color)
+  }
+
+  /**
+   * Boundary distance from the centre along angle [th] for a regular [sides]-gon of circumradius [R]
+   * with its first vertex at [startAngle]: [R] at a vertex, the apothem `R·cos(π/n)` at an edge midpoint.
+   */
+  private fun polyRadius(th: Float, R: Float, sides: Int, startAngle: Float): Float {
+    val seg = TWO_PI / sides
+    var a = (th - startAngle) % seg
+    if (a < 0f) a += seg
+    val half = (PI / sides).toFloat()
+    return R * cos(half) / cos(a - half)
   }
 
   private fun rad(deg: Double): Float = (deg * PI / 180.0).toFloat()
