@@ -1,14 +1,17 @@
 package com.dzero.lethe.command
 
 import com.dzero.lethe.Lethe
+import com.dzero.lethe.spell.compiler.CompileError
 import com.dzero.lethe.spell.compiler.SigilCompiler
 import com.dzero.lethe.spell.editor.EditorFixtures
+import com.dzero.lethe.spell.editor.EditorOrigin
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
 import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.editor.SpellLayout
 import com.dzero.lethe.spell.editor.toSigilNode
+import com.dzero.lethe.spell.editor.toValidationNodeTraced
 import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
@@ -116,6 +119,68 @@ object LexiconCommands {
               text("  errors: ${d.errors.joinToString("; ")}") { color = RED }
               newLine()
             }
+          }
+
+          // Subtask 1a proof: traced lowering maps each SigilNode back to its editor element by
+          // identity, disambiguating duplicate glyph ids (two identical effects) and giving every
+          // empty hole its own slot (no shared-singleton collision).
+          emptyLine()
+          text("Trace (SigilNode -> EditorOrigin)") { color = GOLD }
+          newLine()
+          val traceChecks = mutableListOf<Pair<String, Boolean>>()
+          val twin =
+              RootNode().apply {
+                addEffect("effect_heal").input(0).drop("self") // magnitude (input 1) left empty
+                addEffect("effect_heal").input(0).drop("self") // identical: same glyph id
+              }
+          val lowered = twin.toValidationNodeTraced()
+          val e0 = lowered.root.args.getOrNull(0)
+          val e1 = lowered.root.args.getOrNull(1)
+          traceChecks +=
+              "two identical effects -> distinct OfEffect origins" to
+                  (e0 != null &&
+                      e1 != null &&
+                      lowered.origin[e0] == EditorOrigin.OfEffect(twin.glyphs[0]) &&
+                      lowered.origin[e1] == EditorOrigin.OfEffect(twin.glyphs[1]))
+          val hole0 = e0?.args?.getOrNull(1)
+          val hole1 = e1?.args?.getOrNull(1)
+          traceChecks +=
+              "each empty magnitude hole -> its own slot" to
+                  (hole0 != null &&
+                      hole1 != null &&
+                      hole0 !== hole1 &&
+                      lowered.origin[hole0] == EditorOrigin.OfSlot(twin.glyphs[0].input(1)) &&
+                      lowered.origin[hole1] == EditorOrigin.OfSlot(twin.glyphs[1].input(1)))
+
+          // Full path (1b+1c): a compiler error on one of two identical effects pins to the right
+          // editor element via validate().errorsByOrigin.
+          val mismRoot = RootNode()
+          val h0 = mismRoot.addEffect("effect_heal")
+          h0.input(0).drop("self")
+          val badMag = h0.input(1).drop("get_entity_xyz").setSubject("self") // vec3 in NUMBER slot
+          val h1 = mismRoot.addEffect("effect_heal") // identical effect, magnitude left empty
+          h1.input(0).drop("self")
+          val dd = mismRoot.validate()
+          val tmOrigin =
+              dd.errorsByOrigin.entries
+                  .firstOrNull { (_, es) -> es.any { it is CompileError.TypeMismatch } }
+                  ?.key
+          traceChecks +=
+              "type mismatch -> the offending accessor node" to
+                  (tmOrigin == EditorOrigin.OfNode(badMag))
+          val mvOrigin =
+              dd.errorsByOrigin.entries
+                  .firstOrNull { (_, es) -> es.any { it is CompileError.MissingValue } }
+                  ?.key
+          traceChecks +=
+              "empty magnitude -> its slot (not the twin's)" to
+                  (mvOrigin == EditorOrigin.OfSlot(h1.input(1)))
+          traceChecks += "every compiler error is anchored" to dd.unanchoredErrors.isEmpty()
+
+          for ((label, ok) in traceChecks) {
+            text(if (ok) "  + " else "  x ") { color = if (ok) GREEN else RED }
+            text(label)
+            newLine()
           }
         }
     source.sendSuccess({ msg }, false)

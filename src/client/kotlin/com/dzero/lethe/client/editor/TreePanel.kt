@@ -31,6 +31,7 @@ class TreePanel {
     const val TOP = 6f
     const val ICON = 16f
     const val HEADER_H = 14f
+    const val BOTTOM_H = 18f // reserved strip at the panel foot for the show-all toggles (2c)
     const val ROW_H = 11f
     const val PAD = 4f
     const val INDENT = 9f
@@ -52,26 +53,39 @@ class TreePanel {
   private fun bottom(screenH: Int): Float = screenH - TOP
   private val contentTop: Float get() = TOP + HEADER_H
 
+  /** Bottom of the scrollable row viewport — above the reserved toggle strip. */
+  private fun rowsBottom(screenH: Int): Float = bottom(screenH) - BOTTOM_H
+
   fun maxScroll(screenH: Int, rowCount: Int): Float {
-    val viewH = bottom(screenH) - contentTop
+    val viewH = rowsBottom(screenH) - contentTop
     return (rowCount * ROW_H - viewH).coerceAtLeast(0f)
   }
 
+  /** The toggle strip rect (x, y, w, h) at the panel foot; the screen draws/hit-tests the buttons. */
+  fun stripRect(screenH: Int): FloatArray = floatArrayOf(MARGIN, rowsBottom(screenH), width, BOTTOM_H)
+
+  /** Whether (mx,my) is in the unfolded panel's bottom toggle strip. */
+  fun inStrip(mx: Float, my: Float, screenH: Int): Boolean =
+      !folded && mx >= MARGIN && mx <= MARGIN + width && my >= rowsBottom(screenH) && my <= bottom(screenH)
+
   /** Draw the panel (or its folded icon). [rows] is the flattened, already-filtered row list. */
-  fun draw(g: GuiGraphicsExtractor, screenH: Int, rows: List<TreeRow>) {
+  fun draw(g: GuiGraphicsExtractor, screenH: Int, rows: List<TreeRow>, headerError: Boolean) {
     if (folded) { drawIcon(g); return }
     val x0 = MARGIN.toInt(); val y0 = TOP.toInt()
     val x1 = (MARGIN + width).toInt(); val y1 = bottom(screenH).toInt()
     g.fill(x0, y0, x1, y1, BG)
     border(g, x0, y0, x1, y1)
-    // header: collapse chevron + title.
+    // header: collapse chevron + title; a red "!" flags an uncastable spell (2c: root-level errors).
     g.textRenderer().accept(TextAlignment.LEFT, x0 + PAD.toInt(), y0 + 3, Component.literal("‹ Spell").withColor(INK))
+    if (headerError)
+        g.textRenderer().accept(TextAlignment.LEFT, x0 + PAD.toInt() + 42, y0 + 3, Component.literal("!").withColor(ERR))
     val top = contentTop.toInt()
+    val rb = rowsBottom(screenH).toInt()
     // clip rows to the content viewport so a narrow panel cuts (never reflows) and rows don't spill.
-    g.enableScissor(x0 + 1, top, x1 - 1, y1 - 1)
+    g.enableScissor(x0 + 1, top, x1 - 1, rb)
     rows.forEachIndexed { i, row ->
       val ry = contentTop - scroll + i * ROW_H
-      if (ry + ROW_H >= top && ry <= y1) {
+      if (ry + ROW_H >= top && ry <= rb) {
         val ix = x0 + PAD + row.depth * INDENT
         if (row.selected) g.fill(x0 + 1, ry.toInt(), x1 - 1, (ry + ROW_H).toInt(), SEL_BG)
         for (d in 0 until row.depth) { // faint guide at each ancestor indent level
@@ -86,8 +100,9 @@ class TreePanel {
       }
     }
     g.disableScissor()
+    g.fill(x0 + 1, rb, x1 - 1, rb + 1, BORDER) // divider above the toggle strip
     g.fill((x1 - HANDLE_W).toInt(), y0, x1, y1, HANDLE) // resize handle (right edge)
-    drawScrollbar(g, x1, top, y1, rows.size)
+    drawScrollbar(g, x1, top, rb, rows.size)
   }
 
   private fun drawIcon(g: GuiGraphicsExtractor) {

@@ -2,6 +2,7 @@ package com.dzero.lethe.spell.editor
 
 import com.dzero.lethe.spell.compiler.CompileError
 import com.dzero.lethe.spell.compiler.SigilCompiler
+import com.dzero.lethe.spell.ir.SigilNode
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -13,11 +14,18 @@ import java.util.IdentityHashMap
  * lowered leniently (holes for empties) then compiled, so structural incompleteness *and* type
  * errors (including polymorphic arithmetic, where `slot.type` is not authoritative) flow through
  * one authoritative pass.
+ *
+ * [errorsByOrigin] pins each compiler error onto the editor element it came from (per-node errors,
+ * #4), composed from the two identity maps: error→[SigilNode] (compiler) and [SigilNode]→
+ * [EditorOrigin] (lowering). [unanchoredErrors] holds any that didn't resolve (defensive; expected
+ * empty). [errors] remains the full flat list = ∑ errorsByOrigin + unanchoredErrors.
  */
 class EditorDiagnostics(
     val emptySlots: Set<Slot>,
     val missingSubjects: Set<Node>,
     val errors: List<CompileError>,
+    val errorsByOrigin: Map<EditorOrigin, List<CompileError>>,
+    val unanchoredErrors: List<CompileError>,
     val ready: Boolean,
 )
 
@@ -30,9 +38,20 @@ fun RootNode.validate(): EditorDiagnostics {
     if (node.needsSubject && node.triangle == null) subjects += node
   }
 
-  val result = SigilCompiler.compile(toValidationNode())
+  val lowered = toValidationNodeTraced()
+  val errorOrigins = IdentityHashMap<CompileError, SigilNode>()
+  val result = SigilCompiler.compile(lowered.root, errorOrigins)
   val errors = (result as? SigilCompiler.Result.Err)?.errors ?: emptyList()
-  return EditorDiagnostics(empties, subjects, errors, result is SigilCompiler.Result.Ok)
+
+  val byOrigin = LinkedHashMap<EditorOrigin, MutableList<CompileError>>()
+  val unanchored = mutableListOf<CompileError>()
+  for (e in errors) {
+    val origin = errorOrigins[e]?.let { lowered.origin[it] }
+    if (origin != null) byOrigin.getOrPut(origin) { mutableListOf() } += e else unanchored += e
+  }
+
+  return EditorDiagnostics(
+      empties, subjects, errors, byOrigin, unanchored, result is SigilCompiler.Result.Ok)
 }
 
 /**
