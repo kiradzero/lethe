@@ -141,17 +141,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     var caret: Int = text.length // edit position, index into [text]
   }
 
-  // One wrapped display line: its rendered text + the raw [Comment.text] index of its first char,
-  // so the caret can map between text offset and screen position.
-  private class WLine(val text: String, val start: Int)
-
   private val comments = java.util.IdentityHashMap<Any, Comment>()
   private var focusedComment: Comment? = null
   private var showAllComments = false // "show all" toggle: draw every shown element's note, not just the selected one
   private var showAllErrors = false // "show all" toggle (#4): every errored element's message box, not just the selected one
-  private val COMMENT_W = 120 // *max* box width (screen px); a short note shrinks to fit (no min, just a tiny floor)
-  private val COMMENT_MIN = 12 // tiny floor so an empty/short box stays visible & clickable
-  private val COMMENT_PAD = 4
   // Eased appear/disappear alpha for comment badges/boxes (by target identity) and error badges/boxes
   // (by origin, structural) — fade in on appear, out on resolve/collapse (2c-fade).
   private val commentAlpha = java.util.IdentityHashMap<Any, Float>() // presence (element has note, on canvas)
@@ -317,45 +310,35 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     }
   }
 
-  /** Scale a colour's alpha channel by [a] (0..1) for fade in/out. */
-  private fun fade(argb: Int, a: Float): Int {
-    val al = (((argb ushr 24) and 0xFF) * a).toInt().coerceIn(0, 255)
-    return (al shl 24) or (argb and 0xFFFFFF)
-  }
-
-  /** Drawn box width: the widest wrapped line plus padding, capped at [COMMENT_W] (max), floored small. */
-  private fun commentWidth(lines: List<WLine>): Int =
-      (lines.maxOf { font.width(it.text) } + COMMENT_PAD * 2).coerceIn(COMMENT_MIN, COMMENT_W)
-
   private fun drawCommentBox(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, c: Comment, t: Float, a: Float) {
     val focused = c === focusedComment
     val empty = c.text.isEmpty()
-    val lines = layoutComment(c.text)
-    val w = commentWidth(lines)
-    val h = COMMENT_PAD * 2 + lines.size * font.lineHeight
+    val lines = OverlayText.wrap(font,c.text)
+    val w = OverlayText.boxWidth(font,lines)
+    val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
     val (x, y) = commentBoxXY(sx, sy, rim, w, h)
     val border = if (focused) 0xFFE0C060.toInt() else 0xFF6A6A78.toInt()
     // Leader: a thin screen-space zappy line from the anchor's outward rim to the box's near edge.
     val (dx, dy) = outward(sx, sy)
     val rimX = sx + dx * rim; val rimY = sy + dy * rim
     val nearX = if (dx >= 0f) x.toFloat() else (x + w).toFloat()
-    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), fade(0xFF6A6A78.toInt(), a))
-    g.fill(x, y, x + w, y + h, fade(0xE0141420.toInt(), a))
-    g.outline(x, y, w, h, fade(border, a)) // outline is (x,y,width,height), unlike fill's (x1,y1,x2,y2)
+    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(0xFF6A6A78.toInt(), a))
+    g.fill(x, y, x + w, y + h, OverlayText.fade(0xE0141420.toInt(), a))
+    g.outline(x, y, w, h, OverlayText.fade(border, a)) // outline is (x,y,width,height), unlike fill's (x1,y1,x2,y2)
     if (empty && !focused) {
-      g.textRenderer().accept(TextAlignment.LEFT, x + COMMENT_PAD, y + COMMENT_PAD, Component.literal("…").withColor(fade(0x66FFFFFF, a)))
+      g.textRenderer().accept(TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD, Component.literal("…").withColor(OverlayText.fade(0x66FFFFFF, a)))
     } else {
       lines.forEachIndexed { i, line ->
         g.textRenderer().accept(
-            TextAlignment.LEFT, x + COMMENT_PAD, y + COMMENT_PAD + i * font.lineHeight,
-            Component.literal(line.text).withColor(fade(0xFFD8D2C8.toInt(), a)))
+            TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD + i * font.lineHeight,
+            Component.literal(line.text).withColor(OverlayText.fade(0xFFD8D2C8.toInt(), a)))
       }
     }
     if (focused && ((t * 2f).toLong() % 2L == 0L)) { // blinking caret (~0.5 s on/off)
-      val (li, col) = caretPos(lines, c.caret)
-      val cx = x + COMMENT_PAD + font.width(lines[li].text.substring(0, col))
-      val cy = y + COMMENT_PAD + li * font.lineHeight
-      g.fill(cx, cy, cx + 1, cy + font.lineHeight, fade(0xFFE0C060.toInt(), a))
+      val (li, col) = OverlayText.caretPos(lines, c.caret)
+      val cx = x + OverlayText.PAD + font.width(lines[li].text.substring(0, col))
+      val cy = y + OverlayText.PAD + li * font.lineHeight
+      g.fill(cx, cy, cx + 1, cy + font.lineHeight, OverlayText.fade(0xFFE0C060.toInt(), a))
     }
   }
 
@@ -366,8 +349,8 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private fun drawCommentBadge(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, a: Float) {
     val (dx, dy) = outward(sx, sy)
     val bx = (sx + dx * (rim + 11f)).toInt(); val by = (sy + dy * (rim + 11f)).toInt()
-    g.fill(bx - 3, by - 3, bx + 3, by + 3, fade(0xFF3A3320.toInt(), a)) // dark chip backing
-    g.fill(bx - 2, by - 2, bx + 2, by + 2, fade(0xFFE0C060.toInt(), a)) // gold note mark
+    g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(0xFF3A3320.toInt(), a)) // dark chip backing
+    g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(0xFFE0C060.toInt(), a)) // gold note mark
   }
 
   /** Unit direction from the root centre out through ([sx],[sy]) (screen space); (1,0) at the centre. */
@@ -436,76 +419,15 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     else -> false
   }
 
-  /**
-   * Greedy word-wrap of [text] to the comment box's inner width, tracking each display line's raw
-   * start index. Honours explicit newlines (incl. a trailing blank line); a word wider than the box
-   * is hard-broken by characters. Empty text yields a single empty line at index 0.
-   */
-  private fun layoutComment(text: String): List<WLine> {
-    val inner = COMMENT_W - COMMENT_PAD * 2
-    val out = mutableListOf<WLine>()
-    var paraStart = 0
-    while (true) {
-      val nl = text.indexOf('\n', paraStart)
-      val end = if (nl < 0) text.length else nl
-      layoutParagraph(text, paraStart, end, inner, out)
-      if (nl < 0) break
-      paraStart = nl + 1
-    }
-    if (out.isEmpty()) out += WLine("", 0)
-    return out
-  }
-
-  /** Wrap one newline-free run [start, end) of [text] into [out], collapsing runs of spaces. */
-  private fun layoutParagraph(text: String, start: Int, end: Int, inner: Int, out: MutableList<WLine>) {
-    val before = out.size
-    var line = StringBuilder()
-    var lineStart = -1
-    fun flush() {
-      if (lineStart >= 0) {
-        out += WLine(line.toString(), lineStart)
-        line = StringBuilder()
-        lineStart = -1
-      }
-    }
-    var k = start
-    while (k < end) {
-      if (text[k] == ' ') { k++; continue } // collapse/skip leading & inter-word spaces
-      val ws = k
-      while (k < end && text[k] != ' ') k++
-      val word = text.substring(ws, k)
-      val cand = if (line.isEmpty()) word else "$line $word"
-      if (font.width(cand) <= inner) {
-        if (lineStart < 0) lineStart = ws
-        line = StringBuilder(cand)
-      } else {
-        flush()
-        var w = word
-        var wpos = ws
-        while (font.width(w) > inner) { // hard-break an over-wide word by characters
-          var cut = 1
-          while (cut < w.length && font.width(w.substring(0, cut + 1)) <= inner) cut++
-          out += WLine(w.substring(0, cut), wpos)
-          w = w.substring(cut)
-          wpos += cut
-        }
-        lineStart = wpos
-        line = StringBuilder(w)
-      }
-    }
-    flush()
-    if (out.size == before) out += WLine("", start) // a blank paragraph is one empty line
-  }
-
   /** The comment box under screen point [mx],[my]. Only the focusable box (the selected element's) is
    *  hittable; in show-all mode the other boxes are read-only and fall through. */
   private fun commentAt(mx: Float, my: Float): Comment? {
     val sel = selectedTreeTarget ?: return null
     val c = comments[sel] ?: return null
     val a = anchorScreen(sel) ?: return null
-    val lines = layoutComment(c.text)
-    val w = commentWidth(lines)
-    val h = COMMENT_PAD * 2 + lines.size * font.lineHeight
+    val lines = OverlayText.wrap(font,c.text)
+    val w = OverlayText.boxWidth(font,lines)
+    val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
     val (x, y) = commentBoxXY(a.first, a.second, a.third, w, h)
     return if (mx >= x && mx <= x + w && my >= y && my <= y + h) c else null
   }
@@ -567,14 +489,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
 
   /** Whether [target] can hold a comment (any selectable graph element — not the root). */
   private fun commentable(target: Any?): Boolean = target != null && anchorScreen(target) != null
-
-  /** Map caret offset [ci] to a (displayLineIndex, columnWithinLine) over wrapped [lines]. */
-  private fun caretPos(lines: List<WLine>, ci: Int): Pair<Int, Int> {
-    var idx = 0
-    for (j in lines.indices) if (lines[j].start <= ci) idx = j else break
-    val col = (ci - lines[idx].start).coerceIn(0, lines[idx].text.length)
-    return idx to col
-  }
 
   /**
    * The confirm stroke (item 4): a short zappy line from the start node to the cursor, gold while
@@ -857,7 +771,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private fun shownCommentHeight(o: EditorOrigin): Int {
     val c = originElement(o)?.let { comments[it] } ?: return 0
     if (c.text.isEmpty() && !(showAllComments || c.target === selectedTreeTarget)) return 0
-    return COMMENT_PAD * 2 + layoutComment(c.text).size * font.lineHeight + 4 // +gap
+    return OverlayText.PAD * 2 + OverlayText.wrap(font,c.text).size * font.lineHeight + 4 // +gap
   }
 
   /** Red error chip, nudged tangentially off the outward rim so it reads apart from a gold comment chip. */
@@ -865,8 +779,8 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val (dx, dy) = outward(sx, sy)
     val bx = (sx + dx * (rim + 11f) - dy * 9f).toInt()
     val by = (sy + dy * (rim + 11f) + dx * 9f).toInt()
-    g.fill(bx - 3, by - 3, bx + 3, by + 3, fade(0xFF3A1A1A.toInt(), a)) // dark chip backing
-    g.fill(bx - 2, by - 2, bx + 2, by + 2, fade(ERR_RED, a)) // red error mark
+    g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(0xFF3A1A1A.toInt(), a)) // dark chip backing
+    g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(ERR_RED, a)) // red error mark
   }
 
   private fun drawErrorBox(
@@ -878,25 +792,25 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       yShift: Int,
       a: Float,
   ) {
-    val lines = layoutComment(es.joinToString("\n") { "• $it" })
-    val w = commentWidth(lines)
-    val h = COMMENT_PAD * 2 + lines.size * font.lineHeight
+    val lines = OverlayText.wrap(font,es.joinToString("\n") { "• $it" })
+    val w = OverlayText.boxWidth(font,lines)
+    val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
     val (x, y0) = commentBoxXY(sx, sy, rim, w, h)
     val y = (y0 + yShift).coerceAtMost(height - h - 2)
     val (dx, dy) = outward(sx, sy)
     val rimX = sx + dx * rim
     val rimY = sy + dy * rim
     val nearX = if (dx >= 0f) x.toFloat() else (x + w).toFloat()
-    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), fade(ERR_RED, a))
-    g.fill(x, y, x + w, y + h, fade(0xE0200E0E.toInt(), a))
-    g.outline(x, y, w, h, fade(ERR_RED, a))
+    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(ERR_RED, a))
+    g.fill(x, y, x + w, y + h, OverlayText.fade(0xE0200E0E.toInt(), a))
+    g.outline(x, y, w, h, OverlayText.fade(ERR_RED, a))
     lines.forEachIndexed { i, line ->
       g.textRenderer()
           .accept(
               TextAlignment.LEFT,
-              x + COMMENT_PAD,
-              y + COMMENT_PAD + i * font.lineHeight,
-              Component.literal(line.text).withColor(fade(0xFFF0C0C0.toInt(), a)),
+              x + OverlayText.PAD,
+              y + OverlayText.PAD + i * font.lineHeight,
+              Component.literal(line.text).withColor(OverlayText.fade(0xFFF0C0C0.toInt(), a)),
           )
     }
   }
