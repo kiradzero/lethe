@@ -205,7 +205,7 @@ class CommentLayer(
   /** Height of the comment box currently shown on [element], or 0 — used to stack the error box under it. */
   fun shownHeight(element: Any?, selected: Any?): Int {
     val c = element?.let { comments[it] } ?: return 0
-    if (c.text.isEmpty() && !(showAll || c.target === selected)) return 0
+    if (!(showAll || c.target === selected)) return 0 // only a badge (or nothing) — no box to stack under
     return OverlayText.PAD * 2 + OverlayText.wrap(font, c.text).size * font.lineHeight + 4 // +gap
   }
 

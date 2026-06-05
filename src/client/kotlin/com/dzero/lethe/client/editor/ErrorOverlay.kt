@@ -69,8 +69,9 @@ class ErrorOverlay(
       alpha[o] = pA; boxAlpha[o] = bA
       val (sx, sy, rim) = anchor ?: continue
       if (es != null && pA * bA > 0.01f) {
-        // Stack below the comment box when the same selected element shows both.
-        val commentH = if (originElement(o) === selected) commentHeight(originElement(o), selected) else 0
+        // Stack below the comment box whenever both are shown on this element (selected or show-all);
+        // commentHeight returns 0 when no comment box is drawn there.
+        val commentH = commentHeight(originElement(o), selected)
         drawBox(g, sx, sy, rim, es, commentH, pA * bA)
       }
       if (pA * (1f - bA) > 0.01f) drawBadge(g, sx, sy, rim, pA * (1f - bA)) // badge when unselected/fading
