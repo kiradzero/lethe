@@ -4,8 +4,6 @@ import com.dzero.lethe.client.render.Zappy
 import com.dzero.lethe.client.render.ZappyElement
 import com.dzero.lethe.client.render.ZappyMesh
 import com.dzero.lethe.net.LethePackets
-import com.dzero.lethe.spell.compiler.CompileError
-import com.dzero.lethe.spell.editor.EditorOrigin
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
@@ -140,12 +138,9 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   // suppliers because the Screen sets `font` and swaps `layout` after fields are constructed.
   private val commentLayer = CommentLayer(anchors, { font }, { layout }, tree)
 
-  private var showAllErrors = false // "show all" toggle (#4): every errored element's message box, not just the selected one
-  // Eased appear/disappear alpha for error badges/boxes (by origin, structural) — fade in on appear,
-  // out on resolve/collapse (2c-fade).
-  private val errorAlpha = HashMap<EditorOrigin, Float>()
-  private val errorBoxAlpha = HashMap<EditorOrigin, Float>()
-  private val FADE_RATE = 14f
+  // Per-node errors (#4): red badges/boxes pinned to errored elements — see [ErrorOverlay]. Stacks its
+  // box under a comment box via CommentLayer.shownHeight; diag/font/height read live (suppliers).
+  private val errorOverlay = ErrorOverlay(anchors, { font }, tree, { diag }, { height }, commentLayer::shownHeight)
 
   override fun isPauseScreen(): Boolean = false
 
@@ -267,7 +262,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         maxMana,
         if (pending) lastManaDynamic else manaDynamic,
         pending)
-    drawErrors(g, dt)
+    errorOverlay.draw(g, dt, selectedTreeTarget)
     drawShowAllButton(g) // after the panel BG so strip toggles aren't painted over (2c)
     held?.let {
       g.textRenderer()
@@ -281,7 +276,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   // nothing to show all of.
   private enum class Toggle { NOTES, ERRORS }
 
-  private fun hasErrors(): Boolean = errorBadges().isNotEmpty()
 
   /** (x, y, w, h) of each toggle; folded → 16px icon buttons stacked under the unfold icon. */
   private fun toggleRect(which: Toggle): FloatArray {
@@ -298,7 +292,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
 
   private fun drawShowAllButton(g: GuiGraphicsExtractor) {
     drawToggle(g, toggleRect(Toggle.NOTES), "notes", "N", commentLayer.showAll, commentLayer.hasComments())
-    drawToggle(g, toggleRect(Toggle.ERRORS), "errors", "!", showAllErrors, hasErrors())
+    drawToggle(g, toggleRect(Toggle.ERRORS), "errors", "!", errorOverlay.showAll, errorOverlay.hasErrors())
   }
 
   private fun drawToggle(
@@ -319,7 +313,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private fun toggleAt(mx: Float, my: Float): Toggle? {
     fun hit(t: Toggle): Boolean { val r = toggleRect(t); return mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3] }
     if (commentLayer.hasComments() && hit(Toggle.NOTES)) return Toggle.NOTES
-    if (hasErrors() && hit(Toggle.ERRORS)) return Toggle.ERRORS
+    if (errorOverlay.hasErrors() && hit(Toggle.ERRORS)) return Toggle.ERRORS
     return null
   }
 
@@ -467,7 +461,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   /** Editor elements that carry a typed (badged) error, by identity. */
   private fun typedErrorTargets(): Set<Any> {
     val s: MutableSet<Any> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
-    errorBadges().keys.forEach { o -> originElement(o)?.let { s += it } }
+    errorOverlay.badges().keys.forEach { o -> errorOverlay.originElement(o)?.let { s += it } }
     return s
   }
 
@@ -557,90 +551,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     return true // swallow clicks inside the panel
   }
 
-  // ── Per-node errors (#4) ───────────────────────────────────────────────────
-  // Each typed compiler error is pinned to the editor element it came from (errorsByOrigin), drawn
-  // as a red badge; the message box shows only for the selected element (or all, via the toggle).
-  // MissingValue ("empty hole") is *not* badged — the ghost already indicates emptiness — so it is
-  // filtered out, which also drops every OfSlot/missing-subject origin.
-  private val ERR_RED = 0xFFFF6B6B.toInt()
-
-  private fun errorBadges(): Map<EditorOrigin, List<CompileError>> =
-      diag.errorsByOrigin
-          .mapValues { (_, es) -> es.filterNot { it is CompileError.MissingValue } }
-          .filterValues { it.isNotEmpty() }
-
-  /** The selectable editor element an origin corresponds to (for selection-driven message display). */
-  private fun originElement(o: EditorOrigin): Any? = when (o) {
-    is EditorOrigin.OfNode -> o.node
-    is EditorOrigin.OfEffect -> o.effect
-    is EditorOrigin.OfSubject -> o.owner.triangle
-    EditorOrigin.OfRoot -> tree
-    is EditorOrigin.OfSlot -> null
-  }
-
-  private fun drawErrors(g: GuiGraphicsExtractor, dt: Float) {
-    val badges = errorBadges()
-    val keys = HashSet<EditorOrigin>().apply { addAll(badges.keys); addAll(errorAlpha.keys) }
-    for (o in keys.toList()) {
-      val es = badges[o]
-      val anchor = anchors.originAnchorScreen(o)
-      val present = es != null && anchor != null
-      val boxShown = present && (showAllErrors || originElement(o) === selectedTreeTarget)
-      val pA = approach(errorAlpha[o] ?: 0f, if (present) 1f else 0f, dt, FADE_RATE)
-      val bA = approach(errorBoxAlpha[o] ?: 0f, if (boxShown) 1f else 0f, dt, FADE_RATE)
-      if (pA <= 0.01f && !present) { errorAlpha.remove(o); errorBoxAlpha.remove(o); continue }
-      errorAlpha[o] = pA; errorBoxAlpha[o] = bA
-      val (sx, sy, rim) = anchor ?: continue
-      if (es != null && pA * bA > 0.01f) {
-        // Stack below the comment box when the same selected element shows both.
-        val commentH = if (originElement(o) === selectedTreeTarget) commentLayer.shownHeight(originElement(o), selectedTreeTarget) else 0
-        drawErrorBox(g, sx, sy, rim, es, commentH, pA * bA)
-      }
-      if (pA * (1f - bA) > 0.01f) drawErrorBadge(g, sx, sy, rim, pA * (1f - bA)) // badge when unselected/fading
-    }
-  }
-
-  /** Red error chip, nudged tangentially off the outward rim so it reads apart from a gold comment chip. */
-  private fun drawErrorBadge(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, a: Float) {
-    val (dx, dy) = anchors.outward(sx, sy)
-    val bx = (sx + dx * (rim + 11f) - dy * 9f).toInt()
-    val by = (sy + dy * (rim + 11f) + dx * 9f).toInt()
-    g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(0xFF3A1A1A.toInt(), a)) // dark chip backing
-    g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(ERR_RED, a)) // red error mark
-  }
-
-  private fun drawErrorBox(
-      g: GuiGraphicsExtractor,
-      sx: Float,
-      sy: Float,
-      rim: Float,
-      es: List<CompileError>,
-      yShift: Int,
-      a: Float,
-  ) {
-    val lines = OverlayText.wrap(font,es.joinToString("\n") { "• $it" })
-    val w = OverlayText.boxWidth(font,lines)
-    val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
-    val (x, y0) = anchors.boxXY(sx, sy, rim, w, h)
-    val y = (y0 + yShift).coerceAtMost(height - h - 2)
-    val (dx, dy) = anchors.outward(sx, sy)
-    val rimX = sx + dx * rim
-    val rimY = sy + dy * rim
-    val nearX = if (dx >= 0f) x.toFloat() else (x + w).toFloat()
-    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(ERR_RED, a))
-    g.fill(x, y, x + w, y + h, OverlayText.fade(0xE0200E0E.toInt(), a))
-    g.outline(x, y, w, h, OverlayText.fade(ERR_RED, a))
-    lines.forEachIndexed { i, line ->
-      g.textRenderer()
-          .accept(
-              TextAlignment.LEFT,
-              x + OverlayText.PAD,
-              y + OverlayText.PAD + i * font.lineHeight,
-              Component.literal(line.text).withColor(OverlayText.fade(0xFFF0C0C0.toInt(), a)),
-          )
-    }
-  }
-
   override fun keyPressed(event: KeyEvent): Boolean {
     // Editing a comment captures navigation/edit keys; letters fall through to charTyped.
     if (commentLayer.isEditing()) return if (commentLayer.handleKey(event)) true else super.keyPressed(event)
@@ -663,7 +573,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) toggleAt(mx, my)?.let {
       when (it) {
         Toggle.NOTES -> commentLayer.toggleShowAll()
-        Toggle.ERRORS -> showAllErrors = !showAllErrors
+        Toggle.ERRORS -> errorOverlay.toggleShowAll()
       }
       return true
     }
