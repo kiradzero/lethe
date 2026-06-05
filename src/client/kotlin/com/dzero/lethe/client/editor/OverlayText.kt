@@ -12,6 +12,7 @@ object OverlayText {
   const val MAX_W = 120 // *max* box width (screen px); a short note shrinks to fit
   const val MIN_W = 12 // tiny floor so an empty/short box stays visible & clickable
   const val PAD = 4
+  const val FADE_RATE = 14f // eased appear/disappear rate for the overlay badges/boxes
 
   /**
    * One wrapped display line: its rendered text + the raw source index of its first char, so the

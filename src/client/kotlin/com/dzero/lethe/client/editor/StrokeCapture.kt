@@ -30,14 +30,13 @@ import org.slf4j.LoggerFactory
  * here and reads [active].
  *
  * Seam: [place] mutates the tree and returns the new instance (the Screen's model mutator);
- * [revalidate] recomputes diagnostics/metrics; [isDigit]/[short] only shape the feedback text.
+ * [revalidate] recomputes diagnostics/metrics; [isDigit] only shapes the feedback text.
  */
 class StrokeCapture(
     private val camera: Camera,
     private val place: (DropTarget, GlyphDef) -> GlyphInstance?,
     private val revalidate: () -> Unit,
     private val isDigit: (String) -> Boolean,
-    private val short: (String) -> String,
 ) {
   private val log = LoggerFactory.getLogger("LetheGlyphForm")
 
@@ -180,14 +179,14 @@ class StrokeCapture(
     val (text, rgb) =
         when {
           def == null -> "unrecognized" to FB_MISS
-          def.role !in target.acceptedRoles -> "${short(def.id)} can't go here" to FB_ROLE
+          def.role !in target.acceptedRoles -> "${shortId(def.id)} can't go here" to FB_ROLE
           target is DropTarget.NumberCircle && !isDigit(def.id) ->
-              "${short(def.id)} isn't a digit" to FB_ROLE
+              "${shortId(def.id)} isn't a digit" to FB_ROLE
           else -> {
             val placed = place(target, def)
             revalidate()
             placed?.let { EditorRenderer.flyIn(it, from.x, from.y) }
-            "+${short(def.id)}" to FB_OK
+            "+${shortId(def.id)}" to FB_OK
           }
         }
     feedback =

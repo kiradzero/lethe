@@ -63,8 +63,8 @@ class ErrorOverlay(
       val anchor = anchors.originAnchorScreen(o)
       val present = es != null && anchor != null
       val boxShown = present && (showAll || originElement(o) === selected)
-      val pA = approach(alpha[o] ?: 0f, if (present) 1f else 0f, dt, FADE_RATE)
-      val bA = approach(boxAlpha[o] ?: 0f, if (boxShown) 1f else 0f, dt, FADE_RATE)
+      val pA = approach(alpha[o] ?: 0f, if (present) 1f else 0f, dt, OverlayText.FADE_RATE)
+      val bA = approach(boxAlpha[o] ?: 0f, if (boxShown) 1f else 0f, dt, OverlayText.FADE_RATE)
       if (pA <= 0.01f && !present) { alpha.remove(o); boxAlpha.remove(o); continue }
       alpha[o] = pA; boxAlpha[o] = bA
       val (sx, sy, rim) = anchor ?: continue
@@ -116,6 +116,5 @@ class ErrorOverlay(
 
   private companion object {
     private val ERR_RED = 0xFFFF6B6B.toInt()
-    private const val FADE_RATE = 14f
   }
 }

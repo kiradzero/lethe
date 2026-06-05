@@ -647,8 +647,6 @@ object EditorRenderer {
     return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
   }
 
-  private fun short(id: String): String = id.substringAfter(':')
-
   private fun label(g: GuiGraphicsExtractor, cx: Float, cy: Float, text: String) {
     g.textRenderer()
         .accept(TextAlignment.CENTER, cx.toInt(), (cy - 4f).toInt(), Component.literal(text))
@@ -676,7 +674,7 @@ object EditorRenderer {
       faceAngle: Float = 0f,
       key: Any? = null,
   ) {
-    val form = GlyphForms.formOf(id) ?: return label(g, cx, cy, short(id))
+    val form = GlyphForms.formOf(id) ?: return label(g, cx, cy, shortId(id))
     if (key != null) lastGlyphPose[key] = GlyphPose(cx, cy, id, displayR, faceAngle, seed) // S5b: for a fade on removal
     val cells = form.cells()
     val minX = cells.minOf { it.x }

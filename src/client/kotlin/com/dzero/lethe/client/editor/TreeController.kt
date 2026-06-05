@@ -16,7 +16,7 @@ import org.lwjgl.glfw.GLFW
  * Seam: [tree]/[treePanel]/[camera] are stable refs; [layoutSupplier]/[diagSupplier]/[selected] read
  * live (the Screen swaps layout, recomputes diag, owns the shared selection). [errorOverlay] supplies
  * the typed-error set (one-way). [onSelect] (= Screen.select: blur note + set selection), [onDelete]
- * (= Screen.deleteTarget), and [short] stay in the Screen.
+ * (= Screen.deleteTarget) stay in the Screen.
  */
 class TreeController(
     private val tree: RootNode,
@@ -26,7 +26,6 @@ class TreeController(
     private val diagSupplier: () -> EditorDiagnostics,
     private val errorOverlay: ErrorOverlay,
     private val selected: () -> Any?,
-    private val short: (String) -> String,
     private val onSelect: (Any?) -> Unit,
     private val onDelete: (Any, Node?) -> Unit,
     private val screenW: () -> Int,
@@ -73,8 +72,8 @@ class TreeController(
   // Placeholder labels; a translatable display-name layer (self → "Mind's Reflection", …) lands later.
   private fun labelOf(target: Any): String = when (target) {
     is NumberNode -> "number"
-    is Node -> target.head?.let { short(it.id) } ?: "?"
-    is GlyphInstance -> short(target.id)
+    is Node -> target.head?.let { shortId(it.id) } ?: "?"
+    is GlyphInstance -> shortId(target.id)
     else -> "?"
   }
 

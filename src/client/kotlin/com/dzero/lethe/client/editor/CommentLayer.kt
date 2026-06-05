@@ -65,8 +65,8 @@ class CommentLayer(
     for (target in keys.toList()) {
       val present = comments.containsKey(target) && anchors.anchorShown(target)
       val boxShown = present && (showAll || target === selected)
-      val pA = approach(alpha[target] ?: 0f, if (present) 1f else 0f, dt, FADE_RATE)
-      val bA = approach(boxAlpha[target] ?: 0f, if (boxShown) 1f else 0f, dt, FADE_RATE)
+      val pA = approach(alpha[target] ?: 0f, if (present) 1f else 0f, dt, OverlayText.FADE_RATE)
+      val bA = approach(boxAlpha[target] ?: 0f, if (boxShown) 1f else 0f, dt, OverlayText.FADE_RATE)
       if (pA <= 0.01f && !present) { alpha.remove(target); boxAlpha.remove(target); continue }
       alpha[target] = pA; boxAlpha[target] = bA
       val (sx, sy, rim) = anchors.anchorScreen(target) ?: continue
@@ -219,7 +219,4 @@ class CommentLayer(
     if (focused?.let { it.target !in live } == true) focused = null
   }
 
-  private companion object {
-    const val FADE_RATE = 14f
-  }
 }

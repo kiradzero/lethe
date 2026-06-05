@@ -47,7 +47,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
 
   private val palette: List<GlyphDef> =
       GlyphRegistry.all().sortedWith(compareBy({ it.role.ordinal }, { it.id }))
-  private val paletteLabels: List<String> = palette.map { short(it.id) }
+  private val paletteLabels: List<String> = palette.map { shortId(it.id) }
   private lateinit var pane: Pane
 
   // Left spell-tree panel (1.7); debug glyph palette [pane] moves to the right.
@@ -92,7 +92,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   // Glyph-stroke capture (T3.2c/T3.3) — see [StrokeCapture]. place/short/isDigitGlyph stay here (model
   // mutation + label helpers); the capture only calls back into them.
   private val strokeCapture =
-      StrokeCapture(camera, ::place, ::revalidate, ::isDigitGlyph, ::short)
+      StrokeCapture(camera, ::place, ::revalidate, ::isDigitGlyph)
 
   private var lastT = -1f // previous frame's wall-clock seconds, for dt (S2)
   private val AUTO_RECENTER =
@@ -117,7 +117,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private val treeController =
       TreeController(
           tree, treePanel, camera, { layout }, { diag }, errorOverlay,
-          { selectedTreeTarget }, ::short, ::select, { t, o -> deleteTarget(t, o) }, { width }, { height })
+          { selectedTreeTarget }, ::select, { t, o -> deleteTarget(t, o) }, { width }, { height })
 
   /** Switch the selected element, blurring any open note (the single selection-write path, 1.8). */
   private fun select(target: Any?) {
@@ -249,7 +249,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     drawShowAllButton(g) // after the panel BG so strip toggles aren't painted over (2c)
     held?.let {
       g.textRenderer()
-          .accept(TextAlignment.LEFT, mouseX + 8, mouseY - 4, Component.literal(short(it.id)))
+          .accept(TextAlignment.LEFT, mouseX + 8, mouseY - 4, Component.literal(shortId(it.id)))
     }
   }
 
@@ -644,5 +644,4 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     return super.mouseReleased(event)
   }
 
-  private fun short(id: String): String = id.substringAfter(':')
 }
