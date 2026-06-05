@@ -127,16 +127,24 @@ object Zappy {
     /** A closed circle as [segments] interleaved x,y (last point == first, so [makeZappy] closes it). */
     fun circlePts(cx: Float, cy: Float, r: Float, segments: Int): FloatArray = arcPts(cx, cy, r, 0f, TAU, segments)
 
+    /** [circlePts] into a caller-provided [out] (must be exactly ([segments]+1)·2) to avoid allocating. */
+    fun circlePtsInto(out: FloatArray, cx: Float, cy: Float, r: Float, segments: Int) =
+        arcPtsInto(out, cx, cy, r, 0f, TAU, segments)
+
     /** An arc from [a0] to [a1] (radians) as [segments]+1 interleaved x,y points (open polyline). */
     fun arcPts(cx: Float, cy: Float, r: Float, a0: Float, a1: Float, segments: Int): FloatArray {
         val n = segments.coerceAtLeast(1)
-        val out = FloatArray((n + 1) * 2)
+        return FloatArray((n + 1) * 2).also { arcPtsInto(it, cx, cy, r, a0, a1, segments) }
+    }
+
+    /** [arcPts] into a caller-provided [out] (must be ≥ ([segments]+1)·2) to avoid allocating. */
+    fun arcPtsInto(out: FloatArray, cx: Float, cy: Float, r: Float, a0: Float, a1: Float, segments: Int) {
+        val n = segments.coerceAtLeast(1)
         for (i in 0..n) {
             val a = a0 + (a1 - a0) * i / n
             out[i * 2] = cx + cos(a) * r
             out[i * 2 + 1] = cy + sin(a) * r
         }
-        return out
     }
 
     /**

@@ -43,6 +43,10 @@ object EditorRenderer {
   private val frameMesh = ZappyMesh()
   private var framePose: Matrix3x2f? = null
   private var frameClip: ScreenRectangle? = null
+  // Reused scratch polylines for the high-frequency emitters, so a dash / mote / leader doesn't
+  // allocate a throwaway FloatArray each (fed straight to Zappy.drawLineSeq).
+  private val seg4 = FloatArray(4) // a single 2-point segment (dash, overlay leader)
+  private val moteCircle = FloatArray((MOTE_SEG + 1) * 2) // one mote's circle outline
   private const val WOBBLE_EPS = 0.02f   // cutoff below which makeZappy/wobblyArcPts is skipped entirely
 
   // Subtask 5 ambient: P(drift) restlessness, set at the top of [draw]. Drives per-node depth jitter
@@ -368,7 +372,10 @@ object EditorRenderer {
     val f0 = if (oR > 0f) (hypot(px - ox, py - oy) / oR).coerceIn(0f, 1f) else 1f // 0 at parent
     val f1 = if (fr > 0f) (hypot(px - ex, py - ey) / fr).coerceIn(0f, 1f) else 1f // 0 at child
     val a = (baseA * f0 * f1).toInt()
-    if (a > 2) Zappy.drawLineSeq(mesh, Zappy.circlePts(px, py, MOTE_R, MOTE_SEG), MOTE_W, (a shl 24) or rgb)
+    if (a > 2) {
+      Zappy.circlePtsInto(moteCircle, px, py, MOTE_R, MOTE_SEG)
+      Zappy.drawLineSeq(mesh, moteCircle, MOTE_W, (a shl 24) or rgb)
+    }
   }
 
   /** Render [pts] as dashes; each dash's alpha fades to 0 within [oR] of the origin and [fr] of the end. */
@@ -399,7 +406,10 @@ object EditorRenderer {
           val f0 = if (oR > 0f) (hypot(mx - ox, my - oy) / oR).coerceIn(0f, 1f) else 1f
           val f1 = if (fr > 0f) (hypot(mx - fcx, my - fcy) / fr).coerceIn(0f, 1f) else 1f
           val a = (baseA * f0 * f1).toInt()
-          if (a > 1) Zappy.drawLineSeq(mesh, floatArrayOf(x0, y0, x1, y1), WIRE_W, (a shl 24) or rgb)
+          if (a > 1) {
+            seg4[0] = x0; seg4[1] = y0; seg4[2] = x1; seg4[3] = y1
+            Zappy.drawLineSeq(mesh, seg4, WIRE_W, (a shl 24) or rgb)
+          }
         }
         u0 = u1
       }
@@ -766,7 +776,8 @@ object EditorRenderer {
    *  (1.8), drawn after the camera pose is popped so it stays a constant size. */
   fun overlayLine(g: GuiGraphicsExtractor, x0: Float, y0: Float, x1: Float, y1: Float, color: Int) {
     val mesh = frameMesh.also { it.clear() }
-    Zappy.drawLineSeq(mesh, floatArrayOf(x0, y0, x1, y1), 1f, color)
+    seg4[0] = x0; seg4[1] = y0; seg4[2] = x1; seg4[3] = y1
+    Zappy.drawLineSeq(mesh, seg4, 1f, color)
     submit(g, mesh)
   }
 
