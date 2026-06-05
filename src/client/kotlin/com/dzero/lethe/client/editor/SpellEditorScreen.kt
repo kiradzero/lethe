@@ -69,6 +69,9 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private var selectedTreeTarget: Any? = null
 
   private val camera = Camera()
+  // Shared screen-space anchor geometry for the comment (1.8) + error (#4) overlays. Suppliers, not
+  // captured refs: [layout] is swapped in init, width/height change on resize.
+  private val anchors = OverlayAnchors(camera, tree, { layout }, { width }, { height })
   private var held: GlyphDef? = null
 
   // Commit gesture (item 4): a 2-node confirm stroke over the ready arc; fills as drawn, cancels if
@@ -293,13 +296,13 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     keys.addAll(comments.keys)
     keys.addAll(commentAlpha.keys)
     for (target in keys.toList()) {
-      val present = comments.containsKey(target) && anchorShown(target)
+      val present = comments.containsKey(target) && anchors.anchorShown(target)
       val boxShown = present && (showAllComments || target === selectedTreeTarget)
       val pA = approach(commentAlpha[target] ?: 0f, if (present) 1f else 0f, dt, FADE_RATE)
       val bA = approach(commentBoxAlpha[target] ?: 0f, if (boxShown) 1f else 0f, dt, FADE_RATE)
       if (pA <= 0.01f && !present) { commentAlpha.remove(target); commentBoxAlpha.remove(target); continue }
       commentAlpha[target] = pA; commentBoxAlpha[target] = bA
-      val (sx, sy, rim) = anchorScreen(target) ?: continue
+      val (sx, sy, rim) = anchors.anchorScreen(target) ?: continue
       val c = comments[target] ?: continue // deleted while fading: no content to draw
       if (pA * bA > 0.01f) drawCommentBox(g, sx, sy, rim, c, t, pA * bA)
       if (pA * (1f - bA) > 0.01f) drawCommentBadge(g, sx, sy, rim, pA * (1f - bA))
@@ -312,10 +315,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val lines = OverlayText.wrap(font,c.text)
     val w = OverlayText.boxWidth(font,lines)
     val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
-    val (x, y) = commentBoxXY(sx, sy, rim, w, h)
+    val (x, y) = anchors.boxXY(sx, sy, rim, w, h)
     val border = if (focused) 0xFFE0C060.toInt() else 0xFF6A6A78.toInt()
     // Leader: a thin screen-space zappy line from the anchor's outward rim to the box's near edge.
-    val (dx, dy) = outward(sx, sy)
+    val (dx, dy) = anchors.outward(sx, sy)
     val rimX = sx + dx * rim; val rimY = sy + dy * rim
     val nearX = if (dx >= 0f) x.toFloat() else (x + w).toFloat()
     EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(0xFF6A6A78.toInt(), a))
@@ -343,76 +346,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
    * (static + distinct colour) so it reads apart from the faint rotating collapse squares (2b).
    */
   private fun drawCommentBadge(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, a: Float) {
-    val (dx, dy) = outward(sx, sy)
+    val (dx, dy) = anchors.outward(sx, sy)
     val bx = (sx + dx * (rim + 11f)).toInt(); val by = (sy + dy * (rim + 11f)).toInt()
     g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(0xFF3A3320.toInt(), a)) // dark chip backing
     g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(0xFFE0C060.toInt(), a)) // gold note mark
-  }
-
-  /** Unit direction from the root centre out through ([sx],[sy]) (screen space); (1,0) at the centre. */
-  private fun outward(sx: Float, sy: Float): Pair<Float, Float> {
-    val rcx = camera.toScreenX(layout.pos(tree).x); val rcy = camera.toScreenY(layout.pos(tree).y)
-    val dx = sx - rcx; val dy = sy - rcy
-    val len = hypot(dx, dy)
-    return if (len < 1e-3f) 1f to 0f else (dx / len) to (dy / len)
-  }
-
-  /** Screen position + screen-space rim radius of a commentable [target] (node/effect/subject), or null. */
-  private fun anchorScreen(target: Any): Triple<Float, Float, Float>? {
-    val (wx, wy, rimW) = when (target) {
-      is Node -> { if (target === tree) return null; val p = layout.pos(target); Triple(p.x, p.y, layout.radiusOf(target)) }
-      is GlyphInstance -> {
-        val ei = tree.glyphs.indexOf(target)
-        if (ei >= 0) { val p = layout.effectAnchor(tree, layout.pos(tree), ei); Triple(p.x, p.y, 3f * EditorLayout.CELL) }
-        else {
-          val owner = layout.allNodes().firstOrNull { it.triangle === target } ?: return null
-          val tp = layout.subjectTriPos(owner); Triple(tp.x, tp.y, EditorLayout.TRI_NODE)
-        }
-      }
-      else -> return null
-    }
-    return Triple(camera.toScreenX(wx), camera.toScreenY(wy), rimW * camera.scale)
-  }
-
-  private fun screenAt(p: EditorLayout.P, rimW: Float): Triple<Float, Float, Float> =
-      Triple(camera.toScreenX(p.x), camera.toScreenY(p.y), rimW * camera.scale)
-
-  /**
-   * Screen anchor of an [EditorOrigin] for error badges (#4) — the same geometry the comment side
-   * uses, extended to subjects and the root. Returns null when off-canvas (collapsed/hidden). Empty
-   * holes ([EditorOrigin.OfSlot], missing subjects) are *not* badged — the ghost already indicates
-   * emptiness — so `OfSlot` resolves to null and `MissingValue` errors are filtered before this is
-   * ever called.
-   */
-  private fun originAnchorScreen(o: EditorOrigin): Triple<Float, Float, Float>? = when (o) {
-    is EditorOrigin.OfNode -> if (anchorShown(o.node)) anchorScreen(o.node) else null
-    is EditorOrigin.OfEffect -> if (anchorShown(o.effect)) anchorScreen(o.effect) else null
-    is EditorOrigin.OfSubject ->
-        if (layout.isVisible(o.owner) && !layout.isCollapsed(o.owner))
-            screenAt(layout.subjectTriPos(o.owner), EditorLayout.TRI_NODE)
-        else null
-    is EditorOrigin.OfSlot -> null
-    EditorOrigin.OfRoot -> screenAt(layout.pos(tree), layout.radiusOf(tree))
-  }
-
-  /** Top-left of a [w]×[h] comment box: popped radially outward from the anchor, clamped to the screen. */
-  private fun commentBoxXY(sx: Float, sy: Float, rim: Float, w: Int, h: Int): Pair<Int, Int> {
-    val (dx, dy) = outward(sx, sy)
-    val gap = rim + 10f
-    val ax = sx + dx * gap; val ay = sy + dy * gap
-    val x = (if (dx >= 0f) ax else ax - w).coerceIn(2f, (width - w - 2).toFloat())
-    val y = (ay - h / 2f).coerceIn(2f, (height - h - 2).toFloat())
-    return x.toInt() to y.toInt()
-  }
-
-  /** Whether [target]'s anchor is currently on the canvas (not hidden by a collapse, not detached). */
-  private fun anchorShown(target: Any): Boolean = when (target) {
-    is Node -> target !== tree && layout.isVisible(target)
-    is GlyphInstance ->
-        if (tree.glyphs.contains(target)) true // an effect is always shown
-        else layout.allNodes().firstOrNull { it.triangle === target }
-            ?.let { layout.isVisible(it) && !layout.isCollapsed(it) } ?: false
-    else -> false
   }
 
   /** The comment box under screen point [mx],[my]. Only the focusable box (the selected element's) is
@@ -420,11 +357,11 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private fun commentAt(mx: Float, my: Float): Comment? {
     val sel = selectedTreeTarget ?: return null
     val c = comments[sel] ?: return null
-    val a = anchorScreen(sel) ?: return null
+    val a = anchors.anchorScreen(sel) ?: return null
     val lines = OverlayText.wrap(font,c.text)
     val w = OverlayText.boxWidth(font,lines)
     val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
-    val (x, y) = commentBoxXY(a.first, a.second, a.third, w, h)
+    val (x, y) = anchors.boxXY(a.first, a.second, a.third, w, h)
     return if (mx >= x && mx <= x + w && my >= y && my <= y + h) c else null
   }
 
@@ -484,7 +421,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   }
 
   /** Whether [target] can hold a comment (any selectable graph element — not the root). */
-  private fun commentable(target: Any?): Boolean = target != null && anchorScreen(target) != null
+  private fun commentable(target: Any?): Boolean = target != null && anchors.anchorScreen(target) != null
 
   /**
    * The confirm stroke (item 4): a short zappy line from the start node to the cursor, gold while
@@ -746,7 +683,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val keys = HashSet<EditorOrigin>().apply { addAll(badges.keys); addAll(errorAlpha.keys) }
     for (o in keys.toList()) {
       val es = badges[o]
-      val anchor = originAnchorScreen(o)
+      val anchor = anchors.originAnchorScreen(o)
       val present = es != null && anchor != null
       val boxShown = present && (showAllErrors || originElement(o) === selectedTreeTarget)
       val pA = approach(errorAlpha[o] ?: 0f, if (present) 1f else 0f, dt, FADE_RATE)
@@ -772,7 +709,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
 
   /** Red error chip, nudged tangentially off the outward rim so it reads apart from a gold comment chip. */
   private fun drawErrorBadge(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, a: Float) {
-    val (dx, dy) = outward(sx, sy)
+    val (dx, dy) = anchors.outward(sx, sy)
     val bx = (sx + dx * (rim + 11f) - dy * 9f).toInt()
     val by = (sy + dy * (rim + 11f) + dx * 9f).toInt()
     g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(0xFF3A1A1A.toInt(), a)) // dark chip backing
@@ -791,9 +728,9 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val lines = OverlayText.wrap(font,es.joinToString("\n") { "• $it" })
     val w = OverlayText.boxWidth(font,lines)
     val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
-    val (x, y0) = commentBoxXY(sx, sy, rim, w, h)
+    val (x, y0) = anchors.boxXY(sx, sy, rim, w, h)
     val y = (y0 + yShift).coerceAtMost(height - h - 2)
-    val (dx, dy) = outward(sx, sy)
+    val (dx, dy) = anchors.outward(sx, sy)
     val rimX = sx + dx * rim
     val rimY = sy + dy * rim
     val nearX = if (dx >= 0f) x.toFloat() else (x + w).toFloat()
