@@ -91,7 +91,10 @@ class ErrorOverlay(
     val w = OverlayText.boxWidth(font, lines)
     val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
     val (x, y0) = anchors.boxXY(sx, sy, rim, w, h)
-    val y = (y0 + yShift).coerceAtMost(screenH() - h - 2)
+    // Stack fully below the comment box (item 1.8): both boxes are centred on the same anchor point,
+    // so separate their centres by half of each — shifting by the comment's *full* height overlapped
+    // a taller (multi-line) error box. [yShift] is the comment box height (0 when there is no note).
+    val y = (if (yShift > 0) y0 + h / 2 + yShift / 2 else y0).coerceAtMost(screenH() - h - 2)
     val (dx, dy) = anchors.outward(sx, sy)
     val rimX = sx + dx * rim
     val rimY = sy + dy * rim
