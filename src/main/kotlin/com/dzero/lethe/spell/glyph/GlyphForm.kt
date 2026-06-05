@@ -45,21 +45,30 @@ data class GlyphForm(val moves: List<Int>) {
     get() = moves.isNotEmpty() && cells().let { it.first() == it.last() }
 
   /**
-   * Match up to draw direction (a backwards stroke counts). For a [closed][isClosed] loop the start
-   * vertex is arbitrary, so any cyclic rotation of the move sequence (forward or reversed) is the
-   * same shape and matches too — otherwise drawing the loop from a different point would fail to
-   * recognise.
+   * The stroke's *figure*: the translation-normalized set of undirected unit segments it draws.
+   * This is what the eye sees — independent of where on the grid it was drawn, which end it was
+   * started from, the order/direction segments were traced in, and (for a self-symmetric figure) its
+   * orientation. Repeated traces of the same segment collapse (a set), matching the ink. The drawn
+   * orientation of an *asymmetric* figure survives, since a rotation or mirror moves its segments to
+   * a different set.
    */
-  fun matches(other: GlyphForm): Boolean {
-    if (moves.size != other.moves.size) return false
-    if (moves == other.moves || reversed().moves == other.moves) return true
-    if (!isClosed) return false
-    val targets = rotations(other.moves) + rotations(other.reversed().moves)
-    return moves in targets
+  private fun figure(): Set<Pair<Cell, Cell>> {
+    val cs = cells()
+    val minX = cs.minOf { it.x }
+    val minY = cs.minOf { it.y }
+    fun norm(c: Cell) = Cell(c.x - minX, c.y - minY)
+    val out = HashSet<Pair<Cell, Cell>>()
+    for (i in 1 until cs.size) {
+      val a = norm(cs[i - 1])
+      val b = norm(cs[i])
+      if (a == b) continue // a zero step draws no segment
+      out += if (a.x < b.x || (a.x == b.x && a.y < b.y)) a to b else b to a // undirected, canonical
+    }
+    return out
   }
 
-  private fun rotations(ms: List<Int>): List<List<Int>> =
-      ms.indices.map { k -> ms.subList(k, ms.size) + ms.subList(0, k) }
+  /** Same shape iff same [figure] — see [figure] for exactly what is and isn't tolerated. */
+  fun matches(other: GlyphForm): Boolean = figure() == other.figure()
 
   companion object {
     // (dx,dy) per move index; y up. Radial CCW: index i = direction at i·22.5°.
