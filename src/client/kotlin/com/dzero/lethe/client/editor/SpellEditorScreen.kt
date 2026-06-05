@@ -152,8 +152,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private val errorAlpha = HashMap<EditorOrigin, Float>()
   private val errorBoxAlpha = HashMap<EditorOrigin, Float>()
   private val FADE_RATE = 14f
-  private var lastMx = 0f // last cursor position (screen), tracked for the C keybind
-  private var lastMy = 0f
   private var swallowNextChar = false // eat the 'c' charTyped that follows the create keybind
 
   override fun isPauseScreen(): Boolean = false
@@ -232,8 +230,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       partialTick: Float,
   ) {
     super.extractRenderState(g, mouseX, mouseY, partialTick)
-    lastMx = mouseX.toFloat()
-    lastMy = mouseY.toFloat()
 
     val t = (System.currentTimeMillis() % 100_000L) / 1000f
     val dt =
