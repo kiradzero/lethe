@@ -18,6 +18,8 @@ import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
+import com.dzero.lethe.spell.metrics.SpellMetrics
+import com.dzero.lethe.spell.parser.SigilParser
 import com.dzero.lethe.spell.sound.GlyphTone
 import com.mojang.brigadier.arguments.StringArgumentType
 import net.minecraft.commands.CommandSourceStack
@@ -52,6 +54,7 @@ object LexiconCommands {
       literal("formtest") { runs { formTest(source) } }
       literal("layouttest") { runs { layoutTest(source) } }
       literal("soundtest") { runs { soundTest(source) } }
+      literal("metricstest") { runs { metricsTest(source) } }
     }
   }
 
@@ -398,6 +401,62 @@ object LexiconCommands {
       val passed = checks.count { it.ok }
       text("$passed/${checks.size} passed") { color = if (passed == checks.size) GREEN else RED }
     }
+    source.sendSuccess({ msg }, false)
+  }
+
+  // Subtask 4 harness: compute ξ/μ/φ/P(drift) for a battery of representative spells so the metric
+  // constants (SpellMetrics.Tuning, GlyphDef.mana, Drift bands) can be calibrated against real numbers.
+  // Pure: parse → compile → SpellMetrics; no world state. Drift% is swept across a few θ values.
+  private fun metricsTest(source: CommandSourceStack) {
+    val thetas = listOf(1.0, 2.0, 5.0, 10.0, 20.0)
+    val battery =
+        listOf(
+            "heal self 5" to "(spell (effect_heal self (number val_5)))",
+            "damage look 10" to "(spell (effect_damage single (number val_1 val_0)))",
+            "AoE damage r5 m8" to "(spell (effect_damage (area (number val_5)) (number val_8)))",
+            "AoE damage r15 m8" to
+                "(spell (effect_damage (area (number val_1 val_5)) (number val_8)))",
+            "heal self (maxHP-HP)" to
+                "(spell (effect_heal self (minus (get_entity_max_health self) (get_entity_health self))))",
+            "teleport ahead 10" to
+                "(spell (effect_teleport self (plus (get_entity_xyz self) (mul (number val_1 val_0) (get_entity_view_direction self)))))",
+            "damage look 10 @night" to
+                "(spell (effect_damage single (number val_1 val_0)) (if_night))",
+            "heal5 + damage10" to
+                "(spell (effect_heal self (number val_5)) (effect_damage single (number val_1 val_0)))",
+        )
+
+    val msg =
+        literalText("") {
+          text("Spell metrics — calibration battery") { color = GOLD }
+          newLine()
+          text("  %-22s %6s %6s   drift%% @ θ=%s".format("spell", "ξ", "μ", thetas.joinToString("/") { "%.0f".format(it) })) {
+            color = YELLOW
+          }
+          newLine()
+          for ((label, src) in battery) {
+            when (val p = SigilParser.parse(src)) {
+              is SigilParser.Result.Err -> {
+                text("  %-22s parse: %s".format(label, p.message)) { color = RED }
+                newLine()
+              }
+              is SigilParser.Result.Ok ->
+                  when (val c = SigilCompiler.compile(p.node)) {
+                    is SigilCompiler.Result.Err -> {
+                      text("  %-22s compile: %s".format(label, c.errors.joinToString())) { color = RED }
+                      newLine()
+                    }
+                    is SigilCompiler.Result.Ok -> {
+                      val m = SpellMetrics.compute(c.sigil)
+                      val drifts =
+                          thetas.joinToString(" ") { "%3.0f".format(m.driftProbability(it) * 100.0) }
+                      text("  %-22s %6.1f %6.1f   %s".format(label, m.xi, m.totalMana, drifts))
+                      newLine()
+                    }
+                  }
+            }
+          }
+        }
     source.sendSuccess({ msg }, false)
   }
 

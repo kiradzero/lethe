@@ -20,9 +20,12 @@ import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
+import com.dzero.lethe.spell.attribute.ModAttributes
+import com.dzero.lethe.spell.metrics.SpellMetrics
 import com.dzero.lethe.spell.sound.GlyphTone
 import com.dzero.lethe.spell.sound.ModSounds
 import kotlin.math.hypot
+import kotlin.math.sin
 import kotlin.random.Random
 import kotlin.math.roundToInt
 import net.minecraft.client.Minecraft
@@ -79,6 +82,22 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private val COMMIT_HANDLE_R =
       EditorLayout.GAP_W // grab/complete tolerance around a gap edge (world)
   private var diag = tree.validate() // recomputed on every placement (drags don't change validity)
+
+  // Live spell metrics (ξ/μ + φ/P(drift) once paired with θ), recomputed alongside [diag]. Null
+  // until the lenient tree compiles cleanly. θ can't change while the editor is open (no in-edit
+  // buffs), so a snapshot beside [diag] is enough — no per-frame recompute.
+  private var metrics: SpellMetrics.Metrics? = null
+  private var theta = 0.0
+  private var maxMana = 0.0
+  // True when some effect arg's value is only known at cast time (e.g. health from an accessor):
+  // SpellMetrics prices it from a nominal estimate, so the reported mana is approximate (shown "~N").
+  private var manaDynamic = false
+  // Last *valid* metrics, kept so an incomplete edit shows the previous numbers (greyed "pending")
+  // instead of blanking the panel.
+  private var lastMetrics: SpellMetrics.Metrics? = null
+  private var lastManaDynamic = false
+  // Metrics-driven ambient mood (subtask 5), recomputed with the snapshot; animation rides time.
+  private var ambient = Ambient.CALM
 
   // Stroke capture (T3.2c): grid cells (gi,gj, y-down) of the stroke being drawn, plus its target
   // region.
@@ -155,7 +174,46 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val prefs = EditorPrefs.load() // tree panel fold/width persist across spells (1.7)
     treePanel.folded = prefs.treeFolded
     treePanel.width = prefs.treeWidth.coerceIn(TreePanel.MIN_W, TreePanel.MAX_W)
+    revalidate()
+  }
+
+  // Recompute diagnostics and the metrics snapshot together so they never drift apart. Called from
+  // every site that mutates the tree.
+  private fun revalidate() {
     diag = tree.validate()
+    val player = Minecraft.getInstance().player
+    theta = player?.getAttributeValue(ModAttributes.THETA) ?: 0.0
+    maxMana = player?.getAttributeValue(ModAttributes.MANA_MAX) ?: 0.0
+    metrics = diag.sigil?.let { SpellMetrics.compute(it) }
+    manaDynamic =
+        diag.sigil?.effects?.any { e -> e.args.any { it.constValue() == null } } ?: false
+    metrics?.let {
+      lastMetrics = it
+      lastManaDynamic = manaDynamic
+    }
+    // Mood follows the displayed metrics (live, or the last valid while mid-edit) so it stays steady.
+    ambient = Ambient.from(metrics ?: lastMetrics, theta, maxMana)
+  }
+
+  // Metrics-driven canvas mood: base fill lightened by μ (brightness) and warmed by φ (warmth), plus a
+  // slow-pulsing warm vignette on the top/bottom edges scaled by P(drift). CALM ambient ≈ the old flat fill.
+  private fun drawAmbientBackground(g: GuiGraphicsExtractor, t: Float) {
+    val lift = (ambient.brightness * 9f).toInt()
+    val warm = (ambient.warmth * 16f).toInt()
+    val r = (0x0B + lift + warm).coerceIn(0, 255)
+    val gg = (0x0B + lift).coerceIn(0, 255)
+    val b = (0x12 + lift - warm / 2).coerceIn(0, 255)
+    g.fill(0, 0, width, height, (0xC0 shl 24) or (r shl 16) or (gg shl 8) or b)
+
+    val pulse = 0.7f + 0.3f * sin(t * 1.5f) // slow breathe
+    val a = (ambient.motion * pulse * 255f).toInt().coerceIn(0, 255)
+    if (a > 2) {
+      val h = (height * 0.22f).toInt()
+      val edge = (a shl 24) or 0xA0381C // warm ember, bright enough to read over the dark canvas
+      val clear = 0x00A0381C
+      g.fillGradient(0, 0, width, h, edge, clear) // top edge fades inward
+      g.fillGradient(0, height - h, width, height, clear, edge) // bottom edge
+    }
   }
 
   /**
@@ -194,7 +252,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     lastT = t
     camera.update(dt)
     layout.tick(dt)
-    g.fill(0, 0, width, height, 0xC00B0B12.toInt())
+    drawAmbientBackground(g, t)
 
     // Drawing grid sits behind the graph (dots show through open circle interiors), screen-space.
     GridRenderer.draw(g, camera, mouseX.toFloat(), mouseY.toFloat())
@@ -204,7 +262,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     pose.pushMatrix()
     pose.translate(camera.panX, camera.panY)
     pose.scale(camera.scale)
-    EditorRenderer.draw(g, layout, t, diag, false, camera.wobble(), dt)
+    EditorRenderer.draw(g, layout, t, diag, false, camera.wobble(), dt, ambient)
     pose.popMatrix()
 
     drawComments(g, t, dt)
@@ -216,6 +274,17 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     pane.draw(g, paletteLabels, selected, hovered)
 
     treePanel.draw(g, height, buildTreeRows(), headerError = !diag.ready)
+    // Show the live metrics, or the last valid ones greyed as "pending" while the spell is incomplete.
+    val pending = metrics == null && lastMetrics != null
+    MetricsPanel.draw(
+        g,
+        width,
+        height,
+        metrics ?: lastMetrics,
+        theta,
+        maxMana,
+        if (pending) lastManaDynamic else manaDynamic,
+        pending)
     drawErrors(g, dt)
     drawShowAllButton(g) // after the panel BG so strip toggles aren't painted over (2c)
     held?.let {
@@ -915,7 +984,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         if (h != null) {
           layout.dropTargetAt(wx, wy)?.let {
             place(it, h)
-            diag = tree.validate()
+            revalidate()
           }
           held = null
           return true
@@ -973,7 +1042,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         is GlyphHit.GapGlyph -> { // root embed/activation slot — not in the tree
           if (hit.activation) hit.root.activation = null
           else { hit.root.embed?.let { EditorRenderer.killGlyph(it) }; hit.root.embed = null }
-          diag = tree.validate()
+          revalidate()
           true
         }
         null -> false
@@ -1014,7 +1083,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     }
     pruneComments() // drop notes on the deleted element and any of its now-unreachable descendants
     if (selectedTreeTarget === target) selectedTreeTarget = null
-    diag = tree.validate()
+    revalidate()
     return true
   }
 
@@ -1321,7 +1390,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
               "${short(def.id)} isn't a digit" to FB_ROLE
           else -> {
             val placed = place(target, def)
-            diag = tree.validate()
+            revalidate()
             placed?.let { EditorRenderer.flyIn(it, from.x, from.y) }
             "+${short(def.id)}" to FB_OK
           }

@@ -1,6 +1,7 @@
 package com.dzero.lethe.spell.editor
 
 import com.dzero.lethe.spell.compiler.CompileError
+import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.SigilCompiler
 import com.dzero.lethe.spell.ir.SigilNode
 import java.util.Collections
@@ -27,6 +28,9 @@ class EditorDiagnostics(
     val errorsByOrigin: Map<EditorOrigin, List<CompileError>>,
     val unanchoredErrors: List<CompileError>,
     val ready: Boolean,
+    // The compiled sigil when the lenient tree compiles cleanly (ready), else null. Surfaced so the
+    // editor can run SpellMetrics on the live spell without a second compile pass.
+    val sigil: CompiledSigil?,
 )
 
 fun RootNode.validate(): EditorDiagnostics {
@@ -51,7 +55,13 @@ fun RootNode.validate(): EditorDiagnostics {
   }
 
   return EditorDiagnostics(
-      empties, subjects, errors, byOrigin, unanchored, result is SigilCompiler.Result.Ok)
+      empties,
+      subjects,
+      errors,
+      byOrigin,
+      unanchored,
+      result is SigilCompiler.Result.Ok,
+      (result as? SigilCompiler.Result.Ok)?.sigil)
 }
 
 /**

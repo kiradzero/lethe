@@ -1,70 +1,167 @@
 package com.dzero.lethe.spell.metrics
 
 import com.dzero.lethe.spell.compiler.CompiledCondition
+import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
+import com.dzero.lethe.spell.compiler.Expr
+import com.dzero.lethe.spell.glyph.GlyphRegistry
+import com.dzero.lethe.spell.glyph.ValueType
 import kotlin.math.exp
 import kotlin.math.pow
 
-// Pure metric functions over a compiled sigil. All tuning constants live in Tuning;
-// only the shapes are load-bearing, the numbers are placeholders for playtest calibration.
+// Pure metric functions over a compiled sigil. ξ (complexity) drives drift; μ (mana) is the sum of
+// every glyph's own mana cost. Tuning holds the ξ + drift constants; per-glyph mana coefficients live
+// on the glyphs (GlyphDef.mana). Numbers are placeholders for playtest calibration.
 object SpellMetrics {
 
   object Tuning {
-    const val LAMBDA = 0.3 // λ — per extra effect-composition level in ξ
-    const val KAPPA = 1.0 // κ — global mana dial (structural part)
-    const val ALPHA = 1.4 // α — superlinear exponent for structural mana
-    const val MAG_C = 1.0 // c — magnitude cost coefficient
-    const val MAG_Q = 1.2 // q — magnitude cost exponent (per numeric parameter)
-    const val DRIFT_SCALE = 0.25 // φ scale in the drift cliff
-    const val DRIFT_EXP = 4.0 // quartic steepness of the drift cliff
+    const val XI_WIDTH = 1.0 // b — per-node complexity (tree size)
+    const val XI_DEPTH = 0.5 // a — per-node depth weight (path-length sum; deep nesting costs more)
+    const val NOMINAL_HEALTH = 14.0 // expected *current* HP (below max, so maxHP−HP ≈ missing HP)
+    const val NOMINAL_MAX_HEALTH = 20.0 // expected max HP (a player's full bar)
+    const val NOMINAL_RADIUS = 8.0 // assumed AoE radius when the radius is only known at cast time
+    const val DRIFT_SCALE = 1.13 // φ at 50% drift is 1.0 (θ=ξ): scale = 1/∛(ln2)
+    const val DRIFT_EXP = 3.0 // cubic steepness — a gradient with a still-decisive threshold
   }
 
   data class Metrics(
       val xi: Double,
-      val structuralMana: Double,
-      val magnitudeMana: Double,
+      val mana: Double,
   ) {
+    // Kept as an alias so existing callers (caster/submission/HUD) read one name.
     val totalMana: Double
-      get() = structuralMana + magnitudeMana
+      get() = mana
 
     // φ = θ/ξ. With ξ = 0 (no real structure) harmony is unbounded: nothing can drift.
     fun harmony(theta: Double): Double = if (xi <= 0.0) Double.POSITIVE_INFINITY else theta / xi
 
-    fun driftProbability(theta: Double): Double = driftProbability(harmony(theta))
+    fun driftProbability(theta: Double): Double = SpellMetrics.driftProbability(harmony(theta))
   }
 
-  fun compute(sigil: CompiledSigil): Metrics {
-    val xi = xi(sigil)
-    val structural = Tuning.KAPPA * xi.pow(Tuning.ALPHA)
-    val magnitude = magnitudeMana(sigil)
-    return Metrics(xi, structural, magnitude)
-  }
+  fun compute(sigil: CompiledSigil): Metrics = Metrics(xi(sigil), mana(sigil))
 
-  // ξ = ( Σ_e base_e · breadth · (1 + λ(depth_e − 1)) / Π_{c∈effect}(1+sel_c) ) /
-  // Π_{c∈spell}(1+sel_c)
-  // 1.1: targeting is now per-effect; breadth pricing is suppressed (placeholder 1.0) until the
-  // game-design metrics pass reworks ξ over the new IR. Depth stays 1 (effects never nest).
+  // ξ = structural complexity of the whole tree = (b·w + a·Σ depth) / Π_conds (1+sel_c).
+  //   w  = node count (effects + their target/arg expr subtrees; conditions are NOT counted),
+  //   Σ depth = path-length sum (each node weighted by its depth → deep nesting costs more, smoothly),
+  //   Π (1+sel_c) = limiting-condition discount: a gate (if_night, …) narrows the spell's scope, so it
+  //                 lowers complexity. (Type-2 control-flow conditions, when added, will instead add
+  //                 structural nodes.)
   private fun xi(sigil: CompiledSigil): Double {
-    val sum =
-        sigil.effects.sumOf { effect ->
-          val baseE = effect.glyph.xi
-          val breadth = 1.0
-          val depth = 1
-          val term = baseE * breadth * (1.0 + Tuning.LAMBDA * (depth - 1))
-          term / selectivity(effect.conditions)
+    var w = 0
+    var sumDepth = 0
+
+    fun visit(e: Expr, depth: Int) {
+      w++
+      sumDepth += depth
+      when (e) {
+        is Expr.Arith -> {
+          visit(e.lhs, depth + 1)
+          visit(e.rhs, depth + 1)
         }
-    return sum / selectivity(sigil.conditions)
+        is Expr.Targets -> e.radius?.let { visit(it, depth + 1) }
+        is Expr.Read,
+        is Expr.Num -> {}
+      }
+    }
+
+    for (effect in sigil.effects) {
+      w++ // the effect node itself, at depth 1
+      sumDepth += 1
+      visit(effect.target, 2)
+      effect.args.forEach { visit(it, 2) }
+    }
+
+    val base = Tuning.XI_WIDTH * w + Tuning.XI_DEPTH * sumDepth
+    val allConds = sigil.conditions + sigil.effects.flatMap { it.conditions }
+    return base / selectivity(allConds)
   }
 
-  // Magnitude part: each numeric parameter contributes c · value^q, independent of conditions.
-  // M5.1: magnitudes are now exprs. Constant-foldable ones keep value pricing; dynamic ones
-  // (accessor-based, e.g. max_health − health) contribute 0 for now — per-magnitude cost
-  // formulas (e.g. e^n, min(0, n−100)) are a later pass.
-  private fun magnitudeMana(sigil: CompiledSigil): Double =
-      sigil.effects.sumOf { e -> e.args.sumOf { magCost(it.constValue() ?: 0.0) } }
+  // μ = Σ over every glyph of its own mana function. Effects price by their scalar magnitude; the
+  // selector/accessor glyphs embedded in exprs price via their GlyphDef (only `area` is non-zero
+  // today); conditions price by their threshold. Additive — AoE is just the `area` glyph's cost.
+  private fun mana(sigil: CompiledSigil): Double {
+    var total = 0.0
 
-  private fun magCost(value: Double): Double =
-      if (value <= 0.0) 0.0 else Tuning.MAG_C * value.pow(Tuning.MAG_Q)
+    fun walk(e: Expr) {
+      total += exprGlyphMana(e)
+      when (e) {
+        is Expr.Arith -> {
+          walk(e.lhs)
+          walk(e.rhs)
+        }
+        is Expr.Targets -> e.radius?.let { walk(it) }
+        is Expr.Read,
+        is Expr.Num -> {}
+      }
+    }
+
+    for (effect in sigil.effects) {
+      total += effect.glyph.mana.eval(effectMagnitude(effect))
+      walk(effect.target)
+      effect.args.forEach { walk(it) }
+    }
+    for (c in sigil.conditions + sigil.effects.flatMap { it.conditions }) {
+      total += c.glyph.mana.eval(c.threshold?.let { estimate(it) })
+    }
+    return total
+  }
+
+  // An effect's magnitude is its first scalar (NUMBER) argument; vec3 destinations (teleport) have no
+  // scalar magnitude and rely on the glyph's own (currently flat) cost.
+  private fun effectMagnitude(e: CompiledEffect): Double? =
+      e.args.firstOrNull { it.type == ValueType.NUMBER }?.let { estimate(it) }
+
+  // Mana of a glyph that the compiler baked into an expr (selectors, accessors, numbers, operators),
+  // looked up from its GlyphDef. A cast-time AoE radius falls back to a nominal so cost stays finite.
+  private fun exprGlyphMana(e: Expr): Double =
+      when (e) {
+        is Expr.Targets ->
+            when (e.kind) {
+              Expr.TargetKind.SELF -> GlyphRegistry.SELF.mana.eval(null)
+              Expr.TargetKind.LOOK -> GlyphRegistry.SINGLE.mana.eval(null)
+              Expr.TargetKind.AREA ->
+                  GlyphRegistry.AREA.mana.eval(e.radius?.let { estimate(it) } ?: Tuning.NOMINAL_RADIUS)
+            }
+        is Expr.Read -> accessorGlyph(e.property).mana.eval(null)
+        is Expr.Num,
+        is Expr.Arith -> 0.0 // number digits and operators are technical (Const 0)
+      }
+
+  private fun accessorGlyph(p: Expr.Property) =
+      when (p) {
+        Expr.Property.COORDS -> GlyphRegistry.COORDS
+        Expr.Property.VIEW_DIRECTION -> GlyphRegistry.VIEW_DIRECTION
+        Expr.Property.HEALTH -> GlyphRegistry.HEALTH
+        Expr.Property.MAX_HEALTH -> GlyphRegistry.MAX_HEALTH
+      }
+
+  // Expected scalar value of a magnitude expr: literals fold exactly, scalar accessor reads use a
+  // nominal expectation, arithmetic folds through. Returns null for non-scalar (vec3 destinations,
+  // entity selectors).
+  private fun estimate(e: Expr): Double? =
+      when (e) {
+        is Expr.Num -> e.value
+        is Expr.Read ->
+            when (e.property) {
+              Expr.Property.HEALTH -> Tuning.NOMINAL_HEALTH
+              Expr.Property.MAX_HEALTH -> Tuning.NOMINAL_MAX_HEALTH
+              else -> null // COORDS / VIEW_DIRECTION are vec3, not a scalar magnitude
+            }
+        is Expr.Targets -> null
+        is Expr.Arith -> {
+          if (e.type != ValueType.NUMBER) null
+          else {
+            val a = estimate(e.lhs) ?: return null
+            val b = estimate(e.rhs) ?: return null
+            when (e.op) {
+              Expr.Op.PLUS -> a + b
+              Expr.Op.MINUS -> a - b
+              Expr.Op.MUL -> a * b
+              Expr.Op.DIV -> if (b == 0.0) return null else a / b
+            }
+          }
+        }
+      }
 
   // Π_c (1 + sel_c): each condition's selectivity (stored in GlyphDef.xi) discounts ξ.
   private fun selectivity(conditions: List<CompiledCondition>): Double =

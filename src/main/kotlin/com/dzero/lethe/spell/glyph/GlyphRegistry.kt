@@ -56,6 +56,7 @@ object GlyphRegistry {
               returns = ValueType.ENTITY,
               xi = 3.0,
               inputs = listOf(InputSlot(ValueType.NUMBER, "radius")),
+              mana = ManaCost.Power(0.05, 2.0), // AoE prices by disc area r²
               description = "All entities within radius",
           )
       )
@@ -78,6 +79,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.ENTITY, "target"),
                       InputSlot(ValueType.NUMBER, "magnitude"),
                   ),
+              mana = ManaCost.Power(1.0, 1.2),
               description = "Restores health",
           )
       )
@@ -95,6 +97,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.ENTITY, "target"),
                       InputSlot(ValueType.NUMBER, "magnitude"),
                   ),
+              mana = ManaCost.Power(1.5, 1.2),
               description = "Deals damage",
           )
       )
@@ -112,6 +115,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.ENTITY, "target"),
                       InputSlot(ValueType.NUMBER, "seconds"),
                   ),
+              mana = ManaCost.Power(0.8, 1.2),
               description = "Sets target on fire",
           )
       )
@@ -129,6 +133,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.ENTITY, "target"),
                       InputSlot(ValueType.NUMBER, "duration"),
                   ),
+              mana = ManaCost.Power(0.8, 1.2),
               description = "Applies slowness",
           )
       )
@@ -146,6 +151,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.ENTITY, "target"),
                       InputSlot(ValueType.NUMBER, "duration"),
                   ),
+              mana = ManaCost.Power(1.0, 1.2),
               description = "Applies a speed impulse",
           )
       )
@@ -164,6 +170,9 @@ object GlyphRegistry {
                       InputSlot(ValueType.ENTITY, "target"),
                       InputSlot(ValueType.VEC3, "destination"),
                   ),
+              // Flat placeholder: teleport's real cost should scale with distance from the caster,
+              // a per-glyph vec3 formula deferred to a later pass.
+              mana = ManaCost.Const(5.0),
               description = "Teleports the target to a position",
           )
       )

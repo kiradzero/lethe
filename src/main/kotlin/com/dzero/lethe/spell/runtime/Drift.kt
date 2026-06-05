@@ -26,13 +26,15 @@ object Drift {
       val casterDebuff: Boolean,
   )
 
-  // Band thresholds (tunable). NONE is unreachable here because the caller only invokes apply()
-  // after a positive P(drift) roll; kept for completeness and the "φ very high" path.
+  // Band thresholds keyed to the φ=θ/ξ scale (φ=1 ⇒ complexity equals mastery). Severity tracks how
+  // far over your head the spell is: at/above your level a drift is MINOR, well beyond it is SEVERE.
+  // NONE is unreachable here (the caller only invokes apply() after a positive P(drift) roll); kept
+  // for completeness and the "φ very high" path.
   fun tierFor(phi: Double): Tier =
       when {
         phi.isInfinite() -> Tier.NONE
-        phi >= 0.20 -> Tier.MINOR
-        phi >= 0.12 -> Tier.MODERATE
+        phi >= 1.0 -> Tier.MINOR
+        phi >= 0.6 -> Tier.MODERATE
         else -> Tier.SEVERE
       }
 

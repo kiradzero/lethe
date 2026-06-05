@@ -38,6 +38,16 @@ object EditorRenderer {
   private var alphaMul = 1f // S5: global alpha multiplier applied at submit (ghost appear, dying decay)
   private const val WOBBLE_EPS = 0.02f   // cutoff below which makeZappy/wobblyArcPts is skipped entirely
 
+  // Subtask 5 ambient: P(drift) restlessness, set at the top of [draw]. Drives per-node depth jitter
+  // (world-space, so it scales with zoom — no extra wobble when zoomed out). 0 = calm = pre-ambient.
+  private var unrest = 0f
+  private val depths = IdentityHashMap<Node, Int>() // node → depth, rebuilt per frame when jittering
+  private const val JITTER_AMP = 2.5f    // max per-node sway, world px (at the deepest nodes, full drift)
+  private const val JITTER_BASE = 1.0f   // base angular speed (rad/s) of the sway
+  private const val JITTER_DEPTH_K = 0.5f // added speed per depth level (deeper = a bit faster)
+  private const val JITTER_MAX_SPEED = 3.2f // speed cap — kept slow on purpose
+  private const val JITTER_DEPTH_CAP = 4 // depth past which amplitude/speed stop growing
+
   // S4: active recognized-glyph fly-ins, keyed by the placed GlyphInstance identity.
   private val flyIns = IdentityHashMap<Any, FlyIn>()
   private class FlyIn(val fromCx: Float, val fromCy: Float, val fromScale: Float, var p: Float)
@@ -126,10 +136,12 @@ object EditorRenderer {
   private const val BADGE_DOT_R = 1.6f  // each dot's radius
   private const val BADGE_SPEED = 0.9f  // orbit angular speed (rad/s) — ~one turn per 7 s
 
-  fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean, wobble: Float, dt: Float) {
+  fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean, wobble: Float, dt: Float, ambient: Ambient = Ambient.CALM) {
+    this.unrest = ambient.motion
     this.wobble = wobble
     this.dt = dt
     this.alphaMul = 1f
+    if (unrest > 0f) buildDepths(layout.root) else depths.clear()
     drawGhosts(g, layout, t, dragging)
     drawConnections(g, layout, layout.root, t, dragging) // wires, below
     drawCircles(g, layout, layout.root, t, diag) // circles/labels, on top
@@ -220,7 +232,7 @@ object EditorRenderer {
         }
       }
     } else {
-      val p = layout.pos(node)
+      val p = nodePos(layout, node, t)
       val r = layout.radiusOf(node)
       val head = node.head ?: return
       head.inputs.forEachIndexed { i, slot ->
@@ -255,7 +267,7 @@ object EditorRenderer {
       t: Float,
       dragging: Boolean,
   ) {
-    val cp = layout.pos(child)
+    val cp = nodePos(layout, child, t)
     val (ux, uy) = unit(ox, oy, cp.x, cp.y)
     val r = layout.radiusOf(child)
     val rc = layout.pos(layout.root)
@@ -435,7 +447,7 @@ object EditorRenderer {
       alphaMul = prev * layout.nodeAppear(node)
       drawNodeShape(g, layout, node, t, diag)
       if (layout.isCollapsed(node)) {  // 2b: badge orbits the collapsed node, one dot per hidden depth.
-        val p = layout.pos(node)
+        val p = nodePos(layout, node, t)
         collapsedBadge(g, p.x, p.y, layout.radiusOf(node) + BADGE_GAP, layout.hiddenDepth(node), t)
       }
       alphaMul = prev
@@ -497,7 +509,7 @@ object EditorRenderer {
       t: Float,
       diag: EditorDiagnostics,
   ) {
-    val p = layout.pos(node)
+    val p = nodePos(layout, node, t)
     val r = layout.radiusOf(node)
 
     // 3.0: a number circle shows its digit/sign/point glyphs evenly on a ring, clockwise from top
@@ -587,6 +599,34 @@ object EditorRenderer {
   }
 
   private fun seed(node: Node): Float = (System.identityHashCode(node) % 1000) / 7f
+
+  // One O(n) DFS mirroring the render recursion (effects' arg children = depth 1, nested deeper), so
+  // jitter doesn't pay an O(n²) parent-scan per node. Effects and the root aren't entered → depth 0.
+  private fun buildDepths(root: RootNode) {
+    depths.clear()
+    root.glyphs.forEach { eff -> eff.inputs.forEach { s -> s.child?.let { depthWalk(it, 1) } } }
+  }
+
+  private fun depthWalk(node: Node, d: Int) {
+    depths[node] = d
+    if (node !is NumberNode) node.head?.inputs?.forEach { s -> s.child?.let { depthWalk(it, d + 1) } }
+  }
+
+  // Ambient depth jitter: a node sways slowly about its laid-out position, amplitude and speed both
+  // growing (capped) with depth so the extremities strain most. Scaled by [unrest] (P(drift)); the
+  // root/effects (depth 0) never move. Deterministic in (node, t), so a node's shape and the wire
+  // endpoints that reference it stay coincident within a frame.
+  private fun nodePos(layout: EditorLayout, node: Node, t: Float): EditorLayout.P {
+    val p = layout.pos(node)
+    if (unrest <= 0f) return p
+    val depth = (depths[node] ?: 0).coerceAtMost(JITTER_DEPTH_CAP)
+    if (depth <= 0) return p
+    val df = depth.toFloat() / JITTER_DEPTH_CAP
+    val speed = (JITTER_BASE + JITTER_DEPTH_K * depth).coerceAtMost(JITTER_MAX_SPEED)
+    val amp = unrest * JITTER_AMP * df
+    val ph = seed(node)
+    return EditorLayout.P(p.x + amp * sin(t * speed + ph), p.y + amp * cos(t * speed * 1.3f + ph))
+  }
 
   private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 

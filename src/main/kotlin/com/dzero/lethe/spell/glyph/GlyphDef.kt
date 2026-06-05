@@ -29,6 +29,9 @@ data class GlyphDef(
     val commutative: Boolean = false,
     val subject: Boolean = false,
     val returnKind: GlyphReturnKind? = null,
+    // This glyph's own mana cost as a function of its magnitude; μ sums it over the whole spell.
+    // Default Const(0): technical/structural glyphs are free unless they declare otherwise.
+    val mana: ManaCost = ManaCost.Const(0.0),
     val description: String = "",
 )
 

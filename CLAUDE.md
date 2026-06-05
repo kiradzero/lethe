@@ -71,8 +71,14 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   `CompiledEffect(glyph, target:Expr, args, conditions)` — each effect owns its target (an `Expr.Targets`
   selector, **set-valued**: self/single/area). `Num` literals are folded from a `number(val_…)` digit
   sequence (3.0). Arithmetic polymorphic (vec3 inferred). `SigilRuntime` evals per cast.
-- `spell/metrics/SpellMetrics` — pure ξ/μ/φ/P(drift), constants in `Tuning`; iterates `sigil.effects`.
-  Breadth pricing **stubbed (=1.0)** since targeting went per-effect (1.1) — balancing is a release task.
+- `spell/metrics/SpellMetrics` — pure ξ/μ/φ/P(drift). **ξ = tree complexity** = `(b·w + a·Σdepth) /
+  Π(1+sel_c)` (w=node count, Σdepth=path-length sum over effects+expr subtrees; conditions are NOT
+  counted, they only *discount* — limiting gates narrow scope). **μ = pure per-glyph sum**: each
+  `GlyphDef.mana` (a `ManaCost`: Const/Power/Linear) evaluated at that glyph's magnitude estimate; AoE
+  is just the `area` glyph's own r² cost (additive, no breadth multiplier); dynamic scalars use nominal
+  estimates (health 14 / maxHP 20), vec3 destinations deferred (teleport flat). No structural-mana term.
+  **φ=θ/ξ**, `P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13); `Drift`
+  tier bands keyed to φ. Constants in `Tuning` + on glyphs are first-pass (verify with `/lethe metricstest`).
 - `spell/runtime/` — `ManaPool` (transient, lazy tick regen), `Drift` (pure over tree + RandomSource),
   `SpellCaster` (orchestration), `SigilRuntime` (pure executor + `Expr` evaluator), `SpellContext`.
 - `spell/attribute/ModAttributes` — `THETA`, `MANA_MAX`. Attached via `mixin/PlayerAttributesMixin`.
