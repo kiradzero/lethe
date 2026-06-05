@@ -16,7 +16,7 @@ object GridRenderer {
     private const val ZOOM_FULL = 6f
     private const val PATCH = 6      // grid-step radius of the rendered patch around the cursor
     private const val CORE = 2       // full-alpha core half-extent (Chebyshev ≤ CORE = a 5×5 block)
-    private const val RGB = 0x00B6C4FF
+    private val RGB = EditorTheme.GRID_RGB
 
     fun draw(g: GuiGraphicsExtractor, camera: Camera, mouseScreenX: Float, mouseScreenY: Float) {
         val zoomFade = ((camera.scale - ZOOM_MIN) / (ZOOM_FULL - ZOOM_MIN)).coerceIn(0f, 1f)

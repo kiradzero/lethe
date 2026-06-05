@@ -83,8 +83,8 @@ class ErrorOverlay(
     val (dx, dy) = anchors.outward(sx, sy)
     val bx = (sx + dx * (rim + 11f) - dy * 9f).toInt()
     val by = (sy + dy * (rim + 11f) + dx * 9f).toInt()
-    g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(0xFF3A1A1A.toInt(), a)) // dark chip backing
-    g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(ERR_RED, a)) // red error mark
+    g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(EditorTheme.CHIP_ERROR_BG, a)) // dark chip backing
+    g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(EditorTheme.ERROR, a)) // red error mark
   }
 
   private fun drawBox(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, es: List<CompileError>, yShift: Int, a: Float) {
@@ -100,21 +100,17 @@ class ErrorOverlay(
     val rimX = sx + dx * rim
     val rimY = sy + dy * rim
     val nearX = if (dx >= 0f) x.toFloat() else (x + w).toFloat()
-    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(ERR_RED, a))
-    g.fill(x, y, x + w, y + h, OverlayText.fade(0xE0200E0E.toInt(), a))
-    g.outline(x, y, w, h, OverlayText.fade(ERR_RED, a))
+    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(EditorTheme.ERROR, a))
+    g.fill(x, y, x + w, y + h, OverlayText.fade(EditorTheme.ERROR_BG, a))
+    g.outline(x, y, w, h, OverlayText.fade(EditorTheme.ERROR, a))
     lines.forEachIndexed { i, line ->
       g.textRenderer()
           .accept(
               TextAlignment.LEFT,
               x + OverlayText.PAD,
               y + OverlayText.PAD + i * font.lineHeight,
-              Component.literal(line.text).withColor(OverlayText.fade(0xFFF0C0C0.toInt(), a)),
+              Component.literal(line.text).withColor(OverlayText.fade(EditorTheme.TEXT_ERROR, a)),
           )
     }
-  }
-
-  private companion object {
-    private val ERR_RED = 0xFFFF6B6B.toInt()
   }
 }

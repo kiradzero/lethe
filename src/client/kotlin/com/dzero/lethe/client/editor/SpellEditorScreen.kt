@@ -68,7 +68,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private var commitTo: EditorLayout.P? = null // the other gap-edge handle (world) — the target
   private var commitComplete = false
   private val COMMIT_OK =
-      0xFF8AE08A.toInt() // confirm line turns green when the chord reaches the far edge
+      EditorTheme.READY // confirm line turns green when the chord reaches the far edge
   private val COMMIT_HANDLE_R =
       EditorLayout.GAP_W // grab/complete tolerance around a gap edge (world)
   private var diag = tree.validate() // recomputed on every placement (drags don't change validity)
@@ -171,8 +171,8 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val a = (ambient.motion * pulse * 255f).toInt().coerceIn(0, 255)
     if (a > 2) {
       val h = (height * 0.22f).toInt()
-      val edge = (a shl 24) or 0xA0381C // warm ember, bright enough to read over the dark canvas
-      val clear = 0x00A0381C
+      val edge = (a shl 24) or EditorTheme.EMBER_RGB // warm ember, bright enough to read over the dark canvas
+      val clear = EditorTheme.EMBER_RGB
       g.fillGradient(0, 0, width, h, edge, clear) // top edge fades inward
       g.fillGradient(0, height - h, width, height, clear, edge) // bottom edge
     }
@@ -283,9 +283,9 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   ) {
     if (treePanel.folded && !enabled) return // no dead icon button when folded
     val x = r[0].toInt(); val y = r[1].toInt(); val w = r[2].toInt(); val h = r[3].toInt()
-    val border = when { !enabled -> 0xFF33333E.toInt(); on -> 0xFFE0C060.toInt(); else -> 0xFF6A6A78.toInt() }
-    val ink = when { !enabled -> 0xFF55596A.toInt(); on -> 0xFFE0C060.toInt(); else -> 0xFFAAB0C0.toInt() }
-    g.fill(x, y, x + w, y + h, if (on && enabled) 0xE0322A14.toInt() else 0xC0141420.toInt())
+    val border = when { !enabled -> EditorTheme.TOGGLE_DISABLED_BORDER; on -> EditorTheme.SELECTED; else -> EditorTheme.MUTED }
+    val ink = when { !enabled -> EditorTheme.TOGGLE_DISABLED_INK; on -> EditorTheme.SELECTED; else -> EditorTheme.TOGGLE_OFF_INK }
+    g.fill(x, y, x + w, y + h, if (on && enabled) EditorTheme.TOGGLE_ON_BG else EditorTheme.OVERLAY_BG_DIM)
     g.outline(x, y, w, h, border)
     if (treePanel.folded)
         g.textRenderer().accept(TextAlignment.CENTER, x + w / 2, y + (h - font.lineHeight) / 2 + 1, Component.literal(icon).withColor(ink))
@@ -308,7 +308,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val start = commitFrom ?: return
     val sx = camera.toScreenX(start.x)
     val sy = camera.toScreenY(start.y)
-    val col = if (commitComplete) COMMIT_OK else StrokeCapture.STROKE
+    val col = if (commitComplete) COMMIT_OK else EditorTheme.STROKE
     val mesh = ZappyMesh()
     val bare = floatArrayOf(sx, sy, mouseX.toFloat(), mouseY.toFloat())
     val pts = Zappy.makeZappy(bare, variance = StrokeCapture.STROKE_VARIANCE, seed = 11.0, time = t)

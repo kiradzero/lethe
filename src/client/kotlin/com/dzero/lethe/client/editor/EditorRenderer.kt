@@ -70,14 +70,11 @@ object EditorRenderer {
   /** Fade out a removed glyph icon from its last drawn pose (S5b). No-op if it was never drawn keyed. */
   fun killGlyph(key: Any) { lastGlyphPose.remove(key)?.let { dyingGlyphs.add(DyingGlyph(it, 1f)) } }
 
-  private val INK = 0xFFB6C4FF.toInt()
-  private val GOLD = 0xFFFFE08A.toInt()   // drawn-stroke ink; a fly-in lerps GOLD → INK as it lands
-  private val FAINT = 0xFF7C8AD0.toInt()
-  private val ACCENT = 0xFFFFD08A.toInt()
-  private val PIP = 0xFFFFFFFF.toInt()
-  private val GHOST = 0x55B6C4FF // empty drop targets: low-alpha placeholder
-  private val WARN = 0xFFFF6B6B.toInt() // unsatisfied required slot (e.g. missing subject)
-  private val READY = 0xFF8AE08A.toInt() // spell validates: outer arc cue
+  private val INK = EditorTheme.INK
+  private val FAINT = EditorTheme.FAINT
+  private val ACCENT = EditorTheme.ENTITY_ACCENT
+  private val PIP = EditorTheme.PIP
+  private val GHOST = EditorTheme.GHOST // empty drop targets: low-alpha placeholder
   private val TOP = (-PI / 2.0).toFloat() // screen-top; angle increases clockwise (y-down)
   private val GAP_CENTER =
       (3.0 * PI / 4.0).toFloat() // §9c: outer-arc opening at lower-left (≈7:30); y-down, so +135°
@@ -476,7 +473,7 @@ object EditorRenderer {
             g, p.x, p.y, outerR,
             rad(gapDeg - GAP_HALF_DEG),
             rad(gapDeg + GAP_HALF_DEG - 360.0),
-            if (diag.ready) READY else FAINT,
+            if (diag.ready) EditorTheme.READY else FAINT,
             t, seed(root) + 9.0,
         )
 
@@ -700,7 +697,7 @@ object EditorRenderer {
       fcy = lerp(fly.fromCy, cy, p)
       fs = lerp(fly.fromScale, s, p)
       frot = lerp(0f, normRot(faceAngle), p)
-      col = lerpArgb(GOLD, INK, p)
+      col = lerpArgb(EditorTheme.STROKE, INK, p) // fly-in lerps stroke ink → neutral ink as it lands
       if (p > 0.99f) flyIns.remove(key)
     }
 

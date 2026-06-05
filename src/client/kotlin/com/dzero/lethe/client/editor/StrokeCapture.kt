@@ -52,10 +52,10 @@ class StrokeCapture(
 
   private var feedback: Feedback? = null
   private val FEEDBACK_MS = 1000L
-  private val BG_RGB = 0x0B0B12
-  private val FB_OK = 0x6AFF8A
-  private val FB_ROLE = 0xFFE08A
-  private val FB_MISS = 0xAAAAAA
+  private val BG_RGB = EditorTheme.FEEDBACK_BG
+  private val FB_OK = EditorTheme.FEEDBACK_OK
+  private val FB_ROLE = EditorTheme.FEEDBACK_ROLE
+  private val FB_MISS = EditorTheme.FEEDBACK_MISS
 
   // Key-drift (sound system): rotates the scale; advanced once per completed stroke.
   private var toneRoot = 0
@@ -212,9 +212,9 @@ class StrokeCapture(
       bare[n * 2 + 1] = mouseY.toFloat()
       val mesh = ZappyMesh()
       val pts = Zappy.makeZappy(bare, variance = STROKE_VARIANCE, seed = 7.0, time = t)
-      Zappy.drawLineSeq(mesh, pts, STROKE_W_OUTER, STROKE)
-      Zappy.drawLineSeq(mesh, pts, STROKE_W_INNER, Zappy.screen(STROKE))
-      val spotCol = Zappy.dodge(STROKE)
+      Zappy.drawLineSeq(mesh, pts, STROKE_W_OUTER, EditorTheme.STROKE)
+      Zappy.drawLineSeq(mesh, pts, STROKE_W_INNER, Zappy.screen(EditorTheme.STROKE))
+      val spotCol = Zappy.dodge(EditorTheme.STROKE)
       var i = 0
       while (i < n * 2) {
         Zappy.drawSpot(mesh, bare[i], bare[i + 1], STROKE_W_OUTER * 0.6f, spotCol)
@@ -254,9 +254,8 @@ class StrokeCapture(
   }
 
   companion object {
-    // Live zappy stroke widths/colour (screen space; the stroke is zoomed-in). Shared with the
-    // Screen's confirm-chord renderer (drawCommitLine).
-    val STROKE = 0xFFFFE08A.toInt()
+    // Live zappy stroke widths (screen space; the stroke is zoomed-in). Shared with the Screen's
+    // confirm-chord renderer (drawCommitLine); the ink itself is EditorTheme.STROKE.
     const val STROKE_W_OUTER = 3f
     const val STROKE_W_INNER = 1.2f
     const val STROKE_VARIANCE = 0.6f // gentle wobble so it still tracks the hand (item 1)

@@ -26,11 +26,11 @@ object MetricsPanel {
   private const val W = 116
   private const val H = PAD * 2 + ROW * 4
 
-  private const val BG = 0xE0141420.toInt()
-  private const val BORDER = 0x60B6C4FF
-  private const val LABEL = 0xFF8C94B4.toInt() // muted ink for the static labels
-  private const val DASH = 0xFF6A7088.toInt() // dimmer still for the "—" placeholder
-  private const val PENDING = 0xFF7A8098.toInt() // grey — last valid values, awaiting a clean compile
+  private val BG = EditorTheme.OVERLAY_BG
+  private val BORDER = EditorTheme.METRIC_BORDER
+  private val LABEL = EditorTheme.METRIC_LABEL // muted ink for the static labels
+  private val DASH = EditorTheme.METRIC_DASH // dimmer still for the "—" placeholder
+  private val PENDING = EditorTheme.METRIC_PENDING // grey — last valid values, awaiting a clean compile
 
   fun draw(
       g: GuiGraphicsExtractor,
@@ -100,18 +100,18 @@ object MetricsPanel {
   private fun tierColor(tier: Drift.Tier?): Int =
       when (tier) {
         null -> DASH
-        Drift.Tier.NONE -> 0xFF8FB4FF.toInt() // calm blue — no drift (ξ = 0)
-        Drift.Tier.MINOR -> 0xFF9CE0A8.toInt() // jade
-        Drift.Tier.MODERATE -> 0xFFE0C060.toInt() // amber
-        Drift.Tier.SEVERE -> 0xFFE08A8A.toInt() // red
+        Drift.Tier.NONE -> EditorTheme.METRIC_CALM // calm blue — no drift (ξ = 0)
+        Drift.Tier.MINOR -> EditorTheme.METRIC_GOOD // jade
+        Drift.Tier.MODERATE -> EditorTheme.METRIC_CAUTION // amber
+        Drift.Tier.SEVERE -> EditorTheme.METRIC_BAD // red
       }
 
   // Affordable (lower bound within the pool) reads green; exceeding it reads red.
   private fun manaColor(mana: Double?, maxMana: Double): Int =
       when {
         mana == null -> DASH
-        mana > maxMana -> 0xFFE08A8A.toInt() // red — over the pool
-        else -> 0xFF9CE0A8.toInt() // jade — affordable
+        mana > maxMana -> EditorTheme.METRIC_BAD // red — over the pool
+        else -> EditorTheme.METRIC_GOOD // jade — affordable
       }
 
   // Soft complexity grade — cool when trivial, warming as structure piles up. Thresholds are
@@ -119,9 +119,9 @@ object MetricsPanel {
   private fun xiColor(xi: Double?): Int =
       when {
         xi == null -> DASH
-        xi < 6.0 -> 0xFF8FB4FF.toInt() // blue — trivial
-        xi < 15.0 -> 0xFFD8E0FF.toInt() // bright ink
-        xi < 30.0 -> 0xFFE0C060.toInt() // amber
-        else -> 0xFFE08A8A.toInt() // red — heavy
+        xi < 6.0 -> EditorTheme.METRIC_CALM // blue — trivial
+        xi < 15.0 -> EditorTheme.METRIC_VALUE // bright ink
+        xi < 30.0 -> EditorTheme.METRIC_CAUTION // amber
+        else -> EditorTheme.METRIC_BAD // red — heavy
       }
 }

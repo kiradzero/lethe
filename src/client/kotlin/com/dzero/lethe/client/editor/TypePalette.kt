@@ -14,14 +14,14 @@ import com.dzero.lethe.spell.glyph.ValueType
 object TypePalette {
   fun hue(type: ValueType): Int =
       when (type) {
-        ValueType.NUMBER -> 0xFF8FB4FF.toInt() // cold blue — scalar
-        ValueType.VEC3 -> 0xFFB69CFF.toInt() // violet — vector
-        ValueType.STRING -> 0xFF9CE0A8.toInt() // jade — text
-        ValueType.NBT -> 0xFF8FD8D0.toInt() // teal — structured
-        ValueType.ENTITY -> 0xFFFFD08A.toInt() // amber — link (matches the entity triangle accent)
-        ValueType.INVENTORY -> 0xFFE0A878.toInt() // copper — item container
-        ValueType.BOOL -> 0xFFEAF0FF.toInt() // near-white — gate/event
-        ValueType.LIST -> 0xFFE09CD0.toInt() // magenta — collection
-        ValueType.NONE -> 0xFFB6C4FF.toInt() // neutral ink — untyped (effects)
+        ValueType.NUMBER -> EditorTheme.TYPE_NUMBER // cold blue — scalar
+        ValueType.VEC3 -> EditorTheme.TYPE_VEC3 // violet — vector
+        ValueType.STRING -> EditorTheme.TYPE_STRING // jade — text
+        ValueType.NBT -> EditorTheme.TYPE_NBT // teal — structured
+        ValueType.ENTITY -> EditorTheme.ENTITY_ACCENT // amber — link (matches the entity triangle accent)
+        ValueType.INVENTORY -> EditorTheme.TYPE_INVENTORY // copper — item container
+        ValueType.BOOL -> EditorTheme.TYPE_BOOL // near-white — gate/event
+        ValueType.LIST -> EditorTheme.TYPE_LIST // magenta — collection
+        ValueType.NONE -> EditorTheme.INK // neutral ink — untyped (effects)
       }
 }

@@ -83,28 +83,28 @@ class CommentLayer(
     val w = OverlayText.boxWidth(font, lines)
     val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
     val (x, y) = anchors.boxXY(sx, sy, rim, w, h)
-    val border = if (focused) 0xFFE0C060.toInt() else 0xFF6A6A78.toInt()
+    val border = if (focused) EditorTheme.SELECTED else EditorTheme.MUTED
     // Leader: a thin screen-space zappy line from the anchor's outward rim to the box's near edge.
     val (dx, dy) = anchors.outward(sx, sy)
     val rimX = sx + dx * rim; val rimY = sy + dy * rim
     val nearX = if (dx >= 0f) x.toFloat() else (x + w).toFloat()
-    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(0xFF6A6A78.toInt(), a))
-    g.fill(x, y, x + w, y + h, OverlayText.fade(0xE0141420.toInt(), a))
+    EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(EditorTheme.MUTED, a))
+    g.fill(x, y, x + w, y + h, OverlayText.fade(EditorTheme.OVERLAY_BG, a))
     g.outline(x, y, w, h, OverlayText.fade(border, a)) // outline is (x,y,width,height), unlike fill's (x1,y1,x2,y2)
     if (empty && !focused) {
-      g.textRenderer().accept(TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD, Component.literal("…").withColor(OverlayText.fade(0x66FFFFFF, a)))
+      g.textRenderer().accept(TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD, Component.literal("…").withColor(OverlayText.fade(EditorTheme.TEXT_HINT, a)))
     } else {
       lines.forEachIndexed { i, line ->
         g.textRenderer().accept(
             TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD + i * font.lineHeight,
-            Component.literal(line.text).withColor(OverlayText.fade(0xFFD8D2C8.toInt(), a)))
+            Component.literal(line.text).withColor(OverlayText.fade(EditorTheme.TEXT_COMMENT, a)))
       }
     }
     if (focused && ((t * 2f).toLong() % 2L == 0L)) { // blinking caret (~0.5 s on/off)
       val (li, col) = OverlayText.caretPos(lines, c.caret)
       val cx = x + OverlayText.PAD + font.width(lines[li].text.substring(0, col))
       val cy = y + OverlayText.PAD + li * font.lineHeight
-      g.fill(cx, cy, cx + 1, cy + font.lineHeight, OverlayText.fade(0xFFE0C060.toInt(), a))
+      g.fill(cx, cy, cx + 1, cy + font.lineHeight, OverlayText.fade(EditorTheme.SELECTED, a))
     }
   }
 
@@ -115,8 +115,8 @@ class CommentLayer(
   private fun drawBadge(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, a: Float) {
     val (dx, dy) = anchors.outward(sx, sy)
     val bx = (sx + dx * (rim + 11f)).toInt(); val by = (sy + dy * (rim + 11f)).toInt()
-    g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(0xFF3A3320.toInt(), a)) // dark chip backing
-    g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(0xFFE0C060.toInt(), a)) // gold note mark
+    g.fill(bx - 3, by - 3, bx + 3, by + 3, OverlayText.fade(EditorTheme.CHIP_NOTE_BG, a)) // dark chip backing
+    g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(EditorTheme.SELECTED, a)) // gold note mark
   }
 
   /** The selected element's comment box under screen point [mx],[my] (the only focusable one), or null. */

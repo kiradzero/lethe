@@ -39,15 +39,15 @@ class TreePanel {
     const val HANDLE_W = 4f
     const val MIN_W = 90f
     const val MAX_W = 360f
-    private val BG = 0xE60E0E16.toInt()
-    private val BORDER = 0xFF3A4366.toInt()
-    private val ICON_BG = 0xCC0E0E16.toInt()
-    private val INK = 0xFFC8D0E8.toInt()
-    private val FAINT = 0xFF6A7290.toInt()
-    private val SEL_BG = 0x55FFD08A
-    private val ERR = 0xFFFF6B6B.toInt()
-    private val HANDLE = 0xFF4A5680.toInt()
-    private val GUIDE = 0x335A6890 // faint vertical indent guides (file-tree style)
+    private val BG = EditorTheme.PANEL_BG
+    private val BORDER = EditorTheme.PANEL_BORDER
+    private val ICON_BG = EditorTheme.PANEL_ICON_BG
+    private val INK = EditorTheme.PANEL_INK
+    private val FAINT = EditorTheme.PANEL_FAINT
+    private val SEL_BG = EditorTheme.PANEL_SEL_BG
+    private val ERR = EditorTheme.ERROR
+    private val HANDLE = EditorTheme.PANEL_HANDLE
+    private val GUIDE = EditorTheme.PANEL_GUIDE // faint vertical indent guides (file-tree style)
   }
 
   private fun bottom(screenH: Int): Float = screenH - TOP
