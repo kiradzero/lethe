@@ -14,18 +14,12 @@ import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.GlyphDef
-import com.dzero.lethe.spell.glyph.GlyphForm
-import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
 import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.metrics.SpellMetrics
-import com.dzero.lethe.spell.sound.GlyphTone
-import com.dzero.lethe.spell.sound.ModSounds
 import kotlin.math.hypot
 import kotlin.math.sin
-import kotlin.random.Random
-import kotlin.math.roundToInt
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
@@ -34,11 +28,9 @@ import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
-import net.minecraft.client.resources.sounds.SimpleSoundInstance
 import net.minecraft.network.chat.Component
 import org.joml.Matrix3x2f
 import org.lwjgl.glfw.GLFW
-import org.slf4j.LoggerFactory
 
 /**
  * Opens on an empty [RootNode] (M5.3.4): inner circle + open outer arc + empty triangle + empty
@@ -49,8 +41,6 @@ import org.slf4j.LoggerFactory
  * subtree rigidly. Retained-mode render.
  */
 class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
-
-  private val FORM_LOG = LoggerFactory.getLogger("LetheGlyphForm")
 
   private val tree = RootNode()
   private var layout = EditorLayout(tree, 0f, 0f)
@@ -100,29 +90,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   // Metrics-driven ambient mood (subtask 5), recomputed with the snapshot; animation rides time.
   private var ambient = Ambient.CALM
 
-  // Stroke capture (T3.2c): grid cells (gi,gj, y-down) of the stroke being drawn, plus its target
-  // region.
-  private val strokeCells = mutableListOf<Pair<Int, Int>>()
-  private val drawnEdges = mutableSetOf<Pair<Pair<Int, Int>, Pair<Int, Int>>>()
-  private var strokeTarget: DropTarget? = null
-  private val snapR = GridRenderer.SPACING * 0.32f // tight dead zones so knight moves register
-  private val maxStrokeCells = 64 // cap to stop cyclic junk strokes (e.g. 136136…)
-  private val STROKE = 0xFFFFE08A.toInt()
-  private val STROKE_W_OUTER =
-      3f // live zappy stroke widths (screen space; the stroke is zoomed-in)
-  private val STROKE_W_INNER = 1.2f
-  private val STROKE_VARIANCE = 0.6f // gentle wobble so it still tracks the hand (item 1)
-
-  // Recognition feedback (T3.3): a short message at the stroke's end, lerping to the backdrop over
-  // ~1s.
-  private class Feedback(val text: String, val rgb: Int, val gi: Int, val gj: Int, val expiry: Long)
-
-  private var feedback: Feedback? = null
-  private val FEEDBACK_MS = 1000L
-  private val BG_RGB = 0x0B0B12
-  private val FB_OK = 0x6AFF8A
-  private val FB_ROLE = 0xFFE08A
-  private val FB_MISS = 0xAAAAAA
+  // Glyph-stroke capture (T3.2c/T3.3) — see [StrokeCapture]. place/short/isDigitGlyph stay here (model
+  // mutation + label helpers); the capture only calls back into them.
+  private val strokeCapture =
+      StrokeCapture(camera, ::place, ::revalidate, ::isDigitGlyph, ::short)
 
   private var lastT = -1f // previous frame's wall-clock seconds, for dt (S2)
   private val AUTO_RECENTER =
@@ -243,7 +214,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     pose.popMatrix()
 
     commentLayer.draw(g, t, dt, selectedTreeTarget)
-    drawStroke(g, mouseX, mouseY, t)
+    strokeCapture.draw(g, mouseX, mouseY, t)
     drawCommitLine(g, mouseX, mouseY, t)
 
     val hovered = pane.rowAt(mouseX.toFloat(), mouseY.toFloat(), palette.size) ?: -1
@@ -325,13 +296,13 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val start = commitFrom ?: return
     val sx = camera.toScreenX(start.x)
     val sy = camera.toScreenY(start.y)
-    val col = if (commitComplete) COMMIT_OK else STROKE
+    val col = if (commitComplete) COMMIT_OK else StrokeCapture.STROKE
     val mesh = ZappyMesh()
     val bare = floatArrayOf(sx, sy, mouseX.toFloat(), mouseY.toFloat())
-    val pts = Zappy.makeZappy(bare, variance = STROKE_VARIANCE, seed = 11.0, time = t)
-    Zappy.drawLineSeq(mesh, pts, STROKE_W_OUTER, col)
-    Zappy.drawLineSeq(mesh, pts, STROKE_W_INNER, Zappy.screen(col))
-    Zappy.drawSpot(mesh, sx, sy, STROKE_W_OUTER * 0.6f, Zappy.dodge(col))
+    val pts = Zappy.makeZappy(bare, variance = StrokeCapture.STROKE_VARIANCE, seed = 11.0, time = t)
+    Zappy.drawLineSeq(mesh, pts, StrokeCapture.STROKE_W_OUTER, col)
+    Zappy.drawLineSeq(mesh, pts, StrokeCapture.STROKE_W_INNER, Zappy.screen(col))
+    Zappy.drawSpot(mesh, sx, sy, StrokeCapture.STROKE_W_OUTER * 0.6f, Zappy.dodge(col))
     g.guiRenderState.addGuiElement(
         ZappyElement(
             mesh.verts(),
@@ -343,69 +314,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     )
   }
 
-  /**
-   * In-progress stroke as a gentle zappy double-line (item 1), projected from grid to screen space,
-   * plus the rubber-band to the cursor and the fading recognition message at the last stroke end.
-   */
-  private fun drawStroke(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {
-    if (strokeCells.isNotEmpty()) {
-      // Idea 3: the whole live stroke including the cursor is one continuous gold zappy line (the
-      // trailing segment to the cursor is wobbled with the rest, not a separate straight
-      // rubber-band).
-      val n = strokeCells.size
-      val bare = FloatArray((n + 1) * 2)
-      strokeCells.forEachIndexed { i, (gi, gj) ->
-        bare[i * 2] = camera.toScreenX(gi * GridRenderer.SPACING)
-        bare[i * 2 + 1] = camera.toScreenY(gj * GridRenderer.SPACING)
-      }
-      bare[n * 2] = mouseX.toFloat()
-      bare[n * 2 + 1] = mouseY.toFloat()
-      val mesh = ZappyMesh()
-      val pts = Zappy.makeZappy(bare, variance = STROKE_VARIANCE, seed = 7.0, time = t)
-      Zappy.drawLineSeq(mesh, pts, STROKE_W_OUTER, STROKE)
-      Zappy.drawLineSeq(mesh, pts, STROKE_W_INNER, Zappy.screen(STROKE))
-      val spotCol = Zappy.dodge(STROKE)
-      var i = 0
-      while (i < n * 2) {
-        Zappy.drawSpot(mesh, bare[i], bare[i + 1], STROKE_W_OUTER * 0.6f, spotCol)
-        i += 2
-      } // spots at snapped nodes only
-      g.guiRenderState.addGuiElement(
-          ZappyElement(
-              mesh.verts(),
-              mesh.colors(),
-              Matrix3x2f(g.pose()),
-              ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()),
-              null,
-          )
-      )
-    }
-    val f = feedback ?: return
-    val remain = f.expiry - System.currentTimeMillis()
-    if (remain <= 0) {
-      feedback = null
-      return
-    }
-    val color = lerpRgb(BG_RGB, f.rgb, (remain.toFloat() / FEEDBACK_MS).coerceIn(0f, 1f))
-    val sx = camera.toScreenX(f.gi * GridRenderer.SPACING).roundToInt()
-    val sy = camera.toScreenY(f.gj * GridRenderer.SPACING).roundToInt()
-    g.textRenderer()
-        .accept(TextAlignment.CENTER, sx, sy - 12, Component.literal(f.text).withColor(color))
-  }
-
-  /** Linear RGB interpolation [from]→[to] at fraction [t] (no alpha; text colour is 24-bit). */
-  private fun lerpRgb(from: Int, to: Int, t: Float): Int {
-    fun ch(shift: Int): Int {
-      val a = (from shr shift) and 0xFF
-      val b = (to shr shift) and 0xFF
-      return (a + (b - a) * t).roundToInt().coerceIn(0, 255)
-    }
-    return (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
-  }
-
-  /**
-   * Live error list (bottom-left, capped) — the rich expected/got/empty feedback from validation.
-   */
   // ── tree panel (1.7) ─────────────────────────────────────────────────────────
 
   /** One flattened tree entry; [target] is a GlyphInstance (effect/subject) or a Node. [owner] is the
@@ -603,8 +511,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         // (no dragging); empty canvas no longer captures strokes (1.8: comments are C).
         if (camera.scale >= GridRenderer.ZOOM_MIN) {
           layout.dropTargetAt(wx, wy)?.let { target ->
-            startStroke(wx, wy)
-            strokeTarget = target
+            strokeCapture.begin(wx, wy, target)
             return true
           }
         }
@@ -858,8 +765,8 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       updateCommit(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
     }
-    if (strokeTarget != null) {
-      appendStroke(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
+    if (strokeCapture.active) {
+      strokeCapture.append(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
     }
     return super.mouseDragged(event, dragX, dragY)
@@ -872,130 +779,12 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         finishCommit()
         return true
       }
-      if (strokeTarget != null) {
-        finalizeStroke()
-        strokeTarget = null
+      if (strokeCapture.active) {
+        strokeCapture.finish()
         return true
       }
     }
     return super.mouseReleased(event)
-  }
-
-  /** Nearest grid node (gi,gj; y-down world) to a world point. */
-  private fun nearestNode(wx: Float, wy: Float): Pair<Int, Int> =
-      (wx / GridRenderer.SPACING).roundToInt() to (wy / GridRenderer.SPACING).roundToInt()
-
-  /** Append the cursor's grid node to the stroke when it's a snapped, valid 16-neighbour step. */
-  private fun appendStroke(wx: Float, wy: Float) {
-    val node = nearestNode(wx, wy)
-    val last = strokeCells.last()
-    if (node == last) return
-    if (
-        hypot(wx - node.first * GridRenderer.SPACING, wy - node.second * GridRenderer.SPACING) >
-            snapR
-    )
-        return
-    // Backtrack onto the previous node = undo the last move (kills 4040… and lets you correct).
-    if (strokeCells.size >= 2 && node == strokeCells[strokeCells.size - 2]) {
-      strokeCells.removeAt(strokeCells.size - 1)
-      drawnEdges.remove(edgeOf(node, last))
-      playTone(GlyphTone.start(toneRoot), volume = 0.12f) // soft low tone on backtrack/undo
-      return
-    }
-    if (strokeCells.size > maxStrokeCells) return
-    // form delta is y-up, so flip the y step.
-    val dir = GlyphForm.moveIndex(node.first - last.first, -(node.second - last.second)) ?: return
-    // Each line may be drawn once (revisiting a node is fine, retracing an edge isn't) — kills
-    // 35713571….
-    val edge = edgeOf(last, node)
-    if (edge in drawnEdges) return
-    drawnEdges += edge
-    strokeCells += node
-    // per-snap tone (sound system): direction → degree, radius from origin → register
-    val origin = strokeCells.first()
-    val radius = hypot((node.first - origin.first).toDouble(), (node.second - origin.second).toDouble())
-    playTone(GlyphTone.note(dir, radius, toneRoot))
-  }
-
-  /** Key-drift (sound system): rotates the scale; advanced once per completed stroke. */
-  private var toneRoot = 0
-
-  private fun playTone(tone: GlyphTone.Note, volume: Float = 0.25f) {
-    val v = volume * (0.9f + Random.nextFloat() * 0.2f) // ±10% humanization so repeats aren't mechanical
-    Minecraft.getInstance()
-        .soundManager
-        .play(SimpleSoundInstance.forUI(ModSounds.ADD_SEGMENT, tone.pitch, v))
-  }
-
-  /** Canonical (order-independent) key for the undirected segment between two grid nodes. */
-  private fun edgeOf(a: Pair<Int, Int>, b: Pair<Int, Int>): Pair<Pair<Int, Int>, Pair<Int, Int>> =
-      if (a.first < b.first || (a.first == b.first && a.second <= b.second)) a to b else b to a
-
-  /** Begin a stroke (glyph or free) anchored at the grid node nearest the click. */
-  private fun startStroke(wx: Float, wy: Float) {
-    strokeCells.clear()
-    drawnEdges.clear()
-    strokeCells += nearestNode(wx, wy)
-    playTone(GlyphTone.start(toneRoot)) // opening tonic on the start dot, in the current key
-  }
-
-  private fun finalizeStroke() {
-    val anchor = strokeCells.lastOrNull()
-    val form =
-        if (strokeCells.size >= 2)
-            GlyphForm(
-                (1 until strokeCells.size).map { i ->
-                  val (px, py) = strokeCells[i - 1]
-                  val (cx, cy) = strokeCells[i]
-                  GlyphForm.moveIndex(cx - px, -(cy - py))!! // every appended step was validated
-                }
-            )
-        else null
-    val from = strokeCentroidWorld() // drawn pose centre (world), for the fly-in — before clearing
-    strokeCells.clear()
-    drawnEdges.clear()
-    // Key-drift: step by 2 (coprime with 5) so each new stroke lands in a different rotation.
-    toneRoot = (toneRoot + 2) % GlyphTone.PENTATONIC.size
-    if (form != null && anchor != null) commitStroke(form, anchor, from)
-  }
-
-  /** World-space centroid of the current stroke cells (the fly-in's from-position). */
-  private fun strokeCentroidWorld(): EditorLayout.P {
-    var sx = 0f
-    var sy = 0f
-    strokeCells.forEach { (gi, gj) ->
-      sx += gi * GridRenderer.SPACING
-      sy += gj * GridRenderer.SPACING
-    }
-    val n = strokeCells.size.coerceAtLeast(1)
-    return EditorLayout.P(sx / n, sy / n)
-  }
-
-  /**
-   * Match the drawn [form]; place its glyph if the role fits the stroke's region, else report why
-   * (T3.3). On a successful placement, seed the recognized-glyph fly-in from the drawn centre
-   * [from] (S4).
-   */
-  private fun commitStroke(form: GlyphForm, anchor: Pair<Int, Int>, from: EditorLayout.P) {
-    val target = strokeTarget ?: return
-    val def = GlyphForms.match(form)?.let { GlyphRegistry.getById(it) }
-    // Dev aid (glyph authoring): log the drawn 0x0–0xf move sequence and what it matched.
-    FORM_LOG.info("drawn form: \"{}\" ({} moves) -> {}", form.code, form.code.length, def?.id ?: "no match")
-    val (text, rgb) =
-        when {
-          def == null -> "unrecognized" to FB_MISS
-          def.role !in target.acceptedRoles -> "${short(def.id)} can't go here" to FB_ROLE
-          target is DropTarget.NumberCircle && !isDigitGlyph(def.id) ->
-              "${short(def.id)} isn't a digit" to FB_ROLE
-          else -> {
-            val placed = place(target, def)
-            revalidate()
-            placed?.let { EditorRenderer.flyIn(it, from.x, from.y) }
-            "+${short(def.id)}" to FB_OK
-          }
-        }
-    feedback =
-        Feedback(text, rgb, anchor.first, anchor.second, System.currentTimeMillis() + FEEDBACK_MS)
   }
 
   private fun short(id: String): String = id.substringAfter(':')
