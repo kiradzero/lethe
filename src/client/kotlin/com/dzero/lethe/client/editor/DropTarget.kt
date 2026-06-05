@@ -66,6 +66,9 @@ sealed interface GlyphHit {
   /** A regular node's head glyph → delete the whole node (its subtree goes with it). */
   data class NodeHead(val node: Node) : GlyphHit
 
+  /** A single digit/sign/point glyph in a number circle → remove digit [index] from [node] (3.0). */
+  data class NumberDigit(val node: NumberNode, val index: Int) : GlyphHit
+
   /** A regular node's subject (triangle) glyph → clear that node's `triangle`. */
   data class NodeSubject(val node: Node) : GlyphHit
 }

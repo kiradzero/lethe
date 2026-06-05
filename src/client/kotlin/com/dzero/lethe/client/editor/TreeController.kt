@@ -132,6 +132,7 @@ class TreeController(
   fun canvasTarget(wx: Float, wy: Float): Any? {
     when (val hit = layout.glyphAt(wx, wy)) {
       is GlyphHit.EffectGlyph -> return tree.glyphs.getOrNull(hit.index)
+      is GlyphHit.NumberDigit -> return hit.node // a digit selects its number circle in the tree
       is GlyphHit.NodeHead -> return hit.node
       is GlyphHit.NodeSubject -> return hit.node.triangle // select the subject entry itself
       is GlyphHit.GapGlyph -> return null

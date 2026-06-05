@@ -18,6 +18,8 @@ import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
 import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.metrics.SpellMetrics
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 import net.minecraft.client.Minecraft
@@ -60,6 +62,26 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   // captured refs: [layout] is swapped in init, width/height change on resize.
   private val anchors = OverlayAnchors(camera, tree, { layout }, { width }, { height })
   private var held: GlyphDef? = null
+
+  // Currently-held WASD keys + the eased pan velocity (screen px/s) they drive, applied per frame.
+  private val panKeys = mutableSetOf<Int>()
+  private var panVelX = 0f
+  private var panVelY = 0f
+
+  // Live glyph reorder (3.0): an in-progress LMB drag of one glyph within a multi-glyph circle — the
+  // root effect ring (execution order) or a number circle (digit order). [number] non-null = digit
+  // drag. The owning list is spliced live as the cursor crosses slot boundaries.
+  private var reorder: Reorder? = null
+
+  private class Reorder(
+      val list: MutableList<GlyphInstance>,
+      val glyph: GlyphInstance,
+      val number: NumberNode?,
+  ) {
+    var moved = false // crossed at least one slot boundary → a real reorder, not a plain click
+    var wasSelected = false // the grabbed element was already selected → release toggles collapse
+    var selectTarget: Any? = null
+  }
 
   // Commit gesture (item 4): a 2-node confirm stroke over the ready arc; fills as drawn, cancels if
   // short.
@@ -211,6 +233,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         }
     lastT = t
     camera.update(dt)
+    applyKeyboardPan(dt) // after update: adds on top of any zoom-anchor-derived pan this frame
     layout.tick(dt)
     drawAmbientBackground(g, t)
 
@@ -336,11 +359,49 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     }
     // C attaches/edits a comment on the selected element; no (commentable) selection → ignored (1.8).
     if (event.key() == GLFW.GLFW_KEY_C && commentLayer.beginCommentOn(selectedTreeTarget)) return true
+    // WASD pans the canvas (held = continuous, applied each frame in extractRenderState).
+    if (event.key() in PAN_KEYS) {
+      panKeys += event.key()
+      return true
+    }
     return super.keyPressed(event)
   }
 
+  override fun keyReleased(event: KeyEvent): Boolean =
+      if (panKeys.remove(event.key())) true else super.keyReleased(event)
+
   override fun charTyped(event: CharacterEvent): Boolean =
       if (commentLayer.handleChar(event)) true else super.charTyped(event)
+
+  /**
+   * Continuous WASD camera pan (screen-space, like MMB drag): the viewport moves toward the held key,
+   * diagonal-normalized. The velocity *eases* toward the input (slight acceleration on press, friction
+   * glide on release). Since the exponential glide is asymptotic, the idle tail is truncated toward
+   * zero with floor/ceil so the camera halts cleanly instead of trembling sub-pixel forever. Suppressed
+   * while a comment is being typed.
+   */
+  private fun applyKeyboardPan(dt: Float) {
+    var dx = 0f
+    var dy = 0f
+    if (!commentLayer.isEditing()) {
+      if (GLFW.GLFW_KEY_A in panKeys) dx += 1f
+      if (GLFW.GLFW_KEY_D in panKeys) dx -= 1f
+      if (GLFW.GLFW_KEY_W in panKeys) dy += 1f
+      if (GLFW.GLFW_KEY_S in panKeys) dy -= 1f
+    }
+    val len = hypot(dx, dy)
+    val held = len > 0f
+    val tvx = if (held) dx / len * PAN_SPEED else 0f // target velocity: full speed held, 0 when released
+    val tvy = if (held) dy / len * PAN_SPEED else 0f
+    val rate = if (held) PAN_ACCEL_RATE else PAN_FRICTION_RATE
+    panVelX = approach(panVelX, tvx, dt, rate)
+    panVelY = approach(panVelY, tvy, dt, rate)
+    if (!held) { // truncate toward zero → sub-1-px/s tail snaps to a dead stop (no tremor)
+      panVelX = if (panVelX >= 0f) floor(panVelX) else ceil(panVelX)
+      panVelY = if (panVelY >= 0f) floor(panVelY) else ceil(panVelY)
+    }
+    if (panVelX != 0f || panVelY != 0f) camera.pan(panVelX * dt, panVelY * dt)
+  }
 
   override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
     val mx = event.x().toFloat()
@@ -371,6 +432,19 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
             revalidate()
           }
           held = null
+          return true
+        }
+        // Grab an effect or digit glyph for a live reorder within its circle. Selection + collapse-on-
+        // reclick are preserved (the latter decided on release if no drag happened).
+        layout.glyphAt(wx, wy)?.let(::armReorder)?.let { r ->
+          reorder = r
+          val target = treeController.canvasTarget(wx, wy)
+          r.selectTarget = target
+          r.wasSelected = target != null && target === selectedTreeTarget
+          if (target != null && !r.wasSelected) {
+            select(target)
+            if (!treePanel.folded) treeController.scrollTo(target)
+          }
           return true
         }
         if (beginCommit(wx, wy)) return true
@@ -418,6 +492,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   private fun deleteAt(wx: Float, wy: Float): Boolean =
       when (val hit = layout.glyphAt(wx, wy)) {
         is GlyphHit.EffectGlyph -> deleteTarget(hit.root.glyphs[hit.index], null)
+        is GlyphHit.NumberDigit -> deleteDigit(hit.node, hit.index)
         is GlyphHit.NodeHead -> deleteTarget(hit.node, null)
         is GlyphHit.NodeSubject -> deleteTarget(hit.node.triangle ?: return false, hit.node)
         is GlyphHit.GapGlyph -> { // root embed/activation slot — not in the tree
@@ -428,6 +503,50 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         }
         null -> false
       }
+
+  /**
+   * Remove one digit/sign/point from a number circle (3.0): RMB takes the glyph under the cursor, not
+   * the whole number. Emptying the circle detaches the now-bare [NumberNode] (with the usual fade +
+   * ghost via [deleteTarget]). Returns true (a digit was hit).
+   */
+  private fun deleteDigit(node: NumberNode, index: Int): Boolean {
+    val gi = node.glyphs.getOrNull(index) ?: return false
+    EditorRenderer.killGlyph(gi)
+    node.glyphs.removeAt(index)
+    if (node.glyphs.isEmpty()) return deleteTarget(node, null)
+    commentLayer.prune()
+    revalidate()
+    return true
+  }
+
+  /** Arm a live reorder if [hit] is a glyph in a multi-glyph circle (effect ring / number circle). */
+  private fun armReorder(hit: GlyphHit): Reorder? =
+      when (hit) {
+        is GlyphHit.EffectGlyph -> Reorder(hit.root.glyphs, hit.root.glyphs[hit.index], null)
+        is GlyphHit.NumberDigit -> Reorder(hit.node.glyphs, hit.node.glyphs[hit.index], hit.node)
+        else -> null
+      }
+
+  /**
+   * Drag step of a live reorder: splice the grabbed glyph to the slot the cursor is nearest, then
+   * reflow (the ring/digits ease to the new order) and revalidate (digit order changes the literal's
+   * value → metrics; effect order is execution order). A no-op until the cursor crosses a boundary.
+   */
+  private fun updateReorder(r: Reorder, wx: Float, wy: Float) {
+    val cur = r.list.indexOf(r.glyph)
+    if (cur < 0) {
+      reorder = null
+      return
+    }
+    val tgt = r.number?.let { layout.digitSlotAt(it, wx, wy) } ?: layout.effectSlotAt(wx, wy)
+    if (tgt != cur && tgt in r.list.indices) {
+      r.list.removeAt(cur)
+      r.list.add(tgt, r.glyph)
+      r.moved = true
+      layout.refresh()
+      revalidate()
+    }
+  }
 
   /**
    * Remove a tree/canvas [target] — an effect [GlyphInstance], an argument [Node]/[NumberNode], or a
@@ -618,6 +737,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       camera.pan(dragX.toFloat(), dragY.toFloat())
       return true
     }
+    reorder?.let {
+      updateReorder(it, camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
+      return true
+    }
     if (committing) {
       updateCommit(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
@@ -632,6 +755,15 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   override fun mouseReleased(event: MouseButtonEvent): Boolean {
     if (treeController.endDrag()) return true
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+      reorder?.let { r ->
+        reorder = null
+        // A grab that never crossed a slot boundary is a plain click: re-clicking an already-selected
+        // collapsible element toggles its collapse, matching mouseClicked's canvas behavior.
+        val t = r.selectTarget
+        if (!r.moved && r.wasSelected && t != null && treeController.childTargets(t).isNotEmpty())
+            layout.toggleCollapse(t)
+        return true
+      }
       if (committing) {
         finishCommit()
         return true
@@ -644,4 +776,11 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     return super.mouseReleased(event)
   }
 
+  private companion object {
+    const val PAN_SPEED = 900f // max keyboard pan speed, screen-space px/s
+    const val PAN_ACCEL_RATE = 12f // velocity ease rate while held (ramp-up)
+    const val PAN_FRICTION_RATE = 9f // velocity ease rate toward 0 once released (glide)
+    val PAN_KEYS =
+        setOf(GLFW.GLFW_KEY_W, GLFW.GLFW_KEY_A, GLFW.GLFW_KEY_S, GLFW.GLFW_KEY_D)
+  }
 }

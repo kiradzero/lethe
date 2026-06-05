@@ -52,6 +52,12 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     // are handled for free; arguments follow their effect via these angles fed into SpellLayout.
     private val ringAngle = IdentityHashMap<GlyphInstance, Float>()
 
+    // Per-digit eased position + appear factor inside number circles (3.0): digits ease around their
+    // ring like effects ease around the root ring (a new digit grows out from the circle centre, a
+    // reorder slides it to its new slot). Keyed by identity so index/count shifts handle themselves.
+    private val curDigit = IdentityHashMap<GlyphInstance, P>()
+    private val appearDigit = IdentityHashMap<GlyphInstance, Float>()
+
     // Per-node empty-subject ghost-triangle appear factor (0→1); subjects are decorations outside the
     // SpellLayout mandala, so they keep their own easing.
     private val subjGhostAnim = IdentityHashMap<Node, Float>()
@@ -207,6 +213,26 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         val filled = subjNodes.filter { it.triangle != null }
         filled.forEach { n -> subjShowAnim[n] = approach(subjShowAnim[n] ?: (if (isCollapsed(n)) 0f else 1f), if (isCollapsed(n)) 0f else 1f, dt, GHOST_RATE) }
         subjShowAnim.keys.retainAll(filled.toSet())
+
+        // 6. number-circle digits ease toward their ring slot (mirrors the root ring): a fresh digit
+        //    grows out from the circle centre, a reorder/repack slides it. Removed digits fall to the
+        //    renderer's own glyph fade-out (via killGlyph), so they aren't retracted here.
+        val liveDigits = Collections.newSetFromMap<GlyphInstance>(IdentityHashMap())
+        for (node in visibleNodes()) {
+            if (node !is NumberNode) continue
+            node.glyphs.forEachIndexed { i, gi ->
+                liveDigits.add(gi)
+                val tp = numberDigitAnchor(node, i)
+                // Copy: pos(node) hands back the node's shared mutable P — easing it would corrupt the
+                // node (and every digit would alias the same point, collapsing them to the centre).
+                val c = curDigit.getOrPut(gi) { appearDigit[gi] = 0f; val s = pos(node); P(s.x, s.y) }
+                c.x = approach(c.x, tp.x, dt, POS_RATE)
+                c.y = approach(c.y, tp.y, dt, POS_RATE)
+                appearDigit[gi] = approach(appearDigit[gi] ?: 0f, 1f, dt, APPEAR_RATE)
+            }
+        }
+        curDigit.keys.retainAll(liveDigits)
+        appearDigit.keys.retainAll(liveDigits)
     }
 
     /** Current ghost appear factor (0→1) for an empty [slot]; 0 if it just sprouted / isn't tracked yet. */
@@ -296,6 +322,43 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         appearNode[node] = 1f
     }
 
+    /** Anchor of digit [i] in number circle [node] (clockwise from top; a lone digit sits centred) —
+     *  the single source of truth shared by the renderer and per-digit hit-testing (3.0). */
+    fun numberDigitAnchor(node: NumberNode, i: Int): P {
+        val p = pos(node)
+        val n = node.glyphs.size
+        if (n <= 1) return p
+        val a = UP + TWO_PI * i / n
+        val ringR = numberRingR(n)
+        return P(p.x + ringR * cos(a), p.y + ringR * sin(a))
+    }
+
+    /** Eased screen position of digit [i] in number circle [node] (its target if not yet ticked). */
+    fun digitPos(node: NumberNode, i: Int): P =
+        node.glyphs.getOrNull(i)?.let { curDigit[it] } ?: numberDigitAnchor(node, i)
+
+    /** Appear factor (0→1) of a digit glyph; 0 while it is freshly added / not yet ticked. */
+    fun digitAppear(gi: GlyphInstance): Float = appearDigit[gi] ?: 0f
+
+    /** Nearest effect-ring slot index to a world point — the live-reorder drop index (3.0). */
+    fun effectSlotAt(wx: Float, wy: Float): Int {
+        val n = root.glyphs.size
+        if (n <= 1) return 0
+        val a = atan2(wy - rootP.y, wx - rootP.x)
+        val k = Math.round((a - (UP + rotation)) / (TWO_PI / n))
+        return ((k % n) + n) % n
+    }
+
+    /** Nearest digit slot index in number circle [node] to a world point (live reorder, 3.0). */
+    fun digitSlotAt(node: NumberNode, wx: Float, wy: Float): Int {
+        val n = node.glyphs.size
+        if (n <= 1) return 0
+        val p = pos(node)
+        val a = atan2(wy - p.y, wx - p.x)
+        val k = Math.round((a - UP) / (TWO_PI / n))
+        return ((k % n) + n) % n
+    }
+
     /** The value slot currently holding [node] (its parent slot), or null. Call before detaching. */
     fun slotHolding(node: Node): Slot? {
         for (n in allNodes()) {
@@ -371,8 +434,10 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
                     consider(GlyphHit.GapGlyph(node, isAct), p.x + bandR * cos(a), p.y + bandR * sin(a), GLYPH_HIT_R)
                 }
             } else if (node is NumberNode) {
-                if (node.glyphs.isNotEmpty())
-                    consider(GlyphHit.NodeHead(node), p.x, p.y, radiusOf(node))
+                node.glyphs.forEachIndexed { i, _ ->
+                    val a = digitPos(node, i) // hit the eased position so clicks match the drawn glyph
+                    consider(GlyphHit.NumberDigit(node, i), a.x, a.y, NUM_DIGIT_R)
+                }
             } else {
                 node.head?.let { consider(GlyphHit.NodeHead(node), p.x, p.y, GLYPH_HIT_R) }
                 if (node.triangle != null && !isCollapsed(node)) {   // collapsed → subject hidden (2b)

@@ -542,13 +542,14 @@ object EditorRenderer {
     // (a lone digit sits centred). Digits stay upright — not rotated to face the centre.
     if (node is NumberNode) {
       zappyCircle(g, p.x, p.y, r, INK, t, seed(node).toDouble())
-      val n = node.glyphs.size
-      val ringR = layout.numberRingR(n)
       node.glyphs.forEachIndexed { i, gi ->
-        val a = TOP + TWO_PI * i / n
-        val gx = if (n <= 1) p.x else p.x + ringR * cos(a)
-        val gy = if (n <= 1) p.y else p.y + ringR * sin(a)
-        glyph(g, gx, gy, gi.id, EditorLayout.NUM_DIGIT_R, t, seed(node) + 50.0 + i, key = gi)
+        val ap = layout.digitAppear(gi) // 0→1 grow/fade-in (and slide on reorder), eased in EditorLayout
+        if (ap < 0.01f) return@forEachIndexed
+        val dp = layout.digitPos(node, i)
+        val prev = alphaMul
+        alphaMul = prev * ap
+        glyph(g, dp.x, dp.y, gi.id, EditorLayout.NUM_DIGIT_R, t, seed(node) + 50.0 + i, key = gi)
+        alphaMul = prev
       }
       return
     }
