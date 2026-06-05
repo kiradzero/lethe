@@ -232,7 +232,9 @@ object EditorRenderer {
       dragging: Boolean,
   ) {
     if (node is RootNode) {
-      effectPositions(layout, node).forEach { (eff, a) ->
+      val rp = layout.pos(node)
+      node.glyphs.forEachIndexed { ei, eff ->
+        val a = layout.effectAnchor(node, rp, ei)
         eff.inputs.forEachIndexed { i, slot ->
           slot.child?.let { c ->
             if (!drawn(layout, c)) return@let   // 2b: skip a fully-hidden (collapsed) child's wire
@@ -281,7 +283,6 @@ object EditorRenderer {
       dragging: Boolean,
   ) {
     val cp = nodePos(layout, child, t)
-    val (ux, uy) = unit(ox, oy, cp.x, cp.y)
     val r = layout.radiusOf(child)
     val rc = layout.pos(layout.root)
     // (ox,oy) is the parent glyph centre; run the dashed curve to the child's centre, fading within
@@ -295,7 +296,12 @@ object EditorRenderer {
     wire(g, ox, oy, cp.x, cp.y, rc.x, rc.y, TypePalette.hue(type), t, dragging,
         fadeR = r, originR = originR, dash = dash, gap = gap)
     alphaMul = prev
-    if (!commutative && arity > 1) pips(g, cp.x - ux * (r + 8f), cp.y - uy * (r + 8f), index + 1, PIP)
+    if (!commutative && arity > 1) {
+      // Unit direction parent→child, for placing the ordinal pips just outside the child rim.
+      val dx = cp.x - ox; val dy = cp.y - oy
+      val ulen = hypot(dx, dy).coerceAtLeast(1e-3f)
+      pips(g, cp.x - dx / ulen * (r + 8f), cp.y - dy / ulen * (r + 8f), index + 1, PIP)
+    }
     drawConnections(g, layout, child, t, dragging)
   }
 
@@ -516,7 +522,8 @@ object EditorRenderer {
     // Inner ordered effect list on a ring, clockwise from top; each effect faces the centre (§ST6).
     // 1.2: the root no longer has a target triangle — targeting is per-effect (each effect's target
     // is an argument circle).
-    effectPositions(layout, root).forEachIndexed { i, (eff, a) ->
+    root.glyphs.forEachIndexed { i, eff ->
+      val a = layout.effectAnchor(root, p, i)
       glyph(g, a.x, a.y, eff.id, GLYPH_RING, t, seed(root) + 100.0 + i, atan2(a.y - p.y, a.x - p.x) - TOP, key = eff)
     }
   }
@@ -605,18 +612,6 @@ object EditorRenderer {
   /**
    * Each root effect glyph paired with its anchor (clockwise from top), from the layout's geometry.
    */
-  private fun effectPositions(layout: EditorLayout, root: RootNode) =
-      layout.pos(root).let { p ->
-        root.glyphs.mapIndexed { i, eff -> eff to layout.effectAnchor(root, p, i) }
-      }
-
-  private fun unit(ax: Float, ay: Float, bx: Float, by: Float): Pair<Float, Float> {
-    val dx = bx - ax
-    val dy = by - ay
-    val len = hypot(dx, dy).coerceAtLeast(1e-3f)
-    return dx / len to dy / len
-  }
-
   private fun seed(node: Node): Float = (System.identityHashCode(node) % 1000) / 7f
 
   // One O(n) DFS mirroring the render recursion (effects' arg children = depth 1, nested deeper), so
@@ -696,17 +691,21 @@ object EditorRenderer {
     val form = GlyphForms.formOf(id) ?: return label(g, cx, cy, shortId(id))
     if (key != null) lastGlyphPose[key] = GlyphPose(cx, cy, id, displayR, faceAngle, seed) // S5b: for a fade on removal
     val cells = form.cells()
-    val minX = cells.minOf { it.x }
-    val maxX = cells.maxOf { it.x }
-    val minY = cells.minOf { it.y }
-    val maxY = cells.maxOf { it.y }
+    // One pass for the bbox (was four minOf/maxOf scans).
+    var minX = cells[0].x; var maxX = minX; var minY = cells[0].y; var maxY = minY
+    for (i in cells.indices) {
+      val c = cells[i]
+      if (c.x < minX) minX = c.x; if (c.x > maxX) maxX = c.x
+      if (c.y < minY) minY = c.y; if (c.y > maxY) maxY = c.y
+    }
     val bx = (minX + maxX) / 2f
     val by = (minY + maxY) / 2f
     // Rotation-invariant fit: scale so the cell farthest from the pivot (the bbox centre = the rotation
     // pivot) lands at GLYPH_FILL·displayR. The glyph then fills the same circular slot at every facing
     // angle — a square no longer bulges past the frame at 45°, a diamond no longer shrinks. [displayR] is
     // the slot *radius*. s = world units per form-cell.
-    val maxR = cells.maxOf { hypot(it.x - bx, it.y - by) }.coerceAtLeast(0.5f)
+    var maxR = 0.5f
+    for (i in cells.indices) { val d = hypot(cells[i].x - bx, cells[i].y - by); if (d > maxR) maxR = d }
     val s = GLYPH_FILL * displayR / maxR
 
     // S4 fly-in: ease the just-recognized glyph from its drawn pose to this live target pose (which still
