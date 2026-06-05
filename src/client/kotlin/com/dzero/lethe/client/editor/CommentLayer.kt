@@ -71,12 +71,12 @@ class CommentLayer(
       alpha[target] = pA; boxAlpha[target] = bA
       val (sx, sy, rim) = anchors.anchorScreen(target) ?: continue
       val c = comments[target] ?: continue // deleted while fading: no content to draw
-      if (pA * bA > 0.01f) drawBox(g, sx, sy, rim, c, t, pA * bA)
+      if (pA * bA > 0.01f) drawBox(g, sx, sy, rim, c, t, pA * bA, boxShown)
       if (pA * (1f - bA) > 0.01f) drawBadge(g, sx, sy, rim, pA * (1f - bA))
     }
   }
 
-  private fun drawBox(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, c: Comment, t: Float, a: Float) {
+  private fun drawBox(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, c: Comment, t: Float, a: Float, showing: Boolean) {
     val focused = c === this.focused
     val empty = c.text.isEmpty()
     val lines = OverlayText.wrap(font, c.text)
@@ -91,13 +91,18 @@ class CommentLayer(
     EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(EditorTheme.MUTED, a))
     g.fill(x, y, x + w, y + h, OverlayText.fade(EditorTheme.OVERLAY_BG, a))
     g.outline(x, y, w, h, OverlayText.fade(border, a)) // outline is (x,y,width,height), unlike fill's (x1,y1,x2,y2)
-    if (empty && !focused) {
-      g.textRenderer().accept(TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD, Component.literal("…").withColor(OverlayText.fade(EditorTheme.TEXT_HINT, a)))
-    } else {
-      lines.forEachIndexed { i, line ->
-        g.textRenderer().accept(
-            TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD + i * font.lineHeight,
-            Component.literal(line.text).withColor(OverlayText.fade(EditorTheme.TEXT_COMMENT, a)))
+    // The TextRenderer ignores the colour's alpha (always opaque), so text can't fade with the box.
+    // Drop it the instant the box starts hiding ([showing] false) and let the background fade out
+    // empty — appearing instantly on show reads fine, only the lingering-then-pop on hide looked wrong.
+    if (showing) {
+      if (empty && !focused) {
+        g.textRenderer().accept(TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD, Component.literal("…").withColor(OverlayText.fade(EditorTheme.TEXT_HINT, a)))
+      } else {
+        lines.forEachIndexed { i, line ->
+          g.textRenderer().accept(
+              TextAlignment.LEFT, x + OverlayText.PAD, y + OverlayText.PAD + i * font.lineHeight,
+              Component.literal(line.text).withColor(OverlayText.fade(EditorTheme.TEXT_COMMENT, a)))
+        }
       }
     }
     if (focused && ((t * 2f).toLong() % 2L == 0L)) { // blinking caret (~0.5 s on/off)

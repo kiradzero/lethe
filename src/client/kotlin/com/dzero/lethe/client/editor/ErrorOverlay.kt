@@ -72,7 +72,7 @@ class ErrorOverlay(
         // Stack below the comment box whenever both are shown on this element (selected or show-all);
         // commentHeight returns 0 when no comment box is drawn there.
         val commentH = commentHeight(originElement(o), selected)
-        drawBox(g, sx, sy, rim, es, commentH, pA * bA)
+        drawBox(g, sx, sy, rim, es, commentH, pA * bA, boxShown)
       }
       if (pA * (1f - bA) > 0.01f) drawBadge(g, sx, sy, rim, pA * (1f - bA)) // badge when unselected/fading
     }
@@ -87,7 +87,7 @@ class ErrorOverlay(
     g.fill(bx - 2, by - 2, bx + 2, by + 2, OverlayText.fade(EditorTheme.ERROR, a)) // red error mark
   }
 
-  private fun drawBox(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, es: List<CompileError>, yShift: Int, a: Float) {
+  private fun drawBox(g: GuiGraphicsExtractor, sx: Float, sy: Float, rim: Float, es: List<CompileError>, yShift: Int, a: Float, showing: Boolean) {
     val lines = OverlayText.wrap(font, es.joinToString("\n") { "• $it" })
     val w = OverlayText.boxWidth(font, lines)
     val h = OverlayText.PAD * 2 + lines.size * font.lineHeight
@@ -103,14 +103,18 @@ class ErrorOverlay(
     EditorRenderer.overlayLine(g, rimX, rimY, nearX, (y + h / 2).toFloat(), OverlayText.fade(EditorTheme.ERROR, a))
     g.fill(x, y, x + w, y + h, OverlayText.fade(EditorTheme.ERROR_BG, a))
     g.outline(x, y, w, h, OverlayText.fade(EditorTheme.ERROR, a))
-    lines.forEachIndexed { i, line ->
-      g.textRenderer()
-          .accept(
-              TextAlignment.LEFT,
-              x + OverlayText.PAD,
-              y + OverlayText.PAD + i * font.lineHeight,
-              Component.literal(line.text).withColor(OverlayText.fade(EditorTheme.TEXT_ERROR, a)),
-          )
+    // The TextRenderer ignores the colour's alpha (always opaque), so drop the text the instant the
+    // box starts hiding ([showing] false) and let the background fade out empty — see CommentLayer.
+    if (showing) {
+      lines.forEachIndexed { i, line ->
+        g.textRenderer()
+            .accept(
+                TextAlignment.LEFT,
+                x + OverlayText.PAD,
+                y + OverlayText.PAD + i * font.lineHeight,
+                Component.literal(line.text).withColor(OverlayText.fade(EditorTheme.TEXT_ERROR, a)),
+            )
+      }
     }
   }
 }
