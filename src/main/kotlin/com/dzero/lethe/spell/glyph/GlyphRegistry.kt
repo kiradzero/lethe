@@ -65,7 +65,7 @@ object GlyphRegistry {
   // xi = base weight base_e used in ξ formula (M2). role EFFECT → root inner ordered list.
   // Input slot 0 is always the ENTITY `target` the effect acts on.
 
-  val HEAL =
+  val EFFECT_HEAL =
       register(
           GlyphDef(
               id = id("effect_heal"),
@@ -83,7 +83,7 @@ object GlyphRegistry {
               description = "Restores health",
           )
       )
-  val DAMAGE =
+  val EFFECT_DAMAGE =
       register(
           GlyphDef(
               id = id("effect_damage"),
@@ -101,7 +101,7 @@ object GlyphRegistry {
               description = "Deals damage",
           )
       )
-  val IGNITE =
+  val EFFECT_IGNITE =
       register(
           GlyphDef(
               id = id("effect_ignite"),
@@ -119,7 +119,7 @@ object GlyphRegistry {
               description = "Sets target on fire",
           )
       )
-  val SLOW =
+  val EFFECT_SLOW =
       register(
           GlyphDef(
               id = id("effect_slow"),
@@ -137,7 +137,7 @@ object GlyphRegistry {
               description = "Applies slowness",
           )
       )
-  val SPEED =
+  val EFFECT_SPEED =
       register(
           GlyphDef(
               id = id("effect_speed"),
@@ -156,7 +156,7 @@ object GlyphRegistry {
           )
       )
   // teleport consumes a VEC3 destination expression (M5.1); a bare teleport is an arity error.
-  val TELEPORT =
+  val EFFECT_TELEPORT =
       register(
           GlyphDef(
               id = id("effect_teleport"),
@@ -174,6 +174,46 @@ object GlyphRegistry {
               // a per-glyph vec3 formula deferred to a later pass.
               mana = ManaCost.Const(5.0),
               description = "Teleports the target to a position",
+          )
+      )
+
+  // A position-targeted effect: slot 0 is a VEC3 position, not an ENTITY (the runtime branches on
+  // target type). Pair with get_ray_block to break the block under the crosshair.
+  val EFFECT_BREAK_BLOCK =
+      register(
+          GlyphDef(
+              id = id("effect_break_block"),
+              type = GlyphType.EFFECT,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              xi = 2.0,
+              returnKind = GlyphReturnKind.VOID,
+              inputs = listOf(InputSlot(ValueType.VEC3, "position")),
+              // No scalar magnitude (slot 0 is a position), so price flat like teleport.
+              mana = ManaCost.Const(3.0),
+              description = "Breaks the block at a position",
+          )
+      )
+
+  // A position-targeted area effect: slot 0 is the VEC3 origin, slot 1 the blast power (= radius in
+  // blocks, clamped at runtime). Block-breaking is gated by ModConfig.explosionGriefing.
+  val EFFECT_EXPLOSION =
+      register(
+          GlyphDef(
+              id = id("effect_explosion"),
+              type = GlyphType.EFFECT,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              xi = 3.0,
+              returnKind = GlyphReturnKind.VOID,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.VEC3, "origin"),
+                      InputSlot(ValueType.NUMBER, "power"),
+                  ),
+              // Scales steeply with radius (area ∝ r²); first-pass, calibrate via /lethe metricstest.
+              mana = ManaCost.Power(1.5, 2.0),
+              description = "Detonates an explosion of the given power at a position",
           )
       )
 
@@ -354,7 +394,7 @@ object GlyphRegistry {
   // Selector-as-head: each accessor is a standalone glyph that reads one property of its subject
   // triangle (no `get` companion). The selector carries the read type.
 
-  val COORDS =
+  val GET_ENTITY_XYZ =
       register(
           GlyphDef(
               id = id("get_entity_xyz"),
@@ -366,7 +406,19 @@ object GlyphRegistry {
               description = "The subject's position",
           )
       )
-  val VIEW_DIRECTION =
+  val GET_ENTITY_EYES =
+      register(
+          GlyphDef(
+              id = id("get_entity_eyes"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              xi = 0.0,
+              subject = true,
+              description = "The subject's eye position",
+          )
+      )
+  val GET_ENTITY_VIEW_DIRECTION =
       register(
           GlyphDef(
               id = id("get_entity_view_direction"),
@@ -378,7 +430,7 @@ object GlyphRegistry {
               description = "The subject's look direction",
           )
       )
-  val HEALTH =
+  val GET_ENTITY_HEALTH =
       register(
           GlyphDef(
               id = id("get_entity_health"),
@@ -390,7 +442,7 @@ object GlyphRegistry {
               description = "The subject's current health",
           )
       )
-  val MAX_HEALTH =
+  val GET_ENTITY_MAX_HEALTH =
       register(
           GlyphDef(
               id = id("get_entity_max_health"),
@@ -402,7 +454,26 @@ object GlyphRegistry {
               description = "The subject's maximum health",
           )
       )
-
+  // Raycasts from `origin` along `direction` and returns the centre of the first block hit (or
+  // ZERO on a miss). Both origin and direction are free VEC3 value args — not a subject accessor —
+  // so it composes with get_entity_xyz / get_entity_view_direction.
+  val GET_RAY_BLOCK =
+      register(
+          GlyphDef(
+              id = id("get_ray_block"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              xi = 0.0,
+              subject = false,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.VEC3, "origin"),
+                      InputSlot(ValueType.VEC3, "direction"),
+                  ),
+              description = "The block hit by a ray cast from origin along direction",
+          )
+      )
   // ── META — root gap ─────────────────────────────────────────────────────────
 
   val EMBED =

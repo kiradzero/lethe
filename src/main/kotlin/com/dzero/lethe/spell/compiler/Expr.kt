@@ -33,6 +33,15 @@ sealed class Expr {
       Expr()
 
   /**
+   * Ray-casts from [origin] along [direction] and resolves to the centre of the first block hit
+   * (or `Vec3.ZERO` on a miss). Always [ValueType.VEC3].
+   */
+  data class RayBlock(val origin: Expr, val direction: Expr) : Expr() {
+    override val type
+      get() = ValueType.VEC3
+  }
+
+  /**
    * An entity selector — the target an effect acts on. Always [ValueType.ENTITY] and evaluated
    * set-valued (`self`/`single` → 0..1 entities, `area` → the entities within [radius]).
    */
@@ -49,6 +58,7 @@ sealed class Expr {
 
   enum class Property {
     COORDS,
+    EYES,
     VIEW_DIRECTION,
     HEALTH,
     MAX_HEALTH,
@@ -71,6 +81,7 @@ sealed class Expr {
       when (this) {
         is Num -> value
         is Read -> null
+        is RayBlock -> null
         is Targets -> null
         is Arith -> {
           if (type != ValueType.NUMBER) null
@@ -95,6 +106,7 @@ sealed class Expr {
             if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
         is Arith -> "(${lhs.describe()} ${op.symbol} ${rhs.describe()})"
         is Read -> "${property.name.lowercase()}(${subject.name.lowercase()})"
+        is RayBlock -> "ray_block(${origin.describe()}, ${direction.describe()})"
         is Targets ->
             kind.name.lowercase() + (radius?.let { "(${it.describe()})" } ?: "")
       }

@@ -234,6 +234,7 @@ object SigilCompiler {
       nid("minus") -> arith(node, Expr.Op.MINUS, diag)
       nid("mul") -> arith(node, Expr.Op.MUL, diag)
       nid("div") -> arith(node, Expr.Op.DIV, diag)
+      nid("get_ray_block") -> rayBlock(node, diag)
       nid("self") -> targets(node, Expr.TargetKind.SELF, diag)
       nid("single") -> targets(node, Expr.TargetKind.LOOK, diag)
       nid("area") -> area(node, diag)
@@ -392,6 +393,19 @@ object SigilCompiler {
     return result
   }
 
+  // ray_block(origin: VEC3, direction: VEC3) → VEC3. Both args compile before bailing so two empty
+  // slots badge independently.
+  private fun rayBlock(node: SigilNode, diag: Diag): Expr? {
+    if (node.args.size != 2) {
+      diag.report(CompileError.WrongArity(node.glyph, 2, node.args.size))
+      return null
+    }
+    val origin = compileExpr(node.args[0], ValueType.VEC3, diag)
+    val direction = compileExpr(node.args[1], ValueType.VEC3, diag)
+    if (origin == null || direction == null) return null
+    return Expr.RayBlock(origin, direction)
+  }
+
   // Selector head (coords/health/…) carries the read type; its single arg is the subject entity.
   private fun accessor(node: SigilNode, def: GlyphDef, diag: Diag): Expr? {
     if (node.args.size != 1) {
@@ -419,6 +433,7 @@ object SigilCompiler {
     val property =
         when (def.id) {
           nid("get_entity_xyz") -> Expr.Property.COORDS
+          nid("get_entity_eyes") -> Expr.Property.EYES
           nid("get_entity_view_direction") -> Expr.Property.VIEW_DIRECTION
           nid("get_entity_health") -> Expr.Property.HEALTH
           nid("get_entity_max_health") -> Expr.Property.MAX_HEALTH

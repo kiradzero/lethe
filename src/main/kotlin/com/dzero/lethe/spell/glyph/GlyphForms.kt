@@ -22,6 +22,8 @@ object GlyphForms {
           "lethe:effect_speed" to GlyphForm.parse("4e4ea4a4"),
           "lethe:effect_slow" to GlyphForm.parse("000ccc8884400c8"),
           "lethe:effect_teleport" to GlyphForm.parse("69f28882cc6"),
+          "lethe:effect_break_block" to GlyphForm.parse("aaee2266ca00ac"),
+          "lethe:effect_explosion" to GlyphForm.parse("3df9b5712eeaa662c2ea6c004488"),
           // VALUE — arithmetic operators and accessors. `mul` has no form yet.
           "lethe:plus" to GlyphForm.parse("88ea00"),
           "lethe:minus" to GlyphForm.parse("488ea00"),
@@ -29,6 +31,7 @@ object GlyphForms {
           "lethe:div" to GlyphForm.parse("4400cc6"),
           "lethe:get_entity_xyz" to GlyphForm.parse("5e2b"),
           "lethe:get_entity_view_direction" to GlyphForm.parse("06ae2006"),
+          "lethe:get_ray_block" to GlyphForm.parse("b005a006444a006"),
           // get_entity_health / get_entity_max_health have no forms yet.
           // Number digits / sign / point (3.0).
           "lethe:val_0" to GlyphForm.parse("40c8"),

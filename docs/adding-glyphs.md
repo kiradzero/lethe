@@ -55,58 +55,70 @@ reverse), so each must be unique. Prove a code round-trips with `/lethe formtest
 
 ## Worked example: "break the block you're looking at"
 
-Spell: `(spell (effect_break_block (get_look_block)))` — ray-cast the block under the
-crosshair, break it. This needs **two new glyphs** and, because the current runtime is
-entity-centric, **one genuine extension** (block-as-target). Code is *not* added here —
-this is the spec of what each touch point needs.
+Spell: `(spell (effect_break_block (get_ray_block (get_entity_eyes (self)) (get_entity_view_direction (self)))))`
+— ray-cast from the caster's eyes along their look direction and break the first block hit.
+This **shipped**: it took **three glyphs** (`get_entity_eyes`, `get_ray_block`,
+`effect_break_block`), one new typed-IR variant (`Expr.RayBlock`), and one runtime extension
+(position-targeted effects). It exercises the easy additive path *and* the one place the
+model pushes back.
 
-### Glyph 1 — `get_look_block` (the raycast)
+### Glyph 1 — `get_entity_eyes` (eye-position accessor)
 
-A value glyph that returns the position of the block the caster is looking at.
+A plain subject accessor, shaped exactly like `get_entity_xyz` but reading eye height — so the
+ray starts at the crosshair, not the feet.
 
-- **GlyphDef** — `id("get_look_block")`, `type = TECHNICAL`, `role = VALUE`,
-  `returns = VEC3` (a position — `VEC3` already covers "position or direction", no new
-  `ValueType` needed), no `inputs`, `subject = false` (it ray-casts from the caster, it
-  doesn't read a chosen subject — like `self`). `xi = 0.0`.
-- **Form** — author a stroke, register in `GlyphForms` (or leave formless to start).
-- **Compiler** — add a `nid("get_look_block")` case (near the `self`/`single` selector
-  mapping) producing a new `Expr` value. Simplest: add `Expr.Property.LOOK_BLOCK` and a
-  *subjectless* read, or a dedicated `Expr.LookBlock` variant typed `VEC3`. (Reusing
-  `Expr.Read` requires a subject; a no-subject ray-cast is cleaner as its own variant.)
-- **Runtime** — evaluate that `Expr` in `evalVec3`: ray-cast from the caster's eyes along
-  look (`ctx.level.clip(ClipContext(eye, eye + look*reach, BLOCK, NONE, caster))`); on a
-  block hit return `hit.blockPos` centre as a `Vec3`, else `Vec3.ZERO` (miss → no-op).
+- **GlyphDef** — `id("get_entity_eyes")`, `TECHNICAL`/`VALUE`, `returns = VEC3`,
+  `subject = true`, `xi = 0.0`.
+- **Compiler** — one line in `accessor()`: `nid("get_entity_eyes") -> Expr.Property.EYES`
+  (new `Expr.Property` enum case).
+- **Runtime** — `evalVec3`'s `Read` branch: `Expr.Property.EYES -> e?.eyePosition ?: Vec3.ZERO`.
+- **Metrics** — `accessorGlyph()` maps `EYES -> GlyphRegistry.GET_ENTITY_EYES`.
 
-`get_look_block` alone is a clean, **purely additive** value glyph — the easy 80% case.
+This is the trivial 80% case: a new accessor is one enum value threaded through the
+exhaustive `when`s.
 
-### Glyph 2 — `effect_break_block` (the effect)
+### Glyph 2 — `get_ray_block` (the raycast)
 
-An effect that breaks the block at a given position.
+A value glyph that ray-casts from `origin` along `direction` and returns the centre of the
+first block hit. **Not** a subject accessor — both args are free `VEC3` value sub-expressions,
+so it composes with `get_entity_eyes` / `get_entity_view_direction` (or any vec3 arithmetic).
 
-- **GlyphDef** — `id("effect_break_block")`, `type = EFFECT`, `role = EFFECT`,
-  `returns = NONE`, `returnKind = VOID`, `inputs = listOf(InputSlot(VEC3, "position"))`,
-  a `mana` cost, an `xi` base weight.
-- **Form** — author + register (or formless).
-- **Runtime / compiler — the real extension.** The current model assumes **every effect
-  targets entities**: `CompiledEffect` carries `target: Expr` (slot 0, `ENTITY`), and
-  `SigilRuntime.execute` does `evalEntities(target)` then `applyEffect` *per entity*. A
-  block effect has **no entity target** — its slot 0 is a `VEC3` position. So this glyph
-  requires:
-  1. **Compiler** — allow an effect whose slot 0 is `VEC3` instead of `ENTITY`: compile it
-     to a position-targeted effect (e.g. `CompiledEffect` with a `VEC3` target Expr, or a
-     small sibling `CompiledBlockEffect`). Relax the "effect slot 0 must be `ENTITY`"
-     assumption for this glyph.
-  2. **Runtime** — in `execute`, branch on effects whose target is a position: evaluate the
-     `VEC3` once (no entity loop) and call a new `applyBlockEffect`, which breaks the block:
-     `ctx.level.destroyBlock(BlockPos.containing(pos), /* dropItems = */ true, ctx.caster)`.
+- **GlyphDef** — `id("get_ray_block")`, `TECHNICAL`/`VALUE`, `returns = VEC3`,
+  `subject = false`, `inputs = [InputSlot(VEC3,"origin"), InputSlot(VEC3,"direction")]`,
+  `xi = 0.0`.
+- **IR** — a dedicated `Expr.RayBlock(origin, direction)` typed `VEC3` (cleaner than reusing
+  `Expr.Read`, which requires a subject). Adding the variant lights up every exhaustive `Expr`
+  `when`: `constValue`/`describe` (Expr.kt), `evalVec3`/`evalNumber` (runtime), and **all four**
+  whens in `SpellMetrics` (depth recurses both children; μ = its `Const(0)` mana; `estimate`
+  → null, it's a vec3). Follow the compiler errors.
+- **Compiler** — `nid("get_ray_block") -> rayBlock(node, diag)` in `inferExpr`; `rayBlock`
+  compiles both args as `VEC3`, *both* before bailing so two empty slots badge independently.
+- **Runtime** — `evalVec3`: `level.clip(ClipContext(origin, origin + dir.normalize()*64,
+  OUTLINE, NONE, caster))`; a `BLOCK` hit → `hit.blockPos.center`, a miss → `Vec3.ZERO`.
+
+### Glyph 3 — `effect_break_block` (position-targeted effect)
+
+An effect whose slot 0 is a `VEC3` **position**, not the usual `ENTITY` target.
+
+- **GlyphDef** — `id("effect_break_block")`, `EFFECT`/`EFFECT`, `returns = NONE`,
+  `returnKind = VOID`, `inputs = [InputSlot(VEC3,"position")]`, flat `mana = Const(...)`
+  (no scalar magnitude to price on — same reason teleport is flat).
+- **Compiler — no change needed.** `compileInputs` is generic over `def.inputs`, so slot 0
+  already compiles to a `VEC3` `CompiledEffect.target`. The old "effect slot 0 is `ENTITY`"
+  assumption lived **only** in the runtime, not the compiler.
+- **Runtime — the one real extension.** `execute` branches on `effect.target.type`: `ENTITY`
+  → the existing per-entity loop; otherwise → evaluate the `VEC3` once (no loop), with a
+  `Vec3.ZERO` ray-miss guard, per-effect conditions resolved against the caster, then
+  `applyBlockEffect` → `level.destroyBlock(BlockPos.containing(pos), /* drop = */ true,
+  caster, /* recursion = */ 512)`. (The 3-arg `destroyBlock` is gone in 26.x.)
 
 ### Why this example is instructive
 
-`get_look_block` shows the **easy path** (declare + draw + one `evalVec3` branch).
-`effect_break_block` shows the **one place the model pushes back**: effects are wired to
-entity targets in both the compiler (`CompiledEffect.target`) and the runtime
-(`execute`'s per-entity loop). Block/position targeting is a real capability to add, not
-just metadata — exactly the kind of thing to scope before coding.
+`get_entity_eyes` is the purely additive case. `get_ray_block` shows a new typed-IR **value**
+variant and how Kotlin's exhaustive `when` marches you through every site that must handle it.
+`effect_break_block` shows the one place the model pushed back — effects were wired to entity
+targets in the runtime's per-entity loop — yet note it needed **no compiler change**, only a
+runtime branch on the target's type.
 
 ---
 
@@ -115,9 +127,9 @@ just metadata — exactly the kind of thing to scope before coding.
 - `./gradlew compileKotlin compileJava` (server/shared) — glyph defs, compiler, runtime live
   in the **main** source set. (Editor rendering of a new form is client: `compileClientKotlin`.)
 - `/lethe formtest` — proves a `GlyphForm` code round-trips and matches.
-- `/lethe unlock get_look_block` + `/lethe unlock effect_break_block` (or `/lethe unlock all`)
+- `/lethe unlock get_entity_eyes get_ray_block effect_break_block` (or `/lethe unlock all`)
   — glyphs are gated per world by `Lexicon`; unseal before `/cast` or editor use.
-- `/cast (spell (effect_break_block (get_look_block)))` to exercise the runtime, or build it
-  in the editor (**G**) and submit.
+- `/cast (spell (effect_break_block (get_ray_block (get_entity_eyes (self)) (get_entity_view_direction (self)))))`
+  to exercise the runtime, or build it in the editor (**G**) and submit.
 - If you added an `Expr` variant / `ValueType`, the `when` exhaustiveness checks will flag
   every site that must handle it — follow the compiler errors.

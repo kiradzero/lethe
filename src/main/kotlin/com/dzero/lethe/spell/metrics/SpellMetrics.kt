@@ -58,6 +58,10 @@ object SpellMetrics {
           visit(e.lhs, depth + 1)
           visit(e.rhs, depth + 1)
         }
+        is Expr.RayBlock -> {
+          visit(e.origin, depth + 1)
+          visit(e.direction, depth + 1)
+        }
         is Expr.Targets -> e.radius?.let { visit(it, depth + 1) }
         is Expr.Read,
         is Expr.Num -> {}
@@ -88,6 +92,10 @@ object SpellMetrics {
         is Expr.Arith -> {
           walk(e.lhs)
           walk(e.rhs)
+        }
+        is Expr.RayBlock -> {
+          walk(e.origin)
+          walk(e.direction)
         }
         is Expr.Targets -> e.radius?.let { walk(it) }
         is Expr.Read,
@@ -123,16 +131,18 @@ object SpellMetrics {
                   GlyphRegistry.AREA.mana.eval(e.radius?.let { estimate(it) } ?: Tuning.NOMINAL_RADIUS)
             }
         is Expr.Read -> accessorGlyph(e.property).mana.eval(null)
+        is Expr.RayBlock -> GlyphRegistry.GET_RAY_BLOCK.mana.eval(null)
         is Expr.Num,
         is Expr.Arith -> 0.0 // number digits and operators are technical (Const 0)
       }
 
   private fun accessorGlyph(p: Expr.Property) =
       when (p) {
-        Expr.Property.COORDS -> GlyphRegistry.COORDS
-        Expr.Property.VIEW_DIRECTION -> GlyphRegistry.VIEW_DIRECTION
-        Expr.Property.HEALTH -> GlyphRegistry.HEALTH
-        Expr.Property.MAX_HEALTH -> GlyphRegistry.MAX_HEALTH
+        Expr.Property.COORDS -> GlyphRegistry.GET_ENTITY_XYZ
+        Expr.Property.EYES -> GlyphRegistry.GET_ENTITY_EYES
+        Expr.Property.VIEW_DIRECTION -> GlyphRegistry.GET_ENTITY_VIEW_DIRECTION
+        Expr.Property.HEALTH -> GlyphRegistry.GET_ENTITY_HEALTH
+        Expr.Property.MAX_HEALTH -> GlyphRegistry.GET_ENTITY_MAX_HEALTH
       }
 
   // Expected scalar value of a magnitude expr: literals fold exactly, scalar accessor reads use a
@@ -147,6 +157,7 @@ object SpellMetrics {
               Expr.Property.MAX_HEALTH -> Tuning.NOMINAL_MAX_HEALTH
               else -> null // COORDS / VIEW_DIRECTION are vec3, not a scalar magnitude
             }
+        is Expr.RayBlock -> null // a vec3 position, not a scalar magnitude
         is Expr.Targets -> null
         is Expr.Arith -> {
           if (e.type != ValueType.NUMBER) null
