@@ -159,8 +159,8 @@ CCW**: index `i` is the direction at `i·22.5°` — even indices the eight king
 The grid is hidden until the user zooms in (it is finer than the circles). Strokes
 must land in a working sub-region (a circle interior, a triangle, the gap, or an
 existing number circle) — strokes on empty canvas are inert annotations.
-`SpellEditorScreen` logs each committed stroke's code (logger `LetheGlyphForm`)
-for authoring.
+`StrokeCapture` (extracted from the Screen) owns the capture and logs each
+committed stroke's code (logger `LetheGlyphForm`) for authoring.
 
 ### 8b. Placement — shape by type
 
@@ -182,8 +182,10 @@ circle** (1.2).
 
 All strokes are per-frame animated **zappy double-lines** ported from Hex
 Casting's `RenderLib` (`makeZappy`/`drawLineSeq`/`drawSpot`), in `client/render/`
-(`Zappy`, `ZappyMesh`, `ZappyElement`, `LetheRenderPipelines`). Constants live
-inline in `EditorRenderer`/`Zappy`.
+(`Zappy`, `ZappyMesh`, `ZappyElement`, `LetheRenderPipelines`). Geometry constants
+live inline in `EditorRenderer`/`Zappy`; **all colours** are named tokens in
+`EditorTheme`. `EditorRenderer` reuses one mesh + cached pose/clip + scratch
+buffers per frame to keep allocation near-zero.
 
 **26.x GUI seam.** `GuiGraphicsExtractor` exposes only axis-aligned `fill`/`blit`
 + a 2D pose. Arbitrary geometry goes through a custom
@@ -231,9 +233,10 @@ each `tick` (no node dragging; the lone manual override is whole-graph `rotation
 
 ## 11. Tree panel & collapse (1.7 / 1.9 / 2b / 2c)
 
-A collapsible, width-resizable left `TreePanel` lists the spell as indented rows
-(effects → argument nodes → subjects; root excluded). Fold state/width persist in
-`EditorPrefs`. Row click selects + glides the camera and syncs with canvas
+A collapsible, width-resizable left `TreePanel` (drawn) driven by `TreeController`
+(row flatten, error rollup, selection sync, scroll/resize) lists the spell as
+indented rows (effects → argument nodes → subjects; root excluded). Fold
+state/width persist in `EditorPrefs`. Row click selects + glides the camera and syncs with canvas
 selection (clicking a circle highlights its row); the fold **arrow** (or re-clicking
 an already-selected node on the canvas) **collapses** it — the subtree drops out of
 `SpellLayout` (mandala shrinks), becomes non-interactive, and shows a rotating dot
@@ -244,7 +247,8 @@ canvas RMB).
 
 Notes pinned to a **graph element** (a node, an effect, or a subject) — not free
 floating — so they ride reflow/zoom/collapse via the layout anchor. One per
-element. Every commented element shows a gold note badge; the editable box renders
+element. Owned by `CommentLayer`; per-element errors by `ErrorOverlay`; shared
+anchor geometry by `OverlayAnchors`, text/box helpers by `OverlayText`. Every commented element shows a gold note badge; the editable box renders
 only for the **selected** element, popped radially outward with a leader line, box
 width fits the text up to a max. **Select an element + press C** to create/edit
 (no selection → C ignored); Esc/click-away blurs (empty notes discarded); a
