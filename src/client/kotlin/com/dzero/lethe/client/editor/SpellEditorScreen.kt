@@ -52,7 +52,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
 
   // Left spell-tree panel (1.7); debug glyph palette [pane] moves to the right.
   private val treePanel = TreePanel()
-  private var resizingTree = false
   // Selected tree target (a GlyphInstance effect or a Node), by identity; synced both ways (1.9).
   private var selectedTreeTarget: Any? = null
 
@@ -112,6 +111,19 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   // Per-node errors (#4): red badges/boxes pinned to errored elements — see [ErrorOverlay]. Stacks its
   // box under a comment box via CommentLayer.shownHeight; diag/font/height read live (suppliers).
   private val errorOverlay = ErrorOverlay(anchors, { font }, tree, { diag }, { height }, commentLayer::shownHeight)
+
+  // Spell-tree panel (1.7/1.9/2b/2c) — see [TreeController]. Selection stays Screen-owned (canvas,
+  // comments, errors key off it): read via { selectedTreeTarget }, written via ::select.
+  private val treeController =
+      TreeController(
+          tree, treePanel, camera, { layout }, { diag }, errorOverlay,
+          { selectedTreeTarget }, ::short, ::select, { t, o -> deleteTarget(t, o) }, { width }, { height })
+
+  /** Switch the selected element, blurring any open note (the single selection-write path, 1.8). */
+  private fun select(target: Any?) {
+    commentLayer.blur()
+    selectedTreeTarget = target
+  }
 
   override fun isPauseScreen(): Boolean = false
 
@@ -221,7 +233,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     val selected = held?.let { palette.indexOf(it) } ?: -1
     pane.draw(g, paletteLabels, selected, hovered)
 
-    treePanel.draw(g, height, buildTreeRows(), headerError = !diag.ready)
+    treePanel.draw(g, height, treeController.rows(), headerError = !diag.ready)
     // Show the live metrics, or the last valid ones greyed as "pending" while the spell is incomplete.
     val pending = metrics == null && lastMetrics != null
     MetricsPanel.draw(
@@ -314,151 +326,6 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     )
   }
 
-  // ── tree panel (1.7) ─────────────────────────────────────────────────────────
-
-  /** One flattened tree entry; [target] is a GlyphInstance (effect/subject) or a Node. [owner] is the
-   *  node a subject triangle hangs off (for positioning it), null otherwise. */
-  private class TreeEntry(val target: Any, val owner: Node?, val depth: Int, val hasChildren: Boolean, val collapsed: Boolean, val label: String)
-
-  /** Flatten the spell into indented entries: root is excluded, so effects are the top level. A node's
-   *  children are its filled input-slot nodes **plus its subject triangle**, so accessor subjects
-   *  (e.g. `get_entity_view_direction`'s `self`) show up too. */
-  private fun buildTree(): List<TreeEntry> {
-    val out = mutableListOf<TreeEntry>()
-    tree.glyphs.forEach { emitEntry(out, it, null, 0) }
-    return out
-  }
-
-  private fun emitEntry(out: MutableList<TreeEntry>, target: Any, owner: Node?, depth: Int) {
-    val kids = childTargets(target)
-    val collapsed = layout.isCollapsed(target)
-    out += TreeEntry(target, owner, depth, kids.isNotEmpty(), collapsed, labelOf(target))
-    if (collapsed) return // 2b: hide descendant rows of a collapsed target
-    val parent = target as? Node // only a node owns a subject; passed down for subject positioning
-    kids.forEach { emitEntry(out, it, parent, depth + 1) }
-  }
-
-  /** Tree children of an entry: its filled input-slot nodes, plus a node's subject glyph. */
-  private fun childTargets(target: Any): List<Any> = when (target) {
-    is NumberNode -> emptyList()
-    is Node -> (target.head?.inputs?.mapNotNull { it.child } ?: emptyList()) + listOfNotNull(target.triangle)
-    is GlyphInstance -> target.inputs.mapNotNull { it.child }
-    else -> emptyList()
-  }
-
-  // Placeholder labels; a translatable display-name layer (self → "Mind's Reflection", …) lands later.
-  private fun labelOf(target: Any): String = when (target) {
-    is NumberNode -> "number"
-    is Node -> target.head?.let { short(it.id) } ?: "?"
-    is GlyphInstance -> short(target.id)
-    else -> "?"
-  }
-
-  /** Render rows for the panel, marking the selected entry and any errored one (2c). */
-  private fun buildTreeRows(): List<TreeRow> {
-    val typed = typedErrorTargets()
-    return buildTree().map {
-      TreeRow(
-          it.depth, it.hasChildren, it.collapsed, it.label,
-          error = rowErrored(it.target, it.collapsed, typed),
-          selected = it.target === selectedTreeTarget)
-    }
-  }
-
-  // ── tree error marks (2c): typed errors + structural incompleteness, rolled up to the row ────
-  /** Editor elements that carry a typed (badged) error, by identity. */
-  private fun typedErrorTargets(): Set<Any> {
-    val s: MutableSet<Any> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
-    errorOverlay.badges().keys.forEach { o -> errorOverlay.originElement(o)?.let { s += it } }
-    return s
-  }
-
-  private fun slotsOfTarget(target: Any): List<Slot> = when (target) {
-    is NumberNode -> emptyList()
-    is Node -> target.head?.inputs ?: emptyList()
-    is GlyphInstance -> target.inputs
-    else -> emptyList()
-  }
-
-  /** A row's own error: a typed error on it, a missing required subject, or an empty input slot. */
-  private fun directlyErrored(target: Any, typed: Set<Any>): Boolean =
-      target in typed ||
-          (target is Node && target in diag.missingSubjects) ||
-          slotsOfTarget(target).any { it in diag.emptySlots }
-
-  /** A row reds when it errors directly, or — while collapsed — when any hidden descendant does. */
-  private fun rowErrored(target: Any, collapsed: Boolean, typed: Set<Any>): Boolean =
-      directlyErrored(target, typed) ||
-          (collapsed && childTargets(target).any { subtreeErrored(it, typed) })
-
-  private fun subtreeErrored(target: Any, typed: Set<Any>): Boolean =
-      directlyErrored(target, typed) || childTargets(target).any { subtreeErrored(it, typed) }
-
-  /** Canvas position of a tree entry: an effect's ring anchor, a subject triangle, or a node's centre. */
-  private fun treeTargetPos(entry: TreeEntry): EditorLayout.P? = when (val target = entry.target) {
-    is GlyphInstance -> {
-      val i = tree.glyphs.indexOf(target)
-      if (i >= 0) layout.effectAnchor(tree, layout.pos(tree), i) else entry.owner?.let { layout.subjectTriPos(it) }
-    }
-    is Node -> layout.pos(target)
-    else -> null
-  }
-
-  /** The tree target under a canvas point (canvas→tree sync), or null. */
-  private fun canvasTreeTarget(wx: Float, wy: Float): Any? {
-    when (val hit = layout.glyphAt(wx, wy)) {
-      is GlyphHit.EffectGlyph -> return tree.glyphs.getOrNull(hit.index)
-      is GlyphHit.NodeHead -> return hit.node
-      is GlyphHit.NodeSubject -> return hit.node.triangle // select the subject entry itself
-      is GlyphHit.GapGlyph -> return null
-      null -> {}
-    }
-    return layout.nodeAt(wx, wy)?.takeIf { it !== tree } // root is excluded from the tree
-  }
-
-  /** Scroll the (unfolded) tree so the row for [target] is visible. */
-  private fun scrollTreeTo(target: Any) {
-    val rows = buildTree()
-    val i = rows.indexOfFirst { it.target === target }.takeIf { it >= 0 } ?: return
-    val rowY = i * TreePanel.ROW_H
-    val viewH = height - 2f * TreePanel.TOP - TreePanel.HEADER_H - TreePanel.BOTTOM_H
-    if (rowY < treePanel.scroll) treePanel.scroll = rowY
-    else if (rowY + TreePanel.ROW_H > treePanel.scroll + viewH) treePanel.scroll = rowY + TreePanel.ROW_H - viewH
-    treePanel.scroll = treePanel.scroll.coerceIn(0f, treePanel.maxScroll(height, rows.size))
-  }
-
-  /** Tree-panel clicks: LMB chrome (unfold icon, header collapse, resize) + row select/fold (1.9/2b);
-   *  RMB on a row deletes it (2c). Returns true to swallow any click landing inside the panel. */
-  private fun handleTreeClick(mx: Float, my: Float, button: Int): Boolean {
-    val left = button == GLFW.GLFW_MOUSE_BUTTON_LEFT
-    if (left) {
-      if (treePanel.iconAt(mx, my)) { treePanel.folded = false; return true }
-      if (treePanel.headerAt(mx, my)) { treePanel.folded = true; return true }
-      if (treePanel.resizeAt(mx, my, height)) { resizingTree = true; return true }
-    }
-    if (!treePanel.contains(mx, my, height)) return false
-    if (treePanel.inStrip(mx, my, height)) return true // swallow strip clicks (toggles handled earlier)
-    val rows = buildTree()
-    val ri = treePanel.rowAt(mx, my, rows.size)
-    if (ri >= 0) {
-      val entry = rows[ri]
-      if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
-        deleteTarget(entry.target, entry.owner) // RMB row delete (2c)
-      } else if (left) {
-        // Fold-arrow column toggles collapse (2b); elsewhere selects + glides the camera (1.9).
-        val ax = TreePanel.MARGIN + TreePanel.PAD + entry.depth * TreePanel.INDENT
-        if (entry.hasChildren && mx >= ax && mx < ax + TreePanel.ARROW_W) {
-          layout.toggleCollapse(entry.target) // fold/unfold; selection + scroll unchanged
-        } else {
-          commentLayer.blur() // switching selection blurs any open note
-          selectedTreeTarget = entry.target
-          treeTargetPos(entry)?.let { camera.centerOn(it.x, it.y, width / 2f, height / 2f) }
-        }
-      }
-    }
-    return true // swallow clicks inside the panel
-  }
-
   override fun keyPressed(event: KeyEvent): Boolean {
     // Editing a comment captures navigation/edit keys; letters fall through to charTyped.
     if (commentLayer.isEditing()) return if (commentLayer.handleKey(event)) true else super.keyPressed(event)
@@ -485,7 +352,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       }
       return true
     }
-    if (handleTreeClick(mx, my, event.button())) return true // tree panel sits above the canvas
+    if (treeController.handleClick(mx, my, event.button())) return true // tree panel sits above the canvas
     // The selected element's comment box sits above the canvas: a left-click on it focuses it and
     // consumes; a click elsewhere blurs (discarding an empty note) and falls through to canvas handling.
     if (commentLayer.handleClick(mx, my, event.button(), selectedTreeTarget)) return true
@@ -518,19 +385,17 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         // Plain click on a circle/glyph selects it in the tree (canvas→tree); clicking an already-
         // selected target that has children folds/unfolds it (2b — like a double-click). Never unfolds
         // the panel.
-        val target = canvasTreeTarget(wx, wy)
+        val target = treeController.canvasTarget(wx, wy)
         if (target != null) {
-          if (target === selectedTreeTarget && childTargets(target).isNotEmpty()) layout.toggleCollapse(target)
+          if (target === selectedTreeTarget && treeController.childTargets(target).isNotEmpty()) layout.toggleCollapse(target)
           else {
-            commentLayer.blur() // switching selection blurs any open note
-            selectedTreeTarget = target
-            if (!treePanel.folded) scrollTreeTo(target)
+            select(target) // blur any open note + set selection
+            if (!treePanel.folded) treeController.scrollTo(target)
           }
           return true
         }
         // Click on empty canvas (nothing hit) deselects the current element (1.8).
-        commentLayer.blur()
-        selectedTreeTarget = null
+        select(null)
       }
       GLFW.GLFW_MOUSE_BUTTON_MIDDLE -> return true // consume so the drag pans the camera
       GLFW.GLFW_MOUSE_BUTTON_RIGHT -> {
@@ -739,12 +604,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       scrollX: Double,
       scrollY: Double,
   ): Boolean {
-    if (treePanel.contains(mouseX.toFloat(), mouseY.toFloat(), height)) {
-      val rows = buildTreeRows().size
-      treePanel.scroll = (treePanel.scroll - scrollY.toFloat() * TreePanel.ROW_H * 2f)
-          .coerceIn(0f, treePanel.maxScroll(height, rows))
-      return true
-    }
+    if (treeController.handleScroll(mouseX, mouseY, scrollY)) return true
     if (scrollY != 0.0) {
       camera.zoomAt(mouseX.toFloat(), mouseY.toFloat(), if (scrollY > 0) 1.1f else 1f / 1.1f)
       return true
@@ -753,10 +613,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   }
 
   override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
-    if (resizingTree) {
-      treePanel.width = (event.x().toFloat() - TreePanel.MARGIN).coerceIn(TreePanel.MIN_W, TreePanel.MAX_W)
-      return true
-    }
+    if (treeController.handleDrag(event.x().toFloat())) return true
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
       camera.pan(dragX.toFloat(), dragY.toFloat())
       return true
@@ -773,7 +630,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   }
 
   override fun mouseReleased(event: MouseButtonEvent): Boolean {
-    if (resizingTree) { resizingTree = false; return true }
+    if (treeController.endDrag()) return true
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
       if (committing) {
         finishCommit()
