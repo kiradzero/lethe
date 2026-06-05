@@ -14,6 +14,9 @@ class ZappyMesh(initialVerts: Int = 256) {
 
     val isEmpty: Boolean get() = n == 0
 
+    /** Reset to empty for reuse across primitives, keeping the backing arrays (no realloc). */
+    fun clear() { n = 0 }
+
     fun vertex(x: Float, y: Float, color: Int) {
         if (n >= col.size) { xy = xy.copyOf(col.size * 4); col = col.copyOf(col.size * 2) }
         xy[n * 2] = x; xy[n * 2 + 1] = y; col[n] = color; n++

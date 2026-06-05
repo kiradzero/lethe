@@ -36,6 +36,13 @@ object EditorRenderer {
   private var wobble = 1f   // S1: zoom-derived wobble strength in [0,1]; below WOBBLE_EPS we draw bare.
   private var dt = 0f       // S4: per-frame delta seconds, for fly-in / decay easing
   private var alphaMul = 1f // S5: global alpha multiplier applied at submit (ghost appear, dying decay)
+  // One reused mesh + pose/clip per frame: every primitive clears & refills [frameMesh] then submits,
+  // avoiding a fresh ZappyMesh + Matrix/Rect allocation each. [framePose]/[frameClip] are captured once
+  // (the camera pose is constant through draw — glyph rotation is baked into point math, not the pose)
+  // and reset to null after, so the external [overlayLine] still captures the current (popped) pose.
+  private val frameMesh = ZappyMesh()
+  private var framePose: Matrix3x2f? = null
+  private var frameClip: ScreenRectangle? = null
   private const val WOBBLE_EPS = 0.02f   // cutoff below which makeZappy/wobblyArcPts is skipped entirely
 
   // Subtask 5 ambient: P(drift) restlessness, set at the top of [draw]. Drives per-node depth jitter
@@ -138,11 +145,16 @@ object EditorRenderer {
     this.wobble = wobble
     this.dt = dt
     this.alphaMul = 1f
+    // Capture the camera pose + clip once: constant for every submit inside this draw (see [framePose]).
+    framePose = Matrix3x2f(g.pose())
+    frameClip = ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight())
     if (unrest > 0f) buildDepths(layout.root) else depths.clear()
     drawGhosts(g, layout, t, dragging)
     drawConnections(g, layout, layout.root, t, dragging) // wires, below
     drawCircles(g, layout, layout.root, t, diag) // circles/labels, on top
     drawDying(g, layout, t, diag) // S5b: fading detached subtrees, on top
+    framePose = null // overlayLine (comment/error leaders) runs later with the popped pose
+    frameClip = null
   }
 
   /**
@@ -320,7 +332,7 @@ object EditorRenderer {
     val pts =
         if (dragging && wobble >= WOBBLE_EPS) Zappy.makeZappy(bare, hops = WIRE_HOPS, variance = WIRE_VARIANCE * wobble, seed = (ox + ey).toDouble(), time = t)
         else bare
-    val mesh = ZappyMesh()
+    val mesh = frameMesh.also { it.clear() }
     // A wire connects two glyph centres ((ox,oy)→(ex,ey)); the containers are just indicators, so the
     // dashed line fades to 0 within each end's circumradius ([originR], [fadeR]) and stays solid in the
     // gap between them — clean against a circle or triangle at any angle (1.2).
@@ -713,7 +725,7 @@ object EditorRenderer {
     val pts =
         if (wobble < WOBBLE_EPS) bare
         else Zappy.makeZappy(bare, variance = GLYPH_VARIANCE * wobble, seed = seed, time = t)
-    val mesh = ZappyMesh()
+    val mesh = frameMesh.also { it.clear() }
     Zappy.drawLineSeq(mesh, pts, GLYPH_W_OUTER, col)
     Zappy.drawLineSeq(mesh, pts, GLYPH_W_INNER, Zappy.screen(col))
     val spotCol = Zappy.dodge(col)
@@ -733,7 +745,7 @@ object EditorRenderer {
   private fun collapsedBadge(g: GuiGraphicsExtractor, cx: Float, cy: Float, orbitR: Float, count: Int, t: Float) {
     if (count <= 0) return
     val base = t * BADGE_SPEED
-    val mesh = ZappyMesh()
+    val mesh = frameMesh.also { it.clear() }
     val h = BADGE_DOT_R
     for (i in 0 until count) {
       val a = base + TWO_PI * i / count
@@ -753,7 +765,7 @@ object EditorRenderer {
   /** A thin straight zappy line in the *current* pose space — used for the screen-space comment leader
    *  (1.8), drawn after the camera pose is popped so it stays a constant size. */
   fun overlayLine(g: GuiGraphicsExtractor, x0: Float, y0: Float, x1: Float, y1: Float, color: Int) {
-    val mesh = ZappyMesh()
+    val mesh = frameMesh.also { it.clear() }
     Zappy.drawLineSeq(mesh, floatArrayOf(x0, y0, x1, y1), 1f, color)
     submit(g, mesh)
   }
@@ -768,15 +780,15 @@ object EditorRenderer {
         colors[i] = (a shl 24) or (colors[i] and 0x00FFFFFF)
       }
     }
-    g.guiRenderState.addGuiElement(
-        ZappyElement(
-            mesh.verts(), colors, Matrix3x2f(g.pose()),
-            ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()), null))
+    // Inside draw() the pose/clip are captured once; overlayLine (outside draw) falls back to live values.
+    val pose = framePose ?: Matrix3x2f(g.pose())
+    val clip = frameClip ?: ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight())
+    g.guiRenderState.addGuiElement(ZappyElement(mesh.verts(), colors, pose, clip, null))
   }
 
   /** Draw a prebuilt polyline [pts] as the double-line in [color] (outer) + [Zappy.screen] (inner core). */
   private fun drawDouble(g: GuiGraphicsExtractor, pts: FloatArray, outerW: Float, innerW: Float, color: Int) {
-    val mesh = ZappyMesh()
+    val mesh = frameMesh.also { it.clear() }
     Zappy.drawLineSeq(mesh, pts, outerW, color)
     Zappy.drawLineSeq(mesh, pts, innerW, Zappy.screen(color))
     submit(g, mesh)
