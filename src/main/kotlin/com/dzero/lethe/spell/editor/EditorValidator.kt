@@ -38,7 +38,7 @@ fun RootNode.validate(): EditorDiagnostics {
   val subjects: MutableSet<Node> = Collections.newSetFromMap(IdentityHashMap())
 
   walk(this) { node ->
-    slotsOf(node).forEach { if (!it.filled) empties += it }
+    node.slots().forEach { if (!it.filled) empties += it }
     if (node.needsSubject && node.triangle == null) subjects += node
   }
 
@@ -47,31 +47,63 @@ fun RootNode.validate(): EditorDiagnostics {
   val result = SigilCompiler.compile(lowered.root, errorOrigins)
   val errors = (result as? SigilCompiler.Result.Err)?.errors ?: emptyList()
 
+  // A condition token (and its subtree) is drawn as a compact ring inside the ConditionNode, not on the
+  // mandala, so its origin has no canvas anchor — a typed error there would light the header/toggle but
+  // never badge the graph. Map every condition-subtree node back to its ConditionNode (which IS laid out)
+  // so those errors re-anchor onto it, matching how conditionStructureError badges it.
+  val condOwner = IdentityHashMap<Node, ConditionNode>()
+  walk(this) { node ->
+    if (node is ConditionNode) node.tokens.forEach { registerConditionSubtree(it, node, condOwner) }
+  }
+
   val byOrigin = LinkedHashMap<EditorOrigin, MutableList<CompileError>>()
   val unanchored = mutableListOf<CompileError>()
   for (e in errors) {
-    val origin = errorOrigins[e]?.let { lowered.origin[it] }
+    val origin = errorOrigins[e]?.let { lowered.origin[it] }?.let { redirectConditionOrigin(it, condOwner) }
     if (origin != null) byOrigin.getOrPut(origin) { mutableListOf() } += e else unanchored += e
+  }
+
+  // Type-2: a malformed condition lowers to a hole → a `MissingValue` the overlay filters ("a ghost
+  // already shows it"), but the condition ring has no ghost. Badge the ConditionNode directly with a
+  // non-filtered ScalarError so the mistake is visible (and the spell isn't ready).
+  val extraErrors = mutableListOf<CompileError>()
+  walk(this) { node ->
+    if (node is ConditionNode)
+        conditionStructureError(node)?.let {
+          val e = CompileError.ScalarError(it)
+          byOrigin.getOrPut(EditorOrigin.OfNode(node)) { mutableListOf() } += e
+          extraErrors += e
+        }
   }
 
   return EditorDiagnostics(
       empties,
       subjects,
-      errors,
+      errors + extraErrors,
       byOrigin,
       unanchored,
-      result is SigilCompiler.Result.Ok,
+      result is SigilCompiler.Result.Ok && extraErrors.isEmpty(),
       (result as? SigilCompiler.Result.Ok)?.sigil)
 }
 
-/**
- * Input slots a node owns: root → every effect's inputs (target slot 0 included); regular → its
- * head's inputs.
- */
-private fun slotsOf(node: Node): List<Slot> =
-    if (node is RootNode) node.glyphs.flatMap { it.inputs } else node.head?.inputs ?: emptyList()
+/** Register [token] and every node in its subtree (input children, recursively) as owned by [owner]. */
+private fun registerConditionSubtree(token: Node, owner: ConditionNode, map: IdentityHashMap<Node, ConditionNode>) {
+  map[token] = owner
+  token.slots().forEach { it.child?.let { c -> registerConditionSubtree(c, owner, map) } }
+}
+
+/** If [origin]'s node lives inside a condition subtree, re-anchor it onto the enclosing ConditionNode. */
+private fun redirectConditionOrigin(origin: EditorOrigin, condOwner: Map<Node, ConditionNode>): EditorOrigin {
+  val node =
+      when (origin) {
+        is EditorOrigin.OfNode -> origin.node
+        is EditorOrigin.OfSubject -> origin.owner
+        else -> return origin
+      }
+  return condOwner[node]?.let { EditorOrigin.OfNode(it) } ?: origin
+}
 
 private fun walk(node: Node, visit: (Node) -> Unit) {
   visit(node)
-  slotsOf(node).forEach { slot -> slot.child?.let { walk(it, visit) } }
+  node.slots().forEach { slot -> slot.child?.let { walk(it, visit) } }
 }

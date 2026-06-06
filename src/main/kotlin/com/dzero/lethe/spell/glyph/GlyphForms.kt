@@ -24,15 +24,28 @@ object GlyphForms {
           "lethe:effect_teleport" to GlyphForm.parse("69f28882cc6"),
           "lethe:effect_break_block" to GlyphForm.parse("aaee2266ca00ac"),
           "lethe:effect_explosion" to GlyphForm.parse("3df9b5712eeaa662c2ea6c004488"),
+          "lethe:effect_place_water" to GlyphForm.parse("ae26be25"),
+          "lethe:effect_remove_liquid" to GlyphForm.parse("26ae36ad"),
+          "lethe:timer" to GlyphForm.parse("6ae28c"),
           // VALUE — arithmetic operators and accessors. `mul` has no form yet.
           "lethe:plus" to GlyphForm.parse("88ea00"),
           "lethe:minus" to GlyphForm.parse("488ea00"),
           "lethe:mul" to GlyphForm.parse("4400cc"),
           "lethe:div" to GlyphForm.parse("4400cc6"),
           "lethe:get_entity_xyz" to GlyphForm.parse("5e2b"),
+          "lethe:get_entity_eyes" to GlyphForm.parse("5e2b4"),
           "lethe:get_entity_view_direction" to GlyphForm.parse("06ae2006"),
           "lethe:get_ray_block" to GlyphForm.parse("b005a006444a006"),
           // get_entity_health / get_entity_max_health have no forms yet.
+          // Comparisons + branching (Type-2). `if` (ca006) lands with the statement-level glyph.
+          "lethe:gt" to GlyphForm.parse("44d4e88"),
+          "lethe:ge" to GlyphForm.parse("6c05c"),
+          "lethe:lt" to GlyphForm.parse("2c3cc88"),
+          "lethe:le" to GlyphForm.parse("24b04"),
+          "lethe:eq" to GlyphForm.parse("4e2c88"),
+          "lethe:neq" to GlyphForm.parse("6c8d440"),
+          "lethe:if_else" to GlyphForm.parse("ca006c"),
+          "lethe:continue" to GlyphForm.parse("0004ea46ae2"),
           // Number digits / sign / point (3.0).
           "lethe:val_0" to GlyphForm.parse("40c8"),
           "lethe:val_1" to GlyphForm.parse("c"),

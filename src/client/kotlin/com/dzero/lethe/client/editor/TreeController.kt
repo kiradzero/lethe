@@ -1,5 +1,6 @@
 package com.dzero.lethe.client.editor
 
+import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
@@ -63,8 +64,9 @@ class TreeController(
 
   /** Tree children of an entry: its filled input-slot nodes, plus a node's subject glyph. */
   fun childTargets(target: Any): List<Any> = when (target) {
-    is NumberNode -> emptyList()
-    is Node -> (target.head?.inputs?.mapNotNull { it.child } ?: emptyList()) + listOfNotNull(target.triangle)
+    // A node's tree children are its own slots' children (a ConditionNode's then/else; a NumberNode has
+    // none — its digits, like a condition's tokens, aren't tree rows) plus its subject triangle.
+    is Node -> target.slots().mapNotNull { it.child } + listOfNotNull(target.triangle)
     is GlyphInstance -> target.inputs.mapNotNull { it.child }
     else -> emptyList()
   }
@@ -72,6 +74,7 @@ class TreeController(
   // Placeholder labels; a translatable display-name layer (self → "Mind's Reflection", …) lands later.
   private fun labelOf(target: Any): String = when (target) {
     is NumberNode -> "number"
+    is ConditionNode -> "condition"
     is Node -> target.head?.let { shortId(it.id) } ?: "?"
     is GlyphInstance -> shortId(target.id)
     else -> "?"
@@ -98,8 +101,7 @@ class TreeController(
   }
 
   private fun slotsOfTarget(target: Any): List<Slot> = when (target) {
-    is NumberNode -> emptyList()
-    is Node -> target.head?.inputs ?: emptyList()
+    is Node -> target.slots()
     is GlyphInstance -> target.inputs
     else -> emptyList()
   }
@@ -135,6 +137,7 @@ class TreeController(
       is GlyphHit.NumberDigit -> return hit.node // a digit selects its number circle in the tree
       is GlyphHit.NodeHead -> return hit.node
       is GlyphHit.NodeSubject -> return hit.node.triangle // select the subject entry itself
+      is GlyphHit.NodeToken -> return hit.node.tokens.getOrNull(hit.index) // the condition token Node
       is GlyphHit.GapGlyph -> return null
       null -> {}
     }

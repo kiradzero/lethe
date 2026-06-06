@@ -66,11 +66,19 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   `GlyphForm`/`GlyphForms` = the drawn-shape language: a single-stroke path as a hex string of
   16-neighbour moves ordered **radially CCW** (index i = i·22.5°; `0x0`=(+1,0) … `0xf`=(+2,−1);
   inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. `/lethe formtest` proves it.
-- `spell/compiler/Expr` — typed runtime-evaluated value expr (`Num`/`Arith`/`Read`/`Targets`). IR (1.1):
-  root is a synthetic `lethe:spell` head over an ordered effect list; `CompiledSigil(effects, conditions)`,
-  `CompiledEffect(glyph, target:Expr, args, conditions)` — each effect owns its target (an `Expr.Targets`
-  selector, **set-valued**: self/single/area). `Num` literals are folded from a `number(val_…)` digit
-  sequence (3.0). Arithmetic polymorphic (vec3 inferred). `SigilRuntime` evals per cast.
+- `spell/compiler/Expr` — typed runtime-evaluated value expr (`Num`/`Arith`/`Read`/`Targets`/`Compare`/
+  `If`/`Skip`). Type-2: `Compare`(BOOL, two NUMBER operands) + `If`(cond,then,else; polymorphic, branch-
+  inferred). **`Skip` = the `continue` glyph** = bottom type (`ValueType.NEVER`): coerces to any expected
+  slot type (`compileExpr`/`ifElse` absorb it), and at cast its evaluator **throws `SkipEffect`** (caught
+  in `SigilRuntime.applyStep`) to abandon the enclosing effect — **mana not refunded** (it's the only way
+  to "no value" a position/target slot, e.g. `if_else(cond, ray_block, continue)`). IR (1.1):
+  root is a synthetic `lethe:spell` head over an ordered list; `CompiledSigil(steps, conditions)` where
+  `Step = Effect(CompiledEffect) | Delay(ticks:Expr)` — the inner-ring order is the cast order, so a
+  `Delay` (the `timer` glyph) sits exactly between the effects it separates. `CompiledSigil.effects` is a
+  computed getter (effects only) so metrics/describe/drift read it; **delays are uncounted in ξ/μ (free,
+  v1)**. `CompiledEffect(glyph, target:Expr, args, conditions)` — each effect owns its target (an
+  `Expr.Targets` selector, **set-valued**: self/single/area). `Num` literals are folded from a
+  `number(val_…)` digit sequence (3.0). Arithmetic polymorphic (vec3 inferred). `SigilRuntime` evals per cast.
 - `spell/metrics/SpellMetrics` — pure ξ/μ/φ/P(drift). **ξ = tree complexity** = `(b·w + a·Σdepth) /
   Π(1+sel_c)` (w=node count, Σdepth=path-length sum over effects+expr subtrees; conditions are NOT
   counted, they only *discount* — limiting gates narrow scope). **μ = pure per-glyph sum**: each
@@ -80,7 +88,16 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   **φ=θ/ξ**, `P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13); `Drift`
   tier bands keyed to φ. Constants in `Tuning` + on glyphs are first-pass (verify with `/lethe metricstest`).
 - `spell/runtime/` — `ManaPool` (transient, lazy tick regen), `Drift` (pure over tree + RandomSource),
-  `SpellCaster` (orchestration), `SigilRuntime` (pure executor + `Expr` evaluator), `SpellContext`.
+  `SpellCaster` (orchestration), `SigilRuntime` (executor + `Expr` evaluator), `SpellContext`,
+  `SpellScheduler`. **Delayed execution (timer glyph):** `SigilRuntime.execute` checks root gates once
+  then `runFrom` walks `steps` — effects apply inline; a `Delay` with steps after it evaluates `ticks`,
+  parks the remainder via `SpellScheduler.schedule { runFrom(next) }`, and returns `Cast` (spell underway
+  even if the inline segment hit nothing). Consecutive delays sum; a trailing delay is a no-op; root
+  conditions are **not** re-checked on resume. `SpellScheduler` = in-memory pending list on
+  `ServerTickEvents.END_SERVER_TICK` (registered in `Lethe.onInitialize`), keyed to `server.tickCount`;
+  **transient** (a restart drops pending delays, like `ManaPool`) and **aborts** a parked segment if the
+  caster died/despawned/changed dimension (mana was spent up front). `Drift` scales magnitudes only,
+  leaving `Delay` steps untouched.
 - `spell/attribute/ModAttributes` — `THETA`, `MANA_MAX`. Attached via `mixin/PlayerAttributesMixin`.
 - `spell/sound/` — editor per-snap audio. `GlyphTone` (pure, headless `/lethe soundtest`): a glyph stroke
   segment → pentatonic tone — direction spreads over JI major pentatonic, radius buckets a capped
@@ -88,10 +105,18 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   registers `ADD_SEGMENT` (baked `add_segment.ogg`); `SpellEditorScreen` plays it via `forUI` (local,
   non-positional) on each snap + start tonic + soft undo tone, volume-humanized.
 - `spell/editor/` — the editor's *pure mutable* authoring tree (`Node`/`GlyphInstance`/`Slot`/`RootNode`
-  + sprouting; `NumberNode` = ordered digit glyphs for 3.0). Root has **no** target (1.1 — targeting is
-  a per-effect input slot); `RootNode.setTarget` gone. Lowering: `toSigilNode()` strict + `toValidationNode()`
-  lenient (`SigilNode.HOLE` per empty slot); root lowers to `spell(effect…)`, a number to `number(val_…)`.
-  `EditorValidator.validate()` reuses `SigilCompiler` on the lenient tree for live errors + `ready`.
+  + sprouting). Two **headless containers** (no head glyph, flat ring of inner glyphs): `NumberNode` =
+  ordered digit glyphs (3.0); `ConditionNode` = comparison tokens `[A op B]` **plus** its own
+  `then`/`else` branch slots (Type-2). **Topology:** an `if_else` is a plain `Node` (GlyphDef inputs
+  `[condition:BOOL]`) whose one child is a `ConditionNode`, and the branches hang off the ConditionNode
+  (two nested circles). **`Node.slots()`** (open) is the single child-slot source — default `head.inputs`;
+  `RootNode`→effects' inputs, `NumberNode`→none, `ConditionNode`→`[then,else]`; **all child-traversal uses
+  it**, so headless containers' branches aren't missed. Root has **no** target (1.1); `RootNode.setTarget`
+  gone. Lowering: `toSigilNode()` strict + `toValidationNode()` lenient (`SigilNode.HOLE` per empty slot);
+  root→`spell(effect…)`, number→`number(val_…)`, an `if_else` node reaches into its ConditionNode child →
+  `(if_else (op A B) then else)` (compiler/runtime/IR unchanged). `EditorValidator.validate()` reuses
+  `SigilCompiler` on the lenient tree for live errors + `ready`; condition token-errors re-anchor onto the
+  (laid-out) ConditionNode (`redirectConditionOrigin`, since tokens are a compact ring, not laid-out nodes).
 - `client/render/` — Hex-style **zappy** stroke geometry (per-frame animated double-line; QUADS via the
   custom seam above), the editor's sole renderer: `Zappy` (`makeZappy` wobble + `kinkChance` +
   `drawLineSeq` + `circlePts`/`arcPts`(+`*Into` fill-buffer variants)/`wobblyArcPts` + `drawSpot` +
@@ -110,7 +135,8 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   - `TreeController` (1.7/1.9/2b/2c) — left `TreePanel` controller: row flatten, per-element error rollup,
     panel↔canvas selection sync, scroll/resize-drag. Selection stays Screen-owned (read supplier + `::select`).
   - `StrokeCapture` (T3.2c/3.3) — zoom in → LMB-drag snaps to 16-neighbour moves → `GlyphForm` →
-    `GlyphForms.match` → role-gated `place` callback (a digit creates/extends a `NumberNode`); owns the live
+    `GlyphForms.match` → role-gated `place` callback (a digit in a NUMBER slot creates/extends a `NumberNode`;
+    a glyph in a BOOL condition slot creates/extends a `ConditionNode` — symmetric); owns the live
     stroke geometry, per-snap `GlyphTone` audio, and recognition feedback. Committed codes logged (`LetheGlyphForm`).
   - `EditorRenderer` — two-pass (wires *below*, then shapes/glyphs; every primitive a zappy double-line).
     **Shape = structural role (1.6):** ENTITY = triangle (selector/subject, drawn *outside* the node);
@@ -156,10 +182,18 @@ paper removed.) 1.6 = role-based container shapes; data-type renders on the edge
 **Editor refactor (done):** the 1.4k-LoC `SpellEditorScreen` god-object was split into the helpers listed
 above (~650 LoC shell); colours centralized in `EditorTheme`; `EditorRenderer` per-frame allocation
 slashed (reused mesh/pose/scratch). Behavior-preserving, each step launch-verified.
+**Timer glyph (done, compiles):** delayed execution — `CompiledSigil.steps` (Effect|Delay), the `timer`
+glyph (inner-ring, NUMBER `ticks`), `SpellScheduler` (END_SERVER_TICK, transient, abort-on-interruption),
+`SigilRuntime.runFrom`. Delays free in ξ/μ (v1). See the compiler/runtime architecture notes above.
+In-game verification (`/lethe unlock timer`, `/lethe formtest`, multi-effect cast) still pending.
+**Type-2 (done):** `if_else` + comparisons (`lt`/…) + the `continue` ⊥ sentinel. `if_else` node → one
+`ConditionNode` child (flat `[A op B]` ring) → `then`/`else` branches; `continue` skips an effect (no
+mana refund). Statement-level `if`/`Step.Conditional` **dropped** (use `if_else`-of-value + `continue`).
+**Type-1 gates frozen** (root + per-effect CONDITION glyphs; may be removed — don't build on them).
 
 **Pending:** editor **role-personality animations** (rhombus breathe / hexagon flash / triangle micro-rotation),
-**metrics-driven ambient** (φ/ξ/μ/drift), **Type-2** comparison nodes + `if_*` forms, remove the legacy
-`Pane` palette. Formless glyphs (text fallback): `single`, `get_entity_health`, `get_entity_max_health`.
+**metrics-driven ambient** (φ/ξ/μ/drift), `length` glyph (vec3→NUMBER, for distance comparisons), remove the
+legacy `Pane` palette. Formless glyphs (text fallback): `single`, `get_entity_health`, `get_entity_max_health`.
 
 Conventions: commands on the **SilkMC `command{}` DSL** + `literalText`, self-registering (`SpellCommands`/
 `LexiconCommands`); `/lethe unlock` suggests short names. Library decisions in ROADMAP.md — don't re-audit.

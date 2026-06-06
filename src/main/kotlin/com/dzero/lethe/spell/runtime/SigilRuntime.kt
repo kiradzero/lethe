@@ -5,6 +5,7 @@ import com.dzero.lethe.spell.compiler.CompiledCondition
 import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
+import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.ValueType
 import net.minecraft.core.BlockPos
 import net.minecraft.world.effect.MobEffectInstance
@@ -13,13 +14,19 @@ import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.monster.Monster
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
+import kotlin.math.abs
 
 object SigilRuntime {
   // Max ray length for get_ray_block, in blocks. Generous so a spell can reach across a vista.
   private const val RAY_BLOCK_REACH = 64.0
+
+  // Tolerance for == / != on floating-point operands.
+  private const val EPSILON = 1e-9
 
   sealed class CastResult {
     object Cast : CastResult()
@@ -27,32 +34,70 @@ object SigilRuntime {
     data class Suppressed(val reason: String) : CastResult()
   }
 
+  // Control-flow signal thrown when evaluation reaches the `continue` sentinel (Expr.Skip): it unwinds
+  // through the recursive evaluators up to applyStep, which abandons the effect. Stack trace disabled —
+  // it is pure control flow, never logged.
+  private object SkipEffect : RuntimeException(null, null, false, false)
+
   fun execute(sigil: CompiledSigil, ctx: SpellContext): CastResult {
+    // Root (Type-1) gates are checked once, at cast — not re-checked when a delayed segment resumes.
     if (!checkAll(sigil.conditions, ctx.caster, ctx))
         return CastResult.Suppressed("spell conditions not met")
+    return runFrom(sigil, 0, ctx)
+  }
 
+  // Runs steps from [start] until the list ends or a delay parks the remainder. A timer with steps
+  // after it schedules the continuation (via SpellScheduler) and reports Cast — the spell is underway
+  // even if this segment hit nothing. anyTarget only governs the report when the whole tail runs now.
+  private fun runFrom(sigil: CompiledSigil, start: Int, ctx: SpellContext): CastResult {
     var anyTarget = false
-    for (effect in sigil.effects) {
-      if (effect.target.type == ValueType.ENTITY) {
-        val entities = evalEntities(effect.target, ctx)
-        if (entities.isEmpty()) continue
-        anyTarget = true
-        for (entity in entities) if (checkAll(effect.conditions, entity, ctx))
-            applyEffect(effect, entity, ctx)
-      } else {
-        // Position-targeted effect (block effects): evaluate the VEC3 target once, no entity loop.
-        // Per-effect conditions resolve against the caster (there is no entity subject here). A
-        // ZERO
-        // position is the ray-miss sentinel → nothing to act on.
-        if (!checkAll(effect.conditions, ctx.caster, ctx)) continue
-        val pos = evalVec3(effect.target, ctx)
-        if (pos == Vec3.ZERO) continue
-        anyTarget = true
-        applyBlockEffect(effect, pos, ctx)
+    var i = start
+    while (i < sigil.steps.size) {
+      when (val step = sigil.steps[i]) {
+        is Step.Effect -> if (applyStep(step.effect, ctx)) anyTarget = true
+        is Step.Delay -> {
+          val next = i + 1
+          // A trailing delay (nothing after it) is a no-op; only park when there is work to resume.
+          if (next < sigil.steps.size) {
+            val ticks = evalNumber(step.ticks, ctx).toLong().coerceAtLeast(0L)
+            SpellScheduler.schedule(ctx, ticks) { runFrom(sigil, next, ctx) }
+            return CastResult.Cast
+          }
+        }
       }
+      i++
     }
     return if (anyTarget) CastResult.Cast else CastResult.Suppressed("no valid targets in range")
   }
+
+  // Applies one effect to its resolved target(s); returns true if it acted on at least one. Entity
+  // effects loop over the resolved set (per-target conditions gate each); position effects evaluate
+  // the VEC3 once (conditions resolve against the caster; a ZERO position is the ray-miss sentinel).
+  private fun applyStep(effect: CompiledEffect, ctx: SpellContext): Boolean =
+      try {
+        if (effect.target.type == ValueType.ENTITY) {
+          val entities = evalEntities(effect.target, ctx)
+          if (entities.isEmpty()) false
+          else {
+            for (entity in entities) if (checkAll(effect.conditions, entity, ctx))
+                applyEffect(effect, entity, ctx)
+            true
+          }
+        } else {
+          if (!checkAll(effect.conditions, ctx.caster, ctx)) false
+          else {
+            val pos = evalVec3(effect.target, ctx)
+            if (pos == Vec3.ZERO) false
+            else {
+              applyBlockEffect(effect, pos, ctx)
+              true
+            }
+          }
+        }
+      } catch (_: SkipEffect) {
+        // A `continue` in this effect's target/args fired: abandon the effect (mana already spent).
+        false
+      }
 
   // ── Target resolution ────────────────────────────────────────────────────
   // Entity exprs are set-valued: self → [caster], single → 0..1, area → entities in range.
@@ -74,6 +119,10 @@ object SigilRuntime {
                 }
               }
             }
+        is Expr.If ->
+            if (evalBoolean(expr.cond, ctx)) evalEntities(expr.then, ctx)
+            else evalEntities(expr.otherwise, ctx)
+        is Expr.Skip -> throw SkipEffect
         else -> emptyList()
       }
 
@@ -161,6 +210,14 @@ object SigilRuntime {
     when (effect.glyph.id) {
       "lethe:effect_break_block" ->
           ctx.level.destroyBlock(BlockPos.containing(pos), true, ctx.caster, 512)
+      "lethe:effect_place_water" ->
+          ctx.level.setBlockAndUpdate(BlockPos.containing(pos), Blocks.WATER.defaultBlockState())
+      "lethe:effect_remove_liquid" -> {
+        // Only clear full liquid blocks (water/lava) — leaves waterlogged solids intact so the spell
+        // removes the liquid, not whatever it is sitting in.
+        val bp = BlockPos.containing(pos)
+        if (ctx.level.getBlockState(bp).block is LiquidBlock) ctx.level.removeBlock(bp, false)
+      }
       "lethe:effect_explosion" -> {
         val power = num(effect, ctx).toFloat().coerceIn(0f, 64f)
         val interaction =
@@ -203,6 +260,38 @@ object SigilRuntime {
         }
         is Expr.RayBlock -> 0.0 // unreachable: compiler types these as VEC3
         is Expr.Targets -> 0.0 // unreachable: compiler types these as ENTITY
+        is Expr.Compare -> 0.0 // unreachable: compiler types these as BOOL
+        is Expr.If ->
+            if (evalBoolean(expr.cond, ctx)) evalNumber(expr.then, ctx)
+            else evalNumber(expr.otherwise, ctx)
+        is Expr.Skip -> throw SkipEffect
+      }
+
+  // Evaluates a BOOL expr. Compare reads both operands as numbers (NUMBER-only for v1); == / != use
+  // an epsilon since operands are floats (health, distance). Only the taken If branch is evaluated.
+  private fun evalBoolean(expr: Expr, ctx: SpellContext): Boolean =
+      when (expr) {
+        is Expr.Compare -> {
+          val a = evalNumber(expr.lhs, ctx)
+          val b = evalNumber(expr.rhs, ctx)
+          when (expr.op) {
+            Expr.CmpOp.LT -> a < b
+            Expr.CmpOp.GT -> a > b
+            Expr.CmpOp.LE -> a <= b
+            Expr.CmpOp.GE -> a >= b
+            Expr.CmpOp.EQ -> abs(a - b) < EPSILON
+            Expr.CmpOp.NEQ -> abs(a - b) >= EPSILON
+          }
+        }
+        is Expr.If ->
+            if (evalBoolean(expr.cond, ctx)) evalBoolean(expr.then, ctx)
+            else evalBoolean(expr.otherwise, ctx)
+        is Expr.Skip -> throw SkipEffect
+        is Expr.Num,
+        is Expr.Arith,
+        is Expr.Read,
+        is Expr.RayBlock,
+        is Expr.Targets -> false // unreachable: compiler types these as non-BOOL
       }
 
   private fun evalVec3(expr: Expr, ctx: SpellContext): Vec3 =
@@ -246,6 +335,11 @@ object SigilRuntime {
         }
         is Expr.Num -> Vec3.ZERO // unreachable: a bare number is never typed VEC3
         is Expr.Targets -> Vec3.ZERO // unreachable: compiler types these as ENTITY
+        is Expr.Compare -> Vec3.ZERO // unreachable: compiler types these as BOOL
+        is Expr.If ->
+            if (evalBoolean(expr.cond, ctx)) evalVec3(expr.then, ctx)
+            else evalVec3(expr.otherwise, ctx)
+        is Expr.Skip -> throw SkipEffect
       }
 
   private fun subject(s: Expr.Subject, ctx: SpellContext): LivingEntity? =

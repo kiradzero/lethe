@@ -2,6 +2,7 @@ package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.Node
+import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.client.render.Zappy
@@ -98,6 +99,7 @@ object EditorRenderer {
   private const val GLYPH_W_OUTER = 1.8f // zappy glyph stroke: dark outer width (thinner, item 3)
   private const val GLYPH_W_INNER = 0.7f // zappy glyph stroke: light inner core width
   private const val GLYPH_SPOT_R = 1.0f // zappy hexagon spot radius at form nodes
+  private const val IF_GLYPH_FIT = 0.55f // if_else centre-glyph display radius vs GLYPH_RING (small, leaves room for the interior)
   private const val GLYPH_VARIANCE = 1.4f // wobble strength for glyph forms (short segments)
   private const val GLYPH_FILL = 0.9f // fraction of the slot radius the glyph's circumradius fills (margin → ring gap, no overlap)
   private const val TWO_PI = (2.0 * PI).toFloat()
@@ -249,15 +251,16 @@ object EditorRenderer {
     } else {
       val p = nodePos(layout, node, t)
       val r = layout.radiusOf(node)
-      val head = node.head ?: return
-      head.inputs.forEachIndexed { i, slot ->
+      // Children come from the node's own slots() (a ConditionNode's then/else, not a head's inputs).
+      val slots = node.slots()
+      val commutative = node.head?.def?.commutative == true
+      slots.forEachIndexed { i, slot ->
         slot.child?.let { c ->
           if (!drawn(layout, c)) return@let   // 2b: skip a fully-hidden (collapsed) child's wire
           // Wires run centre→centre and fade within each container's circumradius (1.2). The bow
           // (3b) comes from the endpoints' angular separation about the root, not an incoming flow.
           connectAndRecurse(
-              g, layout, p.x, p.y, r, c, slot.type,
-              head.def?.commutative == true, head.inputs.size, i, t, dragging,
+              g, layout, p.x, p.y, r, c, slot.type, commutative, slots.size, i, t, dragging,
           )
         }
       }
@@ -476,7 +479,7 @@ object EditorRenderer {
         collapsedBadge(g, p.x, p.y, layout.radiusOf(node) + BADGE_GAP, layout.hiddenDepth(node), t)
       }
       alphaMul = prev
-      node.head?.inputs?.forEach { it.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) } }
+      node.slots().forEach { it.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) } }
     }
   }
 
@@ -556,6 +559,14 @@ object EditorRenderer {
 
     val head = node.head
 
+    // Type-2: a ConditionNode is a headless container circle with a flat ring of comparison tokens
+    // (bare glyphs, like number digits) inside; its then/otherwise branches fan outside (normal
+    // recursion). It is itself the single child of an if_else node.
+    if (node is ConditionNode) {
+      drawCondition(g, layout, node, p, r, t)
+      return
+    }
+
     // 1.2: a placed entity selector (self/single/area) is a triangle, not a circle; its glyph sits
     // inside it and any sub-input (area's radius) hangs off as a normal child circle.
     if (head?.def?.returns == ValueType.ENTITY) {
@@ -584,6 +595,7 @@ object EditorRenderer {
   private fun drawSubject(g: GuiGraphicsExtractor, layout: EditorLayout, node: Node, p: EditorLayout.P, r: Float, t: Float) {
     val tp = layout.subjectTriPos(node)
     val rc = layout.pos(layout.root)
+    val triR = EditorLayout.TRI_NODE
     val filled = node.triangle
     // 2b: the subject lives off the mandala, so it eases/fades on its own — fading out and retracting
     // into the node as it collapses (show: 1→0), in (0→1) on expand. Position lerps centre↔outside.
@@ -593,18 +605,73 @@ object EditorRenderer {
       if (show < 0.01f) return
       val sx = lerp(p.x, tp.x, show); val sy = lerp(p.y, tp.y, show)
       alphaMul = prev * show
-      wire(g, p.x, p.y, sx, sy, rc.x, rc.y, ACCENT, t, false, fadeR = EditorLayout.TRI_NODE, originR = r)
-      zappyTriangle(g, sx, sy, EditorLayout.TRI_NODE, 0f, ACCENT, t, seed(node) + 3.0)
-      glyph(g, sx, sy, filled.id, EditorLayout.TRI_NODE * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = filled)
+      wire(g, p.x, p.y, sx, sy, rc.x, rc.y, ACCENT, t, false, fadeR = triR, originR = r)
+      zappyTriangle(g, sx, sy, triR, 0f, ACCENT, t, seed(node) + 3.0)
+      glyph(g, sx, sy, filled.id, triR * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = filled)
       alphaMul = prev
     } else {
       val appear = layout.subjectGhostAppear(node)
       if (appear < 0.01f) return
       val sx = lerp(p.x, tp.x, appear); val sy = lerp(p.y, tp.y, appear)
       alphaMul = prev * appear
-      wire(g, p.x, p.y, sx, sy, rc.x, rc.y, GHOST, t, false, fadeR = EditorLayout.TRI_NODE, originR = r)
-      zappyTriangle(g, sx, sy, EditorLayout.TRI_NODE, 0f, GHOST, t, seed(node) + 3.0)
+      wire(g, p.x, p.y, sx, sy, rc.x, rc.y, GHOST, t, false, fadeR = triR, originR = r)
+      zappyTriangle(g, sx, sy, triR, 0f, GHOST, t, seed(node) + 3.0)
       alphaMul = prev
+    }
+  }
+
+  /**
+   * Type-2 condition container: a headless circle with the comparison token list on a ring inside it —
+   * each token a *bare* glyph (no outline) eased + faded like a number digit, an accessor token also
+   * drawing its subject just outside the circle. then/otherwise (this node's two slots) are drawn by
+   * the normal recursion.
+   */
+  private fun drawCondition(
+      g: GuiGraphicsExtractor,
+      layout: EditorLayout,
+      node: ConditionNode,
+      p: EditorLayout.P,
+      r: Float,
+      t: Float,
+  ) {
+    zappyCircle(g, p.x, p.y, r, INK, t, seed(node).toDouble())
+
+    node.tokens.forEachIndexed { i, tok ->
+      val ap = layout.tokenAppear(tok)
+      if (ap < 0.01f) return@forEachIndexed
+      val tp = layout.tokenPos(node, i)
+      val prev = alphaMul
+      alphaMul = prev * ap
+      val th = tok.head
+      if (th != null) glyph(g, tp.x, tp.y, th.id, EditorLayout.NUM_DIGIT_R, t, seed(tok) + 50.0, key = th)
+      else label(g, tp.x, tp.y, "?")
+      if (tok.needsSubject) drawTokenSubject(g, layout, node, tok, i, tp, t)
+      alphaMul = prev
+    }
+  }
+
+  /** An accessor condition token's subject: a small triangle just outside the circle (position owned by
+   *  [EditorLayout.tokenSubjectPos] so hit-testing matches), joined by a short stub (filled → glyph;
+   *  empty → faint ghost). */
+  private fun drawTokenSubject(
+      g: GuiGraphicsExtractor,
+      layout: EditorLayout,
+      ifNode: ConditionNode,
+      tok: Node,
+      i: Int,
+      tp: EditorLayout.P,
+      t: Float,
+  ) {
+    val sp = layout.tokenSubjectPos(ifNode, i)
+    val triR = EditorLayout.TRI_NODE * 0.55f
+    val rc = layout.pos(layout.root)
+    val filled = tok.triangle
+    if (filled != null) {
+      wire(g, tp.x, tp.y, sp.x, sp.y, rc.x, rc.y, ACCENT, t, false, fadeR = triR, originR = EditorLayout.NUM_DIGIT_R)
+      zappyTriangle(g, sp.x, sp.y, triR, 0f, ACCENT, t, seed(tok) + 3.0)
+      glyph(g, sp.x, sp.y, filled.id, triR * TRI_GLYPH_FIT, t, seed(tok) + 70.0, key = filled)
+    } else {
+      zappyTriangle(g, sp.x, sp.y, triR, 0f, GHOST, t, seed(tok) + 3.0)
     }
   }
 
@@ -624,7 +691,7 @@ object EditorRenderer {
 
   private fun depthWalk(node: Node, d: Int) {
     depths[node] = d
-    if (node !is NumberNode) node.head?.inputs?.forEach { s -> s.child?.let { depthWalk(it, d + 1) } }
+    node.slots().forEach { s -> s.child?.let { depthWalk(it, d + 1) } }
   }
 
   // Ambient depth jitter: a node sways slowly about its laid-out position, amplitude and speed both

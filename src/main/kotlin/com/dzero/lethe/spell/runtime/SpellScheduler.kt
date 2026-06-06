@@ -1,0 +1,45 @@
+package com.dzero.lethe.spell.runtime
+
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
+import net.minecraft.server.MinecraftServer
+
+// Resumes delayed spell execution. A timer glyph splits a cast into segments; the first runs inline
+// and each remaining segment is parked here until its tick arrives, then handed back to the runtime.
+//
+// In-memory only (transient, like ManaPool): a server restart drops pending delays. Keyed by the
+// monotonic server.tickCount the same way SpellCaster reads it. All access is on the server thread
+// (casts + END_SERVER_TICK), so no synchronization is needed.
+object SpellScheduler {
+
+  private class Pending(val fireAtTick: Long, val ctx: SpellContext, val resume: () -> Unit)
+
+  private val pending = mutableListOf<Pending>()
+
+  fun initialize() {
+    ServerTickEvents.END_SERVER_TICK.register { server -> tick(server) }
+  }
+
+  /** Park [resume] until [delayTicks] (clamped ≥ 0) have elapsed from now. */
+  fun schedule(ctx: SpellContext, delayTicks: Long, resume: () -> Unit) {
+    val fireAt = ctx.level.server.tickCount.toLong() + delayTicks.coerceAtLeast(0L)
+    pending += Pending(fireAt, ctx, resume)
+  }
+
+  private fun tick(server: MinecraftServer) {
+    if (pending.isEmpty()) return
+    val now = server.tickCount.toLong()
+    // Snapshot the due entries and drop them before resuming: a resume may schedule the next segment,
+    // and we must not re-fire or concurrently mutate what we are iterating.
+    val due = pending.filter { it.fireAtTick <= now }
+    if (due.isEmpty()) return
+    pending.removeAll(due.toSet())
+    for (p in due) if (casterValid(p.ctx)) p.resume()
+  }
+
+  // Abort-on-interruption: a parked segment is dropped if the caster died, despawned, or left the
+  // dimension the spell was cast in (mana was already spent up front).
+  private fun casterValid(ctx: SpellContext): Boolean {
+    val c = ctx.caster
+    return c.isAlive && c.level() === ctx.level
+  }
+}

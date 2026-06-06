@@ -2,6 +2,7 @@ package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
+import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
@@ -47,6 +48,10 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     private var targetNodes: Map<Node, SpellLayout.Pos> = emptyMap()
     private var targetGhosts: Map<Slot, SpellLayout.Pos> = emptyMap()
+    // if_else condition tokens: a flat ring of glyphs inside the circle, eased like number digits (a
+    // fresh token grows from the centre, a reorder/repack slides it). Keyed by the token Node identity.
+    private val curToken = IdentityHashMap<Node, P>()
+    private val appearToken = IdentityHashMap<Node, Float>()
 
     // Current (eased) effect ring angle per effect glyph, keyed by identity so index shifts on add/remove
     // are handled for free; arguments follow their effect via these angles fed into SpellLayout.
@@ -72,6 +77,8 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
         const val NODE_BASE_R = 4 * CELL      // number-node minimum radius floor (25)
         const val SINGLE_NODE_R = 3 * CELL    // 1.6: single-glyph rhombus circumradius — compact (18.75)
+        const val IF_RING_FLOOR = 3 * CELL     // minimum radius of the condition-token ring inside an if_else (18.75)
+        const val IF_ELSE_ID = "lethe:if_else"
         const val GAP_W = 3 * CELL            // inner→outer band width (the root's embed slot) (18.75)
         const val ARC_HIT = 10f               // commit-gesture tolerance around the outer rim
         const val GHOST_R = 4 * CELL          // empty sprouted-slot ghost radius (25)
@@ -233,6 +240,22 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         }
         curDigit.keys.retainAll(liveDigits)
         appearDigit.keys.retainAll(liveDigits)
+
+        // 7. if_else condition tokens ease toward their ring slot, exactly like number digits.
+        val liveTokens = Collections.newSetFromMap<Node>(IdentityHashMap())
+        for (node in visibleNodes()) {
+            if (node !is ConditionNode) continue
+            node.tokens.forEachIndexed { i, tok ->
+                liveTokens.add(tok)
+                val tp = conditionTokenAnchor(node, i)
+                val c = curToken.getOrPut(tok) { appearToken[tok] = 0f; val s = pos(node); P(s.x, s.y) }
+                c.x = approach(c.x, tp.x, dt, POS_RATE)
+                c.y = approach(c.y, tp.y, dt, POS_RATE)
+                appearToken[tok] = approach(appearToken[tok] ?: 0f, 1f, dt, APPEAR_RATE)
+            }
+        }
+        curToken.keys.retainAll(liveTokens)
+        appearToken.keys.retainAll(liveTokens)
     }
 
     /** Current ghost appear factor (0→1) for an empty [slot]; 0 if it just sprouted / isn't tracked yet. */
@@ -292,6 +315,9 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
      */
     fun radiusOf(node: Node): Float {
         if (node === root) return ROOT_R
+        // if_else container: a circle sized to hold its condition-token ring (like a number circle).
+        if (node is ConditionNode)
+            return conditionRingR(node.tokens.size) + NUM_DIGIT_R + 0.5f * CELL
         if (node is NumberNode)
             return maxOf(NODE_BASE_R, numberRingR(node.glyphs.size) + NUM_DIGIT_R + 0.5f * CELL)
         // An entity selector renders as a triangle; keep it the same compact size as a subject triangle
@@ -303,6 +329,11 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     /** Radius of the digit ring inside a number circle of [count] digits (0 for ≤1 — centred). */
     fun numberRingR(count: Int): Float =
         if (count <= 1) 0f else (NUM_DIGIT_R * 1.3f / Math.sin(Math.PI / count)).toFloat()
+
+    /** Radius of the condition-token ring inside an if_else circle — always > 0 (the centre holds the
+     *  if_else glyph, so even a single token sits on the ring), floored so few tokens stay readable. */
+    fun conditionRingR(count: Int): Float =
+        maxOf(IF_RING_FLOOR, (NUM_DIGIT_R * 1.3f / Math.sin(Math.PI / maxOf(count, 2))).toFloat())
 
     /** Eased screen/world position of [node]: the hub for the root, else the eased mandala position
      *  (falling back to the freshly-computed target when not yet eased — e.g. right after a placement). */
@@ -340,6 +371,47 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     /** Appear factor (0→1) of a digit glyph; 0 while it is freshly added / not yet ticked. */
     fun digitAppear(gi: GlyphInstance): Float = appearDigit[gi] ?: 0f
 
+    /** Anchor of condition token [i] in if_else [node] (clockwise from top; always on the ring, since
+     *  the centre holds the if_else glyph). Shared by the renderer and per-token hit-testing. */
+    fun conditionTokenAnchor(node: ConditionNode, i: Int): P {
+        val p = pos(node)
+        val n = node.tokens.size
+        if (n == 0) return p
+        val a = UP + TWO_PI * i / n
+        val ringR = conditionRingR(n)
+        return P(p.x + ringR * cos(a), p.y + ringR * sin(a))
+    }
+
+    /** Eased screen position of condition token [i] in if_else [node] (its anchor if not yet ticked). */
+    fun tokenPos(node: ConditionNode, i: Int): P =
+        node.tokens.getOrNull(i)?.let { curToken[it] } ?: conditionTokenAnchor(node, i)
+
+    /** Appear factor (0→1) of a condition token; 0 while it is freshly added / not yet ticked. */
+    fun tokenAppear(token: Node): Float = appearToken[token] ?: 0f
+
+    /** Nearest condition-token slot index in if_else [node] to a world point (live reorder). */
+    fun conditionSlotAt(node: ConditionNode, wx: Float, wy: Float): Int {
+        val n = node.tokens.size
+        if (n <= 1) return 0
+        val p = pos(node)
+        val a = atan2(wy - p.y, wx - p.x)
+        val k = Math.round((a - UP) / (TWO_PI / n))
+        return ((k % n) + n) % n
+    }
+
+    /** Subject triangle position of an accessor condition token [i] — just outside the if_else circle,
+     *  radially out past the token (mirrors EditorRenderer.drawTokenSubject). */
+    fun tokenSubjectPos(node: ConditionNode, i: Int): P {
+        val c = pos(node)
+        val tp = tokenPos(node, i)
+        val dx = tp.x - c.x
+        val dy = tp.y - c.y
+        val len = hypot(dx, dy).coerceAtLeast(1e-3f)
+        val triR = TRI_NODE * 0.55f
+        val dist = radiusOf(node) + CELL + triR
+        return P(c.x + dx / len * dist, c.y + dy / len * dist)
+    }
+
     /** Nearest effect-ring slot index to a world point — the live-reorder drop index (3.0). */
     fun effectSlotAt(wx: Float, wy: Float): Int {
         val n = root.glyphs.size
@@ -362,8 +434,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     /** The value slot currently holding [node] (its parent slot), or null. Call before detaching. */
     fun slotHolding(node: Node): Slot? {
         for (n in allNodes()) {
-            val slots = if (n is RootNode) n.glyphs.flatMap { it.inputs } else (n.head?.inputs ?: emptyList())
-            for (s in slots) if (s.child === node) return s
+            for (s in n.slots()) if (s.child === node) return s
         }
         return null
     }
@@ -438,6 +509,16 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
                     val a = digitPos(node, i) // hit the eased position so clicks match the drawn glyph
                     consider(GlyphHit.NumberDigit(node, i), a.x, a.y, NUM_DIGIT_R)
                 }
+            } else if (node is ConditionNode) {
+                node.head?.let { consider(GlyphHit.NodeHead(node), p.x, p.y, GLYPH_HIT_R) } // centre → whole node
+                node.tokens.forEachIndexed { i, tok ->
+                    val tpos = tokenPos(node, i)
+                    consider(GlyphHit.NodeToken(node, i), tpos.x, tpos.y, NUM_DIGIT_R)
+                    if (tok.triangle != null) {
+                        val sp = tokenSubjectPos(node, i)
+                        consider(GlyphHit.NodeSubject(tok), sp.x, sp.y, TRI_NODE * 0.55f * TRI_GLYPH_FIT)
+                    }
+                }
             } else {
                 node.head?.let { consider(GlyphHit.NodeHead(node), p.x, p.y, GLYPH_HIT_R) }
                 if (node.triangle != null && !isCollapsed(node)) {   // collapsed → subject hidden (2b)
@@ -460,6 +541,20 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
             if (node !is NumberNode) continue
             val p = pos(node)
             if (hypot(px - p.x, py - p.y) <= radiusOf(node)) return DropTarget.NumberCircle(node)
+        }
+
+        // 1c. if_else circles — an accessor token's subject (just outside) takes a value glyph; else a
+        //     stroke anywhere inside the circle appends a condition token (the whole circle is working area).
+        for (node in visibleNodes()) {
+            if (node !is ConditionNode) continue
+            node.tokens.forEachIndexed { i, tok ->
+                if (tok.needsSubject) {
+                    val sp = tokenSubjectPos(node, i)
+                    if (hypot(px - sp.x, py - sp.y) <= TRI_NODE * 0.55f + 4f) return DropTarget.Triangle(tok)
+                }
+            }
+            val p = pos(node)
+            if (hypot(px - p.x, py - p.y) <= radiusOf(node)) return DropTarget.IfCircle(node)
         }
 
         // 2. subject triangles — just outside each node's circle (1.2); a collapsed node hides its subject.
@@ -491,7 +586,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
             } else if (!isCollapsed(node)) {   // collapsed node: its empty-slot ghosts are hidden too
                 val p = pos(node)
                 val r = radiusOf(node)
-                node.head?.inputs?.forEach { slot ->
+                node.slots().forEach { slot ->
                     if (!slot.filled) { val g = ghostP(slot); out += SlotGhost(slot, p.x, p.y, r, g.x, g.y) }
                 }
             }
@@ -511,7 +606,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     private fun childrenOf(node: Node): List<Node> =
         if (node is RootNode) effectChildren(node)
-        else node.head?.inputs?.mapNotNull { it.child } ?: emptyList()
+        else node.slots().mapNotNull { it.child }
 
     private fun effectChildren(root: RootNode): List<Node> =
         root.glyphs.flatMap { eff -> eff.inputs.mapNotNull { it.child } }
@@ -530,7 +625,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         if (node is RootNode)
             root.glyphs.flatMap { eff -> if (isCollapsed(eff)) emptyList() else eff.inputs.mapNotNull { it.child } }
         else if (isCollapsed(node)) emptyList()
-        else node.head?.inputs?.mapNotNull { it.child } ?: emptyList()
+        else node.slots().mapNotNull { it.child }
 
     /** Every node currently shown on the canvas (hidden subtrees of collapsed nodes pruned) — the set
      *  hit-testing, ghosts and rendering work over, so a collapsed subtree can't be clicked or sprout. */

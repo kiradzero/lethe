@@ -10,12 +10,14 @@ import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
 import com.dzero.lethe.spell.editor.Slot
+import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.GlyphDef
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
+import com.dzero.lethe.spell.glyph.ValueType
 import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.metrics.SpellMetrics
 import kotlin.math.ceil
@@ -73,15 +75,21 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   // drag. The owning list is spliced live as the cursor crosses slot boundaries.
   private var reorder: Reorder? = null
 
+  // Holds the grabbed element generically: effect/digit glyphs ([GlyphInstance]) or condition tokens
+  // ([Node]). [number]/[condNode] pick the slot-index function; the lists are erased to Any.
   private class Reorder(
-      val list: MutableList<GlyphInstance>,
-      val glyph: GlyphInstance,
+      val list: MutableList<Any>,
+      val element: Any,
       val number: NumberNode?,
+      val condNode: ConditionNode? = null,
   ) {
     var moved = false // crossed at least one slot boundary → a real reorder, not a plain click
     var wasSelected = false // the grabbed element was already selected → release toggles collapse
     var selectTarget: Any? = null
   }
+
+  @Suppress("UNCHECKED_CAST")
+  private fun asAny(list: MutableList<*>): MutableList<Any> = list as MutableList<Any>
 
   // Commit gesture (item 4): a 2-node confirm stroke over the ready arc; fills as drawn, cancels if
   // short.
@@ -154,7 +162,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     if (initialized) return
     initialized = true
     layout = EditorLayout(tree, width / 2f, height * 0.6f)
-    commentLayer.loadFrom(EditorDraft.load(tree, layout, camera))
+    commentLayer.loadFrom(EditorDraft.load(tree, camera))
     val prefs = EditorPrefs.load() // tree panel fold/width persist across spells (1.7)
     treePanel.folded = prefs.treeFolded
     treePanel.width = prefs.treeWidth.coerceIn(TreePanel.MIN_W, TreePanel.MAX_W)
@@ -206,7 +214,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   override fun onClose() {
     EditorPrefs.save(treePanel.folded, treePanel.width) // remember the tree panel layout (1.7)
     if (committed || !hasContent()) EditorDraft.clear()
-    else EditorDraft.capture(tree, layout, commentLayer.captureMap(), camera)
+    else EditorDraft.capture(tree, commentLayer.captureMap(), camera)
     super.onClose()
   }
 
@@ -401,6 +409,15 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       panVelY = if (panVelY >= 0f) floor(panVelY) else ceil(panVelY)
     }
     if (panVelX != 0f || panVelY != 0f) camera.pan(panVelX * dt, panVelY * dt)
+
+    // Q/E zoom about the screen centre (continuous while held), alongside WASD pan.
+    if (!commentLayer.isEditing()) {
+      var zf = 0f
+      if (GLFW.GLFW_KEY_E in panKeys) zf += 1f
+      if (GLFW.GLFW_KEY_Q in panKeys) zf -= 1f
+      if (zf != 0f)
+          camera.zoomAt(width / 2f, height / 2f, Math.exp((zf * ZOOM_KEY_RATE * dt).toDouble()).toFloat())
+    }
   }
 
   override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
@@ -493,6 +510,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       when (val hit = layout.glyphAt(wx, wy)) {
         is GlyphHit.EffectGlyph -> deleteTarget(hit.root.glyphs[hit.index], null)
         is GlyphHit.NumberDigit -> deleteDigit(hit.node, hit.index)
+        is GlyphHit.NodeToken -> deleteToken(hit.node, hit.index)
         is GlyphHit.NodeHead -> deleteTarget(hit.node, null)
         is GlyphHit.NodeSubject -> deleteTarget(hit.node.triangle ?: return false, hit.node)
         is GlyphHit.GapGlyph -> { // root embed/activation slot — not in the tree
@@ -519,11 +537,24 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     return true
   }
 
+  /**
+   * Remove one condition token from an if_else circle (per-glyph delete, like a number digit): RMB
+   * takes the token under the cursor, not the whole node (the centre glyph does that). The node stays
+   * even when its condition empties — it is still a valid container awaiting a new condition.
+   */
+  private fun deleteToken(node: ConditionNode, index: Int): Boolean {
+    if (node.removeToken(index) == null) return false
+    commentLayer.prune()
+    revalidate()
+    return true
+  }
+
   /** Arm a live reorder if [hit] is a glyph in a multi-glyph circle (effect ring / number circle). */
   private fun armReorder(hit: GlyphHit): Reorder? =
       when (hit) {
-        is GlyphHit.EffectGlyph -> Reorder(hit.root.glyphs, hit.root.glyphs[hit.index], null)
-        is GlyphHit.NumberDigit -> Reorder(hit.node.glyphs, hit.node.glyphs[hit.index], hit.node)
+        is GlyphHit.EffectGlyph -> Reorder(asAny(hit.root.glyphs), hit.root.glyphs[hit.index], null)
+        is GlyphHit.NumberDigit -> Reorder(asAny(hit.node.glyphs), hit.node.glyphs[hit.index], hit.node)
+        is GlyphHit.NodeToken -> Reorder(asAny(hit.node.tokens), hit.node.tokens[hit.index], null, hit.node)
         else -> null
       }
 
@@ -533,15 +564,18 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
    * value → metrics; effect order is execution order). A no-op until the cursor crosses a boundary.
    */
   private fun updateReorder(r: Reorder, wx: Float, wy: Float) {
-    val cur = r.list.indexOf(r.glyph)
+    val cur = r.list.indexOf(r.element)
     if (cur < 0) {
       reorder = null
       return
     }
-    val tgt = r.number?.let { layout.digitSlotAt(it, wx, wy) } ?: layout.effectSlotAt(wx, wy)
+    val tgt =
+        r.number?.let { layout.digitSlotAt(it, wx, wy) }
+            ?: r.condNode?.let { layout.conditionSlotAt(it, wx, wy) }
+            ?: layout.effectSlotAt(wx, wy)
     if (tgt != cur && tgt in r.list.indices) {
       r.list.removeAt(cur)
-      r.list.add(tgt, r.glyph)
+      r.list.add(tgt, r.element)
       r.moved = true
       layout.refresh()
       revalidate()
@@ -668,7 +702,15 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       }
       is DropTarget.ValueSlot -> {
         val ghost = layout.ghostPos(target.slot) // where the ghost sat — start the new node there
-        if (isDigitGlyph(def.id)) {
+        if (target.slot.type == ValueType.BOOL) {
+          // First glyph into a condition (BOOL) slot creates the ConditionNode; more append as tokens
+          // (it then hit-tests as an IfCircle). Symmetric with the number-circle path above.
+          val cond = target.slot.dropCondition()
+          cond.addToken(def.id)
+          if (ghost != null) layout.seedAt(cond, ghost.x, ghost.y)
+          layout.refresh()
+          null
+        } else if (isDigitGlyph(def.id)) {
           // First digit into a NUMBER slot creates a number circle (3.0); more digits append below.
           val num = target.slot.dropNumber(def.id)
           if (ghost != null) layout.seedAt(num, ghost.x, ghost.y)
@@ -685,6 +727,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       is DropTarget.NumberCircle -> { // gated to digits in commitStroke; append in draw order
         target.node.addDigit(def.id)
         target.node.glyphs.last()
+      }
+      is DropTarget.IfCircle -> { // append a condition token; it fades in via the token ring anim
+        target.node.addToken(def.id)
+        null
       }
     }
   }
@@ -780,7 +826,11 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     const val PAN_SPEED = 900f // max keyboard pan speed, screen-space px/s
     const val PAN_ACCEL_RATE = 12f // velocity ease rate while held (ramp-up)
     const val PAN_FRICTION_RATE = 9f // velocity ease rate toward 0 once released (glide)
+    const val ZOOM_KEY_RATE = 2.2f // keyboard zoom rate (E in / Q out): e^(rate·dt) per frame
     val PAN_KEYS =
-        setOf(GLFW.GLFW_KEY_W, GLFW.GLFW_KEY_A, GLFW.GLFW_KEY_S, GLFW.GLFW_KEY_D)
+        setOf(
+            GLFW.GLFW_KEY_W, GLFW.GLFW_KEY_A, GLFW.GLFW_KEY_S, GLFW.GLFW_KEY_D,
+            GLFW.GLFW_KEY_Q, GLFW.GLFW_KEY_E, // Q/E zoom about the screen centre, alongside WASD pan
+        )
   }
 }

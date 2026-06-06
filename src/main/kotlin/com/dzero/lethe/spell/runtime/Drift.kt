@@ -2,6 +2,7 @@ package com.dzero.lethe.spell.runtime
 
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
+import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.ValueType
 import net.minecraft.util.RandomSource
 
@@ -67,16 +68,24 @@ object Drift {
   // left unscaled in v1.
   private fun scaleMagnitudes(sigil: CompiledSigil, factor: Double): CompiledSigil =
       sigil.copy(
-          effects =
-              sigil.effects.map { e ->
-                e.copy(
-                    args =
-                        e.args.map { arg ->
-                          if (arg.type == ValueType.NUMBER)
-                              Expr.Arith(Expr.Op.MUL, Expr.Num(factor), arg, ValueType.NUMBER)
-                          else arg
-                        }
-                )
+          steps =
+              sigil.steps.map { step ->
+                when (step) {
+                  // Delays are left untouched — drift bends magnitudes, not timing (v1).
+                  is Step.Delay -> step
+                  is Step.Effect ->
+                      Step.Effect(
+                          step.effect.copy(
+                              args =
+                                  step.effect.args.map { arg ->
+                                    if (arg.type == ValueType.NUMBER)
+                                        Expr.Arith(
+                                            Expr.Op.MUL, Expr.Num(factor), arg, ValueType.NUMBER)
+                                    else arg
+                                  }
+                          )
+                      )
+                }
               }
       )
 }

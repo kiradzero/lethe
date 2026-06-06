@@ -115,6 +115,21 @@ private fun buildExpr(node: Node, lenient: Boolean, trace: Trace?): SigilNode {
       return SigilNode(NUMBER_ID, node.glyphs.map { SigilNode(it.id).from(trace, EditorOrigin.OfNode(node)) })
           .from(trace, EditorOrigin.OfNode(node))
 
+  // An if_else lowers to (if_else <condition> <then> <otherwise>). Topology: the if_else node has one
+  // child — a ConditionNode — whose flat token list folds to (op A B) and whose two branch slots give
+  // then/otherwise. So this one editor node + its child produce all three IR args.
+  if (node.head?.id == IF_ELSE_ID) {
+    val condSlot = node.head!!.input(0)
+    val condNode = condSlot.child as? ConditionNode
+    val cond =
+        if (condNode != null) buildCondition(condNode, lenient, trace)
+        else if (lenient) hole(trace, EditorOrigin.OfSlot(condSlot))
+        else throw Incomplete("an if_else needs a condition")
+    val thenArg = condNode?.let { buildSlot(it.thenSlot, lenient, trace) } ?: hole(trace, EditorOrigin.OfNode(node))
+    val elseArg = condNode?.let { buildSlot(it.elseSlot, lenient, trace) } ?: hole(trace, EditorOrigin.OfNode(node))
+    return SigilNode(IF_ELSE_ID, listOf(cond, thenArg, elseArg)).from(trace, EditorOrigin.OfNode(node))
+  }
+
   val head =
       node.head
           ?: return if (lenient) hole(trace, EditorOrigin.OfNode(node))
@@ -139,6 +154,45 @@ private fun buildSlot(slot: Slot, lenient: Boolean, trace: Trace?): SigilNode =
     slot.child?.let { buildExpr(it, lenient, trace) }
         ?: if (lenient) hole(trace, EditorOrigin.OfSlot(slot))
         else throw Incomplete("empty '${slot.role}' slot")
+
+private val IF_ELSE_ID = normalizeGlyph("if_else")
+
+/**
+ * Fold a [ConditionNode]'s flat token list into `(op A B)`: exactly one comparator, the value token(s)
+ * before it are operand A, after it B. Lenient mode emits a [SigilNode.HOLE] (badged on the condition
+ * node) for a missing/duplicate/edge comparator or a malformed operand; strict mode throws.
+ */
+private fun buildCondition(node: ConditionNode, lenient: Boolean, trace: Trace?): SigilNode {
+  val tokens = node.tokens
+  val opIdxs = tokens.indices.filter { isComparatorGlyph(tokens[it].head?.id) }
+  fun bail(reason: String): SigilNode =
+      if (lenient) hole(trace, EditorOrigin.OfNode(node)) else throw Incomplete(reason)
+
+  if (opIdxs.size != 1)
+      return bail(if (opIdxs.isEmpty()) "the condition needs a comparator" else "the condition has more than one comparator")
+  val opIdx = opIdxs[0]
+  val before = tokens.subList(0, opIdx)
+  val after = tokens.subList(opIdx + 1, tokens.size)
+  if (before.isEmpty() || after.isEmpty()) return bail("the comparator needs an operand on both sides")
+
+  val a = foldOperand(before, node, lenient, trace)
+  val b = foldOperand(after, node, lenient, trace)
+  return SigilNode(tokens[opIdx].head!!.id, listOf(a, b)).from(trace, EditorOrigin.OfNode(tokens[opIdx]))
+}
+
+/**
+ * Fold one operand run: an all-digit run → `(number …)`, a single value token → its own lowering (an
+ * accessor with its subject, etc.). A mixed run (digits + a value glyph, or several value glyphs) is
+ * malformed → hole/throw, badged on [owner].
+ */
+private fun foldOperand(run: List<Node>, owner: Node, lenient: Boolean, trace: Trace?): SigilNode {
+  if (run.all { isDigitGlyph(it.head?.id) })
+      return SigilNode(NUMBER_ID, run.map { SigilNode(it.head!!.id).from(trace, EditorOrigin.OfNode(it)) })
+          .from(trace, EditorOrigin.OfNode(owner))
+  if (run.size == 1) return buildExpr(run[0], lenient, trace)
+  return if (lenient) hole(trace, EditorOrigin.OfNode(owner))
+  else throw Incomplete("an operand mixes digits with a value glyph")
+}
 
 /** A fresh hole sentinel — never the shared singleton, so its [EditorOrigin] stays distinct. */
 private fun hole(trace: Trace?, origin: EditorOrigin): SigilNode =

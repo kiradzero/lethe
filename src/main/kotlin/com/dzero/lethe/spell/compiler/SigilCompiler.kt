@@ -62,7 +62,7 @@ object SigilCompiler {
   // effects is invalid.
 
   private fun compileSpell(node: SigilNode, diag: Diag): CompiledSigil? {
-    val effects = mutableListOf<CompiledEffect>()
+    val steps = mutableListOf<Step>()
     val conditions = mutableListOf<CompiledCondition>()
     var ok = true
 
@@ -77,9 +77,15 @@ object SigilCompiler {
         ok = false
         return@at
       }
+      // The timer is an inner-ring item with no entity target, so it is special-cased by id ahead of
+      // the type dispatch (mirroring how the embed root special-cases `spell`/activation).
+      if (cd.id == nid("timer")) {
+        compileDelay(child, cd, diag)?.let { steps += it } ?: run { ok = false }
+        return@at
+      }
       when (cd.type) {
         GlyphType.EFFECT ->
-            compileEffect(child, cd, diag)?.let { effects += it } ?: run { ok = false }
+            compileEffect(child, cd, diag)?.let { steps += Step.Effect(it) } ?: run { ok = false }
         GlyphType.CONDITION ->
             compileCondition(child, cd, diag)?.let { conditions += it } ?: run { ok = false }
         GlyphType.TECHNICAL -> {
@@ -89,11 +95,21 @@ object SigilCompiler {
       }
     }
 
-    if (effects.isEmpty()) {
+    // A spell needs at least one real effect; a body of only delays (or empty) is meaningless.
+    if (steps.none { it is Step.Effect }) {
       diag.report(CompileError.NoEffect)
       ok = false
     }
-    return if (ok) CompiledSigil(effects, conditions) else null
+    return if (ok) CompiledSigil(steps, conditions) else null
+  }
+
+  // ── Delay (timer) ──────────────────────────────────────────────────────────
+  // The timer's single NUMBER input slot is the tick count; it carries no entity target and applies
+  // no effect — it only spaces the surrounding steps in time.
+  private fun compileDelay(node: SigilNode, def: GlyphDef, diag: Diag): Step.Delay? {
+    val inputs = compileInputs(def, node.args, diag) ?: return null
+    val ticks = inputs.firstOrNull() ?: return null
+    return Step.Delay(ticks)
   }
 
   // ── Embed (meta root) ──────────────────────────────────────────────────────
@@ -219,7 +235,8 @@ object SigilCompiler {
           return@at null
         }
         val expr = inferExpr(node, diag) ?: return@at null
-        if (expr.type != expected) {
+        // ⊥ (continue) coerces to any expected type — it never yields a value, it aborts the effect.
+        if (expr.type != ValueType.NEVER && expr.type != expected) {
           diag.report(CompileError.TypeMismatch(node.glyph, expected, expr.type))
           return@at null
         }
@@ -234,6 +251,14 @@ object SigilCompiler {
       nid("minus") -> arith(node, Expr.Op.MINUS, diag)
       nid("mul") -> arith(node, Expr.Op.MUL, diag)
       nid("div") -> arith(node, Expr.Op.DIV, diag)
+      nid("lt") -> compare(node, Expr.CmpOp.LT, diag)
+      nid("gt") -> compare(node, Expr.CmpOp.GT, diag)
+      nid("le") -> compare(node, Expr.CmpOp.LE, diag)
+      nid("ge") -> compare(node, Expr.CmpOp.GE, diag)
+      nid("eq") -> compare(node, Expr.CmpOp.EQ, diag)
+      nid("neq") -> compare(node, Expr.CmpOp.NEQ, diag)
+      nid("if_else") -> ifElse(node, diag)
+      nid("continue") -> skip(node, diag)
       nid("get_ray_block") -> rayBlock(node, diag)
       nid("self") -> targets(node, Expr.TargetKind.SELF, diag)
       nid("single") -> targets(node, Expr.TargetKind.LOOK, diag)
@@ -391,6 +416,54 @@ object SigilCompiler {
     if (result == null)
         diag.report(CompileError.ScalarError("'$glyph' cannot combine operands $a and $b"))
     return result
+  }
+
+  // lt/gt/le/ge/eq/neq: two NUMBER operands → BOOL (NUMBER-only for v1). Both operands compile before
+  // bailing so each slot badges independently.
+  private fun compare(node: SigilNode, op: Expr.CmpOp, diag: Diag): Expr? {
+    if (node.args.size != 2) {
+      diag.report(CompileError.WrongArity(node.glyph, 2, node.args.size))
+      return null
+    }
+    val a = compileExpr(node.args[0], ValueType.NUMBER, diag)
+    val b = compileExpr(node.args[1], ValueType.NUMBER, diag)
+    if (a == null || b == null) return null
+    return Expr.Compare(op, a, b)
+  }
+
+  // if_else(condition: BOOL, then: T, otherwise: T) → T. Polymorphic like arith: T is inferred from
+  // the `then` branch and `otherwise` is required to match (decision D). All three slots compile so
+  // each badges independently.
+  private fun ifElse(node: SigilNode, diag: Diag): Expr? {
+    if (node.args.size != 3) {
+      diag.report(CompileError.WrongArity(node.glyph, 3, node.args.size))
+      return null
+    }
+    val cond = compileExpr(node.args[0], ValueType.BOOL, diag)
+    val then = diag.at(node.args[1]) { inferExpr(node.args[1], diag) }
+    val otherwise = diag.at(node.args[2]) { inferExpr(node.args[2], diag) }
+    if (cond == null || then == null || otherwise == null) return null
+    // ⊥ (continue) in a branch is absorbed: the result type is the other branch (or ⊥ if both skip).
+    val resultType = if (then.type == ValueType.NEVER) otherwise.type else then.type
+    val typesClash =
+        then.type != ValueType.NEVER && otherwise.type != ValueType.NEVER && then.type != otherwise.type
+    if (typesClash) {
+      diag.at(node.args[2]) {
+        diag.report(CompileError.TypeMismatch(node.args[2].glyph, then.type, otherwise.type))
+      }
+      return null
+    }
+    return Expr.If(cond, then, otherwise, resultType)
+  }
+
+  // continue: a bottom-typed (⊥) arity-0 sentinel. Carries no value — reaching it at cast aborts the
+  // enclosing effect. Coerces to any expected type (see compileExpr / ifElse).
+  private fun skip(node: SigilNode, diag: Diag): Expr? {
+    if (node.args.isNotEmpty()) {
+      diag.report(CompileError.WrongArity(node.glyph, 0, node.args.size))
+      return null
+    }
+    return Expr.Skip
   }
 
   // ray_block(origin: VEC3, direction: VEC3) → VEC3. Both args compile before bailing so two empty

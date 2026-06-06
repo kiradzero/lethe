@@ -38,4 +38,44 @@ object EditorFixtures {
     root.outerClosed = true
     return root
   }
+
+  /**
+   * (spell (effect_teleport self (if_else (lt (get_entity_health self) (get_entity_max_health self))
+   * (get_entity_eyes self) (get_entity_xyz self)))) — exercises the ConditionNode token list
+   * `[get_entity_health, lt, get_entity_max_health]` folding to `(lt A B)`.
+   */
+  fun exampleC(): RootNode {
+    val root = RootNode()
+    val teleport = root.addEffect("effect_teleport")
+    teleport.input(0).drop("self") // target
+    val ie = teleport.input(1).drop("if_else")
+    val cond = ie.input(0).dropCondition()
+    cond.addToken("get_entity_health").setSubject("self")
+    cond.addToken("lt")
+    cond.addToken("get_entity_max_health").setSubject("self")
+    cond.thenSlot.drop("get_entity_eyes").setSubject("self")
+    cond.elseSlot.drop("get_entity_xyz").setSubject("self")
+    root.outerClosed = true
+    return root
+  }
+
+  /**
+   * (spell (effect_heal self (if_else (lt (get_entity_health self) (number val_6)) (number val_1 val_0)
+   * continue))) — heal 10 when health < 6, else `continue` skips the effect. Exercises the ⊥ sentinel:
+   * the if_else branches are `[NUMBER, NEVER]`, absorbed to NUMBER; at cast the else branch aborts heal.
+   */
+  fun exampleD(): RootNode {
+    val root = RootNode()
+    val heal = root.addEffect("effect_heal")
+    heal.input(0).drop("self") // target
+    val ie = heal.input(1).drop("if_else")
+    val cond = ie.input(0).dropCondition()
+    cond.addToken("get_entity_health").setSubject("self")
+    cond.addToken("lt")
+    cond.addToken("val_6")
+    cond.thenSlot.dropNumber("val_1", "val_0") // heal 10
+    cond.elseSlot.drop("continue") // ⊥: skip the heal when health ≥ 6
+    root.outerClosed = true
+    return root
+  }
 }

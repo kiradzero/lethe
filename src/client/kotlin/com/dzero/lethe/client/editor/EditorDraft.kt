@@ -1,5 +1,6 @@
 package com.dzero.lethe.client.editor
 
+import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
@@ -11,11 +12,12 @@ import java.nio.file.Files
 
 /**
  * Client-side draft persistence (item 5). Serialises the editor *authoring* tree (not the lowered IR
- * — that is strict + reshaped and could not round-trip an incomplete draft), every node's absolute
- * world position, the free-comment strokes, and the camera view to a single JSON file. Saved on
- * close-without-commit, deleted on commit, reloaded on G. [Slot]s are not stored — they regenerate
- * from glyph metadata; only filled children (by slot index) are persisted. Reusable by the future
- * spellbook.
+ * — that is strict + reshaped and could not round-trip an incomplete draft), the free-comment strokes,
+ * and the camera view to a single JSON file. Saved on close-without-commit, deleted on commit,
+ * reloaded on G. Node **positions are not stored** — they are derived every frame by [EditorLayout]
+ * easing toward the pure [com.dzero.lethe.spell.editor.SpellLayout], so a draft simply animates in.
+ * [Slot]s aren't stored either — they regenerate from glyph metadata; only filled children (by slot
+ * index) are persisted. Reusable by the future spellbook.
  */
 object EditorDraft {
 
@@ -23,12 +25,14 @@ object EditorDraft {
   private class CameraDto(val panX: Float, val panY: Float, val scale: Float)
   private class GlyphDto(val glyph: String, val inputs: List<NodeDto?>)
   private class NodeDto(
-      val x: Float, val y: Float, val glyph: String,
-      val inputs: List<NodeDto?>, val subject: GlyphDto?,
+      val glyph: String,
+      val inputs: List<NodeDto?>,
+      val subject: GlyphDto?,
       val digits: List<String>? = null, // non-null → a number circle (3.0); other fields unused
+      val tokens: List<NodeDto>? = null, // non-null → a ConditionNode (Type-2); inputs = [then, else]
   )
   private class RootDto(
-      val x: Float, val y: Float, val effects: List<GlyphDto>, val target: GlyphDto?,
+      val effects: List<GlyphDto>,
       val embed: String?, val activation: String?, val conditions: List<String>,
   )
   // 1.8: a note anchored to a graph element, addressed by a structural [path] (effect index then
@@ -42,10 +46,10 @@ object EditorDraft {
   // ── capture (current state → file) ──────────────────────────────────────────
   /** [comments] maps each anchor element (effect/node/subject) to its note text; anchors whose path
    *  can't be found are dropped. */
-  fun capture(root: RootNode, layout: EditorLayout, comments: Map<Any, String>, camera: Camera) {
+  fun capture(root: RootNode, comments: Map<Any, String>, camera: Camera) {
     val dto = DraftDto(
         CameraDto(camera.panX, camera.panY, camera.scale),
-        serializeRoot(root, layout),
+        serializeRoot(root),
         comments.mapNotNull { (target, text) -> pathOf(root, target)?.let { CommentDto(it, text) } },
     )
     Files.writeString(path, gson.toJson(dto))
@@ -66,8 +70,9 @@ object EditorDraft {
 
   private fun inNode(node: Node, path: List<String>, target: Any): List<String>? {
     if (node === target) return path
-    if (node is NumberNode) return null
-    node.head?.inputs?.forEachIndexed { s, slot -> slot.child?.let { inNode(it, path + "s$s", target)?.let { r -> return r } } }
+    // Traverse the node's own child slots (a ConditionNode's then/else; a NumberNode has none — its
+    // digits, like a condition's tokens, aren't addressable anchors).
+    node.slots().forEachIndexed { s, slot -> slot.child?.let { inNode(it, path + "s$s", target)?.let { r -> return r } } }
     node.triangle?.let { inGlyph(it, path + "t", target)?.let { r -> return r } }
     return null
   }
@@ -82,7 +87,7 @@ object EditorDraft {
         step == "t" -> (cur as? Node)?.triangle ?: return null
         step.startsWith("s") -> {
           val i = step.drop(1).toIntOrNull() ?: return null
-          val slots = when (cur) { is GlyphInstance -> cur.inputs; is Node -> cur.head?.inputs ?: return null; else -> return null }
+          val slots = when (cur) { is GlyphInstance -> cur.inputs; is Node -> cur.slots(); else -> return null }
           slots.getOrNull(i)?.child ?: return null
         }
         else -> return null
@@ -91,38 +96,42 @@ object EditorDraft {
     return cur
   }
 
-  private fun serializeRoot(root: RootNode, layout: EditorLayout): RootDto {
-    val p = layout.pos(root)
-    return RootDto(
-        p.x, p.y,
-        root.glyphs.map { serializeGlyph(it, layout) },
-        root.triangle?.let { serializeGlyph(it, layout) },
-        root.embed?.id, root.activation, root.spellConditions.toList(),
-    )
+  private fun serializeRoot(root: RootNode): RootDto =
+      RootDto(
+          root.glyphs.map { serializeGlyph(it) },
+          root.embed?.id, root.activation, root.spellConditions.toList(),
+      )
+
+  private fun serializeGlyph(gi: GlyphInstance): GlyphDto =
+      GlyphDto(gi.id, gi.inputs.map { it.child?.let { c -> serializeNode(c) } })
+
+  private fun serializeNode(node: Node): NodeDto = when (node) {
+    is NumberNode -> // 3.0: store the ordered digit ids; no head/inputs/subject
+        NodeDto("lethe:number", emptyList(), null, digits = node.glyphs.map { it.id })
+    is ConditionNode -> // Type-2: store the comparison tokens + the two branch slots (inputs)
+        NodeDto(
+            "lethe:condition",
+            listOf(node.thenSlot, node.elseSlot).map { it.child?.let { c -> serializeNode(c) } },
+            null,
+            tokens = node.tokens.map { serializeNode(it) },
+        )
+    else -> {
+      val head = node.head!! // a regular node always carries exactly one head glyph
+      NodeDto(
+          head.id,
+          head.inputs.map { it.child?.let { c -> serializeNode(c) } },
+          node.triangle?.let { serializeGlyph(it) },
+      )
+    }
   }
 
-  private fun serializeGlyph(gi: GlyphInstance, layout: EditorLayout): GlyphDto =
-      GlyphDto(gi.id, gi.inputs.map { it.child?.let { c -> serializeNode(c, layout) } })
-
-  private fun serializeNode(node: Node, layout: EditorLayout): NodeDto {
-    val p = layout.pos(node)
-    if (node is NumberNode) // 3.0: store the ordered digit ids; no head/inputs/subject
-        return NodeDto(p.x, p.y, "lethe:number", emptyList(), null, node.glyphs.map { it.id })
-    val head = node.head!!   // regular nodes always carry exactly one head glyph
-    return NodeDto(
-        p.x, p.y, head.id,
-        head.inputs.map { it.child?.let { c -> serializeNode(c, layout) } },
-        node.triangle?.let { serializeGlyph(it, layout) },
-    )
-  }
-
-  // ── load (file → tree/layout/camera) ─────────────────────────────────────────
+  // ── load (file → tree/camera) ────────────────────────────────────────────────
   /**
-   * Rebuild the draft into [root]/[layout]/[camera]; returns each note as (anchor element → text),
-   * resolved against the rebuilt tree (unresolved anchors dropped), or null when there is no draft or
-   * it failed to parse. The given [root] must be empty.
+   * Rebuild the draft into [root]/[camera]; returns each note as (anchor element → text), resolved
+   * against the rebuilt tree (unresolved anchors dropped), or null when there is no draft or it failed
+   * to parse. The given [root] must be empty. Node positions are not restored — the layout eases them in.
    */
-  fun load(root: RootNode, layout: EditorLayout, camera: Camera): List<Pair<Any, String>>? {
+  fun load(root: RootNode, camera: Camera): List<Pair<Any, String>>? {
     val p = path
     if (!Files.exists(p)) return null
     val dto = try {
@@ -130,36 +139,43 @@ object EditorDraft {
     } catch (e: Exception) {
       return null
     } ?: return null
-    applyRoot(dto.root, root, layout)
+    applyRoot(dto.root, root)
     camera.restore(dto.camera.panX, dto.camera.panY, dto.camera.scale)
     return dto.comments.orEmpty().mapNotNull { cd -> resolve(root, cd.path)?.let { it to cd.text } }
   }
 
-  private fun applyRoot(dto: RootDto, root: RootNode, layout: EditorLayout) {
-    layout.seedAt(root, dto.x, dto.y)
-    dto.effects.forEach { fillInputs(root.addEffect(it.glyph), it.inputs, layout) }
-    // 1.1: the root no longer has a target; any legacy dto.target is ignored.
+  private fun applyRoot(dto: RootDto, root: RootNode) {
+    dto.effects.forEach { fillInputs(root.addEffect(it.glyph), it.inputs) }
     dto.embed?.let { root.embed = GlyphInstance(it) }
     dto.activation?.let { root.activation = it }
     dto.conditions.forEach { root.addSpellCondition(it) }
   }
 
-  private fun fillInputs(gi: GlyphInstance, inputs: List<NodeDto?>, layout: EditorLayout) {
+  private fun fillInputs(gi: GlyphInstance, inputs: List<NodeDto?>) {
     inputs.forEachIndexed { i, childDto ->
-      if (childDto != null && i < gi.inputs.size) restoreNode(gi.input(i), childDto, layout)
+      if (childDto != null && i < gi.inputs.size) restoreNode(gi.input(i), childDto)
     }
   }
 
-  private fun restoreNode(slot: Slot, dto: NodeDto, layout: EditorLayout) {
+  private fun restoreNode(slot: Slot, dto: NodeDto) {
     if (dto.digits != null) { // 3.0: a number circle
-      val num = slot.dropNumber(*dto.digits.toTypedArray())
-      layout.seedAt(num, dto.x, dto.y)
+      slot.dropNumber(*dto.digits.toTypedArray())
       return
     }
-    val node = slot.drop(dto.glyph)
-    node.head?.let { fillInputs(it, dto.inputs, layout) }
-    dto.subject?.let { node.setSubject(it.glyph); node.triangle?.let { tri -> fillInputs(tri, it.inputs, layout) } }
-    layout.seedAt(node, dto.x, dto.y)
+    if (dto.tokens != null) { // Type-2: a ConditionNode — tokens + the two branch slots (inputs)
+      val cond = slot.dropCondition()
+      dto.inputs.getOrNull(0)?.let { restoreNode(cond.thenSlot, it) }
+      dto.inputs.getOrNull(1)?.let { restoreNode(cond.elseSlot, it) }
+      dto.tokens.forEach { td -> fillNode(cond.addToken(td.glyph), td) }
+      return
+    }
+    fillNode(slot.drop(dto.glyph), dto)
+  }
+
+  /** Fill an already-created regular [node] from its [dto]: head inputs + subject (with its inputs). */
+  private fun fillNode(node: Node, dto: NodeDto) {
+    node.head?.let { fillInputs(it, dto.inputs) }
+    dto.subject?.let { node.setSubject(it.glyph); node.triangle?.let { tri -> fillInputs(tri, it.inputs) } }
   }
 
   fun clear() {

@@ -27,4 +27,7 @@ enum class ValueType {
   LIST,
   /** No value: effects and meta glyphs. */
   NONE,
+  /** Bottom type (⊥): the `continue` control-flow sentinel. Coerces to any expected type and is
+   *  never produced as a real value — evaluating it aborts the enclosing effect. */
+  NEVER,
 }

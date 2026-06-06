@@ -66,6 +66,8 @@ object LexiconCommands {
         listOf(
             "Example A — AoE heal (embedded)" to EditorFixtures.exampleA(),
             "Example B — directional teleport" to EditorFixtures.exampleB(),
+            "Example C — conditional teleport (if_else)" to EditorFixtures.exampleC(),
+            "Example D — conditional heal (continue skip)" to EditorFixtures.exampleD(),
         )
     val msg =
         literalText("") {

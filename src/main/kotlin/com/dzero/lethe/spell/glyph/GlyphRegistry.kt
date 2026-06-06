@@ -217,6 +217,53 @@ object GlyphRegistry {
           )
       )
 
+  val EFFECT_PLACE_WATER =
+      register(
+          GlyphDef(
+              id = id("effect_place_water"),
+              type = GlyphType.EFFECT,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              xi = 1.5,
+              returnKind = GlyphReturnKind.VOID,
+              inputs = listOf(InputSlot(ValueType.VEC3, "position")),
+              // No scalar magnitude (slot 0 is a position), so price flat like break_block.
+              mana = ManaCost.Const(2.0),
+              description = "Places a water source at a position",
+          )
+      )
+  val EFFECT_REMOVE_LIQUID =
+      register(
+          GlyphDef(
+              id = id("effect_remove_liquid"),
+              type = GlyphType.EFFECT,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              xi = 1.5,
+              returnKind = GlyphReturnKind.VOID,
+              inputs = listOf(InputSlot(ValueType.VEC3, "position")),
+              mana = ManaCost.Const(2.0),
+              description = "Removes a liquid (water/lava) block at a position",
+          )
+      )
+
+  // ── TIMER ───────────────────────────────────────────────────────────────────
+  // An inner-ring item (role EFFECT, so it sits among the effects and drag-reorders) that carries no
+  // entity target and applies no effect: it pauses execution for `ticks` before the steps after it
+  // run. TECHNICAL / xi 0 / free mana — delays are uncounted in v1 (see metrics-redesign decision).
+  val TIMER =
+      register(
+          GlyphDef(
+              id = id("timer"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              xi = 0.0,
+              inputs = listOf(InputSlot(ValueType.NUMBER, "ticks")),
+              description = "Delays the following effects by a number of ticks",
+          )
+      )
+
   // ── SPELL_CONDITION (Type 1) ───────────────────────────────────────────────
   // Root-only gates. xi = selectivity sel_c: discount factor in ξ denominator (M2).
 
@@ -387,6 +434,123 @@ object GlyphRegistry {
                       InputSlot(ValueType.NUMBER, "divisor"),
                   ),
               description = "Divides the first number by the second",
+          )
+      )
+
+  // ── TECHNICAL — comparisons (Type-2) ────────────────────────────────────────
+  // Operators taking two NUMBER operands and returning a BOOL. Ordered ones (lt/gt/le/ge) are
+  // non-commutative → the editor shows ordinal markers; eq/neq are commutative. Feed an `if_else`
+  // condition slot. xi 0.0 (technical); the comparison's structure still counts in ξ via its operands.
+
+  val LT =
+      register(
+          GlyphDef(
+              id = id("lt"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.BOOL,
+              xi = 0.0,
+              inputs = listOf(InputSlot(ValueType.NUMBER, "left"), InputSlot(ValueType.NUMBER, "right")),
+              description = "True when left < right",
+          )
+      )
+  val GT =
+      register(
+          GlyphDef(
+              id = id("gt"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.BOOL,
+              xi = 0.0,
+              inputs = listOf(InputSlot(ValueType.NUMBER, "left"), InputSlot(ValueType.NUMBER, "right")),
+              description = "True when left > right",
+          )
+      )
+  val LE =
+      register(
+          GlyphDef(
+              id = id("le"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.BOOL,
+              xi = 0.0,
+              inputs = listOf(InputSlot(ValueType.NUMBER, "left"), InputSlot(ValueType.NUMBER, "right")),
+              description = "True when left ≤ right",
+          )
+      )
+  val GE =
+      register(
+          GlyphDef(
+              id = id("ge"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.BOOL,
+              xi = 0.0,
+              inputs = listOf(InputSlot(ValueType.NUMBER, "left"), InputSlot(ValueType.NUMBER, "right")),
+              description = "True when left ≥ right",
+          )
+      )
+  val EQ =
+      register(
+          GlyphDef(
+              id = id("eq"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.BOOL,
+              xi = 0.0,
+              commutative = true,
+              inputs = listOf(InputSlot(ValueType.NUMBER, "a"), InputSlot(ValueType.NUMBER, "b")),
+              description = "True when a equals b",
+          )
+      )
+  val NEQ =
+      register(
+          GlyphDef(
+              id = id("neq"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.BOOL,
+              xi = 0.0,
+              commutative = true,
+              inputs = listOf(InputSlot(ValueType.NUMBER, "a"), InputSlot(ValueType.NUMBER, "b")),
+              description = "True when a does not equal b",
+          )
+      )
+
+  // ── TECHNICAL — branching (Type-2) ──────────────────────────────────────────
+  // Expression-level conditional: yields `then` when the condition holds, else `otherwise`. The
+  // condition is the container's own content (a flat comparator+operand glyph list edited like number
+  // digits — see ConditionNode), so it is NOT a sprouted slot; only the two branches sprout outward. Polymorphic
+  // like arith — `then`/`otherwise` accept any value type (the NUMBER slots are an editor hint; the
+  // compiler resolves the node's real return type from the branches and enforces both match).
+
+  val IF_ELSE =
+      register(
+          GlyphDef(
+              id = id("if_else"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.NUMBER, // placeholder: SigilCompiler overrides from the branch type
+              xi = 0.0,
+              // One child: the condition circle (a ConditionNode). The then/otherwise branch slots hang
+              // off that ConditionNode, not off this glyph (Type-2 topology).
+              inputs = listOf(InputSlot(ValueType.BOOL, "condition")),
+              description = "Yields 'then' when the condition holds, else 'otherwise'",
+          )
+      )
+
+  /** Control-flow sentinel: a bottom-typed (⊥) leaf that fills any value slot. Reaching it at cast
+   *  time abandons the enclosing effect — feed it to an `if_else` branch to skip an effect when a
+   *  condition fails (the only way to "no value" a position/target slot). */
+  val CONTINUE =
+      register(
+          GlyphDef(
+              id = id("continue"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.NEVER,
+              xi = 0.0,
+              description = "Skips the enclosing effect (use in an if_else branch)",
           )
       )
 

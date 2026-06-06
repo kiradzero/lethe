@@ -18,6 +18,13 @@ internal fun normalizeGlyph(glyph: String): String =
     if (':' in glyph) glyph else "${Lethe.MOD_ID}:$glyph"
 
 /**
+ * Construct a [Node] for a head [glyph]. Every head is a plain [Node] now (an `if_else` is a plain
+ * node whose one condition slot holds a [ConditionNode]); the headless containers [NumberNode] /
+ * [ConditionNode] are created by their own drop helpers, not here.
+ */
+internal fun nodeFor(glyph: String): Node = Node(glyph)
+
+/**
  * One auto-sprouted child slot — a typed hole the user fills with a child expression. Its index in
  * the owning [GlyphInstance.inputs] is the argument order (drag-invariant, the source of truth).
  */
@@ -27,11 +34,14 @@ class Slot(val type: ValueType, val role: String) {
     get() = child != null
 
   /** Fill this slot with a fresh child node whose head is [headGlyph]; returns the child. */
-  fun drop(headGlyph: String): Node = Node(headGlyph).also { child = it }
+  fun drop(headGlyph: String): Node = nodeFor(headGlyph).also { child = it }
 
   /** Fill this slot with a number circle (3.0) holding the given ordered digit/sign/point glyphs. */
   fun dropNumber(vararg digitGlyphs: String): NumberNode =
       NumberNode().also { n -> digitGlyphs.forEach { n.addDigit(it) }; child = n }
+
+  /** Fill this slot with an empty condition circle (Type-2) — the single child of an `if_else` node. */
+  fun dropCondition(): ConditionNode = ConditionNode().also { child = it }
 }
 
 /** A glyph placed in a node, with the input slots its metadata sprouts on drop. */
@@ -71,6 +81,13 @@ open class Node(headGlyph: String?) {
   fun input(index: Int): Slot = head!!.input(index)
 
   fun setSubject(glyph: String): Node = apply { triangle = GlyphInstance(glyph) }
+
+  /**
+   * This node's own child-bearing input slots (NOT the subject triangle's). A regular node's are its
+   * head's sprouted inputs; [RootNode] flattens its effects' inputs; [NumberNode] has none; a
+   * [ConditionNode] exposes its two branch slots. The single source of truth for tree traversal.
+   */
+  open fun slots(): List<Slot> = head?.inputs ?: emptyList()
 }
 
 /**
@@ -102,6 +119,8 @@ class RootNode : Node(null) {
   fun addSpellCondition(glyph: String) {
     spellConditions += normalizeGlyph(glyph)
   }
+
+  override fun slots(): List<Slot> = glyphs.flatMap { it.inputs }
 }
 
 /**
@@ -117,12 +136,14 @@ class NumberNode : Node(null) {
 
   override val needsSubject: Boolean
     get() = false
+
+  override fun slots(): List<Slot> = emptyList()
 }
 
-/** Every input [Slot] owned by a node's glyph instances (effects, or head + subject triangle). */
+/** Every input [Slot] reachable from a node for subtree traversal: its own [Node.slots] plus the
+ *  subject triangle's inputs (e.g. an `area` subject's radius). */
 private fun slotsOf(node: Node): List<Slot> =
-    if (node is RootNode) node.glyphs.flatMap { it.inputs }
-    else (node.head?.inputs ?: emptyList()) + (node.triangle?.inputs ?: emptyList())
+    node.slots() + (node.triangle?.inputs ?: emptyList())
 
 /**
  * Detach [target] from whichever slot in this tree currently holds it, dropping its whole subtree

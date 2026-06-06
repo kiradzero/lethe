@@ -12,8 +12,10 @@ redesign; superseded sketches have been removed.
 A spell is a **tree** of nodes.
 
 - **Root node** — drawn as two concentric circles (§3). Its inner circle holds an
-  **ordered list of effect glyphs** (the spell is invalid with zero effects). The
-  root has **no target** of its own: targeting is per-effect (1.1).
+  **ordered list of effect glyphs** (the spell is invalid with zero effects),
+  optionally interleaved with `timer` glyphs that delay the following effects by
+  their `ticks` argument (drag-reorder sets where a delay falls). The root has **no
+  target** of its own: targeting is per-effect (1.1).
 - **Regular node** — a single circle holding one expression: one *head* glyph,
   plus an optional **subject triangle** (accessors only) drawn *outside* the
   circle (§8b).
@@ -262,18 +264,29 @@ against the rebuilt tree on load (unresolved → dropped).
 
 Two condition types; do not conflate.
 
-## Type 1 — spell-level gate (implemented)
+## Type 1 — spell-level gate (FROZEN)
 
 Root-only boolean predicates with no inputs (`if_night`, `if_low_health`, …) in a
-dedicated ring, ANDed. A false gate suppresses the cast. Each attached condition
-feeds the ξ selectivity discount (M2; metrics currently suppressed). Metadata:
-role `SPELL_CONDITION`, returns `BOOL`, arity 0. Model field
-`root.spellConditions`. *(Their drawn forms are not authored yet.)*
+dedicated ring, ANDed; they fed the ξ selectivity discount. Metadata: role
+`SPELL_CONDITION`, returns `BOOL`, arity 0; model field `root.spellConditions`.
+**Frozen as of 2026-06** — they served one game-design feature that is on hold; the
+code remains but no new work depends on it, and it may be removed. Narrowing-as-discount
+is therefore not currently available via comparators (those are *computation*, see below).
 
-## Type 2 — comparison node (deferred)
+## Type 2 — comparisons + `if_else` (implemented)
 
-A planned regular node returning `BOOL` (lhs, `COMPARE_OP`, rhs) usable anywhere a
-`BOOL` is accepted. Not implemented.
+Comparison glyphs `lt`/`gt`/`le`/`ge`/`eq`/`neq` (BOOL, two NUMBER operands) and an
+**`if_else`** that yields one of two branches. Topology: an `if_else` node has exactly
+one child — a **`ConditionNode`** — and the two branch slots (`then`/`otherwise`) hang
+off *that*. The ConditionNode is a headless container (like a number circle): a flat
+ring of comparison tokens `[A op B]` folded by position to `(op A B)`. It lowers (with
+its child + branches) to the IR `(if_else (op A B) then otherwise)`; result type is
+inferred from the branches (polymorphic).
+
+**`continue`** — a bottom-typed (⊥) sentinel glyph that fills any value slot. Reaching
+it at cast aborts the enclosing effect (mana already spent, not refunded). Feed it to an
+`if_else` branch to skip an effect when a condition fails — the only way to "no value" a
+position/target slot (e.g. `effect_break_block (if_else cond ray_block continue)`).
 
 ---
 

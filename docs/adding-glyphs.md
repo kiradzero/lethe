@@ -133,3 +133,50 @@ runtime branch on the target's type.
   to exercise the runtime, or build it in the editor (**G**) and submit.
 - If you added an `Expr` variant / `ValueType`, the `when` exhaustiveness checks will flag
   every site that must handle it — follow the compiler errors.
+
+---
+
+## Aside: inner-ring glyphs that aren't effects (the `timer` pattern)
+
+The root inner ring is `CompiledSigil.steps: List<Step>` where `Step = Effect(CompiledEffect)
+| Delay(ticks)`. Most inner-ring glyphs are effects, but `timer` is a structural step — it has
+no entity target and applies no behaviour, it only spaces the surrounding steps in time. Such a
+glyph is wired differently from the §"worked example" effects:
+
+- **GlyphDef** — `role = EFFECT` (so the editor's inner-ring drop target accepts it and
+  drag-reorder positions it), but `type = TECHNICAL` / `xi = 0` / free `mana`. One NUMBER input
+  slot; **no** ENTITY slot. The editor renders it as an ordinary node (its NUMBER slot becomes a
+  `NumberNode` child) because the triangle is keyed on `slot.type == ENTITY`, not on the role.
+- **Compiler** — special-case it by id in `compileSpell` *before* the `when(cd.type)` dispatch
+  (it would otherwise be rejected as a `TECHNICAL` child), emitting its own `Step` subtype.
+- **Runtime** — handled in `runFrom`, not `applyStep`. A `Delay` parks the remaining steps via
+  `SpellScheduler.schedule { runFrom(next) }`; see the `spell/runtime` notes in `CLAUDE.md` for
+  the scheduling/abort/transience rules.
+- **Metrics** — nothing to do: the computed `CompiledSigil.effects` getter excludes non-effect
+  steps, so they stay uncounted in ξ/μ unless you deliberately price them.
+
+## Aside: a glyph that fits any slot (the `continue` / bottom-type pattern)
+
+`continue` yields no value — it aborts the enclosing effect — yet must be placeable in *any* value
+slot (it's fed to an `if_else` branch whose type is unknown up front). That's modelled as a **bottom
+type**, `ValueType.NEVER`, carried by the leaf `Expr.Skip`:
+
+- **GlyphDef** — `role = VALUE` (fills any value slot), `type = TECHNICAL`, `xi = 0`, free `mana`,
+  `returns = ValueType.NEVER`, arity 0.
+- **Compiler** — `inferExpr` maps it to `Expr.Skip`; coercion is two small rules: `compileExpr` skips
+  the `expr.type == expected` check when the type is `NEVER`, and `ifElse` treats a `NEVER` branch as
+  absorbed (result type = the other branch). No per-slot wiring needed — ⊥ fits everywhere by rule.
+- **Runtime** — evaluating `Expr.Skip` **throws** a private control-flow exception caught at the effect
+  boundary (`SigilRuntime.applyStep`), abandoning the effect. **Mana is not refunded** (it's spent
+  up-front from static μ — "pay for the drawn shape").
+- **Exhaustiveness** — adding `Expr.Skip` lights up every `when(Expr)` (Expr.kt `constValue`/`describe`,
+  metrics `visit`/`walk`/`exprGlyphMana`/`estimate`, the four runtime evaluators); the compiler flags
+  each. A new `ValueType` likewise flags `ShapeClass.shapeClass()` and `TypePalette.hue()`.
+
+## Aside: headless container nodes (`NumberNode` / `ConditionNode`)
+
+A container node holds a flat ring of inner glyphs and has **no head**. It is created by a dedicated
+`Slot.drop*` helper (not `nodeFor`), and — crucially — it must override **`Node.slots()`** to expose
+its real child slots (`ConditionNode` → `then`/`else`; `NumberNode` → none). All child traversal in the
+editor/layout/render/validator goes through `slots()`, so a container that forgets to override it will
+have its branches silently dropped from layout, wiring, hit-testing, and the tree.

@@ -29,5 +29,6 @@ fun ValueType.shapeClass(): ShapeClass? =
       ValueType.INVENTORY -> ShapeClass.SHAPE3
       ValueType.BOOL -> ShapeClass.SHAPE4
       ValueType.LIST -> ShapeClass.SHAPE5
-      ValueType.NONE -> null
+      ValueType.NONE,
+      ValueType.NEVER -> null
     }

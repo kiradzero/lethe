@@ -63,10 +63,12 @@ object SpellLayout {
   private fun slotVertex(s: Slot): V = s.child?.let { V.Nod(it) } ?: V.Gho(s)
 
   /** Children of a layout vertex; a [NumberNode] and any **collapsed** node are leaves (2b: a collapsed
-   *  subtree is not laid out, so the mandala shrinks to fit only what's shown). */
+   *  subtree is not laid out, so the mandala shrinks to fit only what's shown). A [ConditionNode]'s
+   *  comparison tokens are its own ring content (laid by EditorLayout), so [Node.slots] returns only its
+   *  then/otherwise branches, which fan outward. */
   private fun children(v: V, isCollapsed: (Any) -> Boolean): List<V> = when (v) {
     is V.Nod -> if (v.n is NumberNode || isCollapsed(v.n)) emptyList()
-                else (v.n.head?.inputs ?: emptyList()).map(::slotVertex)
+                else v.n.slots().map(::slotVertex)
     is V.Gho -> emptyList()
   }
 

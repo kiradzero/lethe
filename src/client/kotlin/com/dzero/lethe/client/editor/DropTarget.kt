@@ -1,5 +1,6 @@
 package com.dzero.lethe.client.editor
 
+import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
@@ -48,6 +49,14 @@ sealed interface DropTarget {
   data class NumberCircle(val node: NumberNode) : DropTarget {
     override val acceptedRoles = setOf(GlyphRole.VALUE)
   }
+
+  /**
+   * An if_else circle (Type-2): a stroke anywhere inside appends a condition token (a comparator,
+   * value glyph, or digit) to [node]'s flat condition list — the whole circle is the working area.
+   */
+  data class IfCircle(val node: ConditionNode) : DropTarget {
+    override val acceptedRoles = setOf(GlyphRole.VALUE)
+  }
 }
 
 /**
@@ -71,4 +80,7 @@ sealed interface GlyphHit {
 
   /** A regular node's subject (triangle) glyph → clear that node's `triangle`. */
   data class NodeSubject(val node: Node) : GlyphHit
+
+  /** A condition token in an if_else circle → remove token [index] from [node] (per-glyph delete). */
+  data class NodeToken(val node: ConditionNode, val index: Int) : GlyphHit
 }

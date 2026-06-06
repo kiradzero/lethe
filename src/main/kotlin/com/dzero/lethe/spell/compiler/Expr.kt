@@ -28,9 +28,41 @@ sealed class Expr {
 
   data class Arith(val op: Op, val lhs: Expr, val rhs: Expr, override val type: ValueType) : Expr()
 
+  enum class CmpOp {
+    LT,
+    GT,
+    LE,
+    GE,
+    EQ,
+    NEQ,
+  }
+
+  /** Compares two NUMBER operands; result is always [ValueType.BOOL]. */
+  data class Compare(val op: CmpOp, val lhs: Expr, val rhs: Expr) : Expr() {
+    override val type
+      get() = ValueType.BOOL
+  }
+
+  /**
+   * Selects [then] when [cond] holds, else [otherwise]. Polymorphic: both branches share [type]
+   * (enforced by [SigilCompiler]); only the taken branch is evaluated at runtime.
+   */
+  data class If(val cond: Expr, val then: Expr, val otherwise: Expr, override val type: ValueType) :
+      Expr()
+
   /** Reads a property of [subject]; [type] mirrors the selector glyph's return type. */
   data class Read(val property: Property, val subject: Subject, override val type: ValueType) :
       Expr()
+
+  /**
+   * The `continue` control-flow sentinel: a bottom-typed ([ValueType.NEVER]) leaf that holds no
+   * value. Reaching it during evaluation aborts the enclosing effect (the runtime never returns a
+   * value for it). It coerces to any expected slot type, so it can fill any branch of an `if_else`.
+   */
+  object Skip : Expr() {
+    override val type
+      get() = ValueType.NEVER
+  }
 
   /**
    * Ray-casts from [origin] along [direction] and resolves to the centre of the first block hit
@@ -83,6 +115,9 @@ sealed class Expr {
         is Read -> null
         is RayBlock -> null
         is Targets -> null
+        is Compare -> null
+        is If -> null
+        is Skip -> null
         is Arith -> {
           if (type != ValueType.NUMBER) null
           else {
@@ -109,6 +144,9 @@ sealed class Expr {
         is RayBlock -> "ray_block(${origin.describe()}, ${direction.describe()})"
         is Targets ->
             kind.name.lowercase() + (radius?.let { "(${it.describe()})" } ?: "")
+        is Compare -> "(${lhs.describe()} ${op.symbol} ${rhs.describe()})"
+        is If -> "if(${cond.describe()}, ${then.describe()}, ${otherwise.describe()})"
+        is Skip -> "continue"
       }
 }
 
@@ -119,4 +157,15 @@ private val Expr.Op.symbol: String
         Expr.Op.MINUS -> "-"
         Expr.Op.MUL -> "*"
         Expr.Op.DIV -> "/"
+      }
+
+private val Expr.CmpOp.symbol: String
+  get() =
+      when (this) {
+        Expr.CmpOp.LT -> "<"
+        Expr.CmpOp.GT -> ">"
+        Expr.CmpOp.LE -> "<="
+        Expr.CmpOp.GE -> ">="
+        Expr.CmpOp.EQ -> "=="
+        Expr.CmpOp.NEQ -> "!="
       }

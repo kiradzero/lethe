@@ -63,8 +63,18 @@ object SpellMetrics {
           visit(e.direction, depth + 1)
         }
         is Expr.Targets -> e.radius?.let { visit(it, depth + 1) }
+        is Expr.Compare -> {
+          visit(e.lhs, depth + 1)
+          visit(e.rhs, depth + 1)
+        }
+        is Expr.If -> {
+          visit(e.cond, depth + 1)
+          visit(e.then, depth + 1)
+          visit(e.otherwise, depth + 1)
+        }
         is Expr.Read,
-        is Expr.Num -> {}
+        is Expr.Num,
+        is Expr.Skip -> {} // leaf: continue counts as a drawn node (w/Σdepth), like a number
       }
     }
 
@@ -98,8 +108,18 @@ object SpellMetrics {
           walk(e.direction)
         }
         is Expr.Targets -> e.radius?.let { walk(it) }
+        is Expr.Compare -> {
+          walk(e.lhs)
+          walk(e.rhs)
+        }
+        is Expr.If -> {
+          walk(e.cond)
+          walk(e.then)
+          walk(e.otherwise)
+        }
         is Expr.Read,
-        is Expr.Num -> {}
+        is Expr.Num,
+        is Expr.Skip -> {}
       }
     }
 
@@ -133,7 +153,10 @@ object SpellMetrics {
         is Expr.Read -> accessorGlyph(e.property).mana.eval(null)
         is Expr.RayBlock -> GlyphRegistry.GET_RAY_BLOCK.mana.eval(null)
         is Expr.Num,
-        is Expr.Arith -> 0.0 // number digits and operators are technical (Const 0)
+        is Expr.Arith,
+        is Expr.Compare,
+        is Expr.If,
+        is Expr.Skip -> 0.0 // number digits, operators, comparisons, if-else, continue: technical (Const 0)
       }
 
   private fun accessorGlyph(p: Expr.Property) =
@@ -159,6 +182,15 @@ object SpellMetrics {
             }
         is Expr.RayBlock -> null // a vec3 position, not a scalar magnitude
         is Expr.Targets -> null
+        is Expr.Skip -> null // ⊥: no value to estimate
+        is Expr.Compare -> null // BOOL, not a scalar magnitude
+        is Expr.If -> // nominal: both branches estimated and averaged (we can't know which runs)
+            if (e.type != ValueType.NUMBER) null
+            else {
+              val a = estimate(e.then) ?: return null
+              val b = estimate(e.otherwise) ?: return null
+              (a + b) / 2.0
+            }
         is Expr.Arith -> {
           if (e.type != ValueType.NUMBER) null
           else {
