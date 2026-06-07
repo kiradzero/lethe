@@ -190,10 +190,21 @@ In-game verification (`/lethe unlock timer`, `/lethe formtest`, multi-effect cas
 `ConditionNode` child (flat `[A op B]` ring) → `then`/`else` branches; `continue` skips an effect (no
 mana refund). Statement-level `if`/`Step.Conditional` **dropped** (use `if_else`-of-value + `continue`).
 **Type-1 gates frozen** (root + per-effect CONDITION glyphs; may be removed — don't build on them).
+**Gambit value-reuse (done):** reuse a value across the tree without duplicating its subtree.
+`SigilNode.label` in-tree DAG spine (Option A): a source node carries label N, a `lethe:gambit` leaf reads
+N → both lower to one shared `Expr.Gambit(id)`, memoized per cast on `SpellContext.cache` (rides
+`SpellScheduler` → survives `timer`). `no_effect` anchor (`Step.Hold`, `ValueType.ANY` ⊤ input) puts a
+source on the unconditional main path; `length` glyph (vec3→NUMBER). Four compiler guards
+(`GambitUnbound`/`Dangling`/`Cycle`/`SourceInBranch`/`Duplicate`), each badged on its element. Editor: a
+`GambitNode` leaf bound to a source by identity (`canBindTo` = produces-value + not-in-branch); modal
+**wiring** (draw gambit → aim → LMB bind / RMB|ESC cancel / dbl-click re-arm); link shown **only on hover**
+as a `GambitFlow` particle stream source→gambit (no persistent wires — routing was tried via polar-A* and
+abandoned). RMB on a gambit: linked→unlink, else delete. Draft persists binding + collapse state. ξ/μ
+per-reference (no count-once abstraction cheat). Proof: `/lethe gambittest`. See `docs/gambit-value-reuse.md`.
 
 **Pending:** editor **role-personality animations** (rhombus breathe / hexagon flash / triangle micro-rotation),
-**metrics-driven ambient** (φ/ξ/μ/drift), `length` glyph (vec3→NUMBER, for distance comparisons), remove the
-legacy `Pane` palette. Formless glyphs (text fallback): `single`, `get_entity_health`, `get_entity_max_health`.
+**metrics-driven ambient** (φ/ξ/μ/drift), remove the legacy `Pane` palette. Formless glyphs (text fallback):
+`single`, `get_entity_health`, `get_entity_max_health`.
 
 Conventions: commands on the **SilkMC `command{}` DSL** + `literalText`, self-registering (`SpellCommands`/
 `LexiconCommands`); `/lethe unlock` suggests short names. Library decisions in ROADMAP.md — don't re-audit.

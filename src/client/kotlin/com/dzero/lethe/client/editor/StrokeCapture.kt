@@ -182,6 +182,8 @@ class StrokeCapture(
           def.role !in target.acceptedRoles -> "${shortId(def.id)} can't go here" to FB_ROLE
           target is DropTarget.NumberCircle && !isDigit(def.id) ->
               "${shortId(def.id)} isn't a digit" to FB_ROLE
+          def.id == GlyphRegistry.GAMBIT.id && target !is DropTarget.ValueSlot ->
+              "gambit only fills a value slot" to FB_ROLE
           else -> {
             val placed = place(target, def)
             revalidate()

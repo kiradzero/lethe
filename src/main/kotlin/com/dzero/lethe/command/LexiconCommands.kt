@@ -2,7 +2,9 @@ package com.dzero.lethe.command
 
 import com.dzero.lethe.Lethe
 import com.dzero.lethe.spell.compiler.CompileError
+import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.SigilCompiler
+import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.editor.EditorFixtures
 import com.dzero.lethe.spell.editor.EditorOrigin
 import com.dzero.lethe.spell.editor.NumberNode
@@ -10,6 +12,7 @@ import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
 import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.editor.SpellLayout
+import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.editor.toValidationNodeTraced
 import com.dzero.lethe.spell.editor.validate
@@ -20,6 +23,8 @@ import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
 import com.dzero.lethe.spell.metrics.SpellMetrics
 import com.dzero.lethe.spell.parser.SigilParser
+import com.dzero.lethe.spell.runtime.SigilRuntime
+import com.dzero.lethe.spell.runtime.SpellContext
 import com.dzero.lethe.spell.sound.GlyphTone
 import com.mojang.brigadier.arguments.StringArgumentType
 import net.minecraft.commands.CommandSourceStack
@@ -55,8 +60,119 @@ object LexiconCommands {
       literal("layouttest") { runs { layoutTest(source) } }
       literal("soundtest") { runs { soundTest(source) } }
       literal("metricstest") { runs { metricsTest(source) } }
+      literal("gambittest") { runs { gambitTest(source) } }
     }
   }
+
+  // Gambit proof. Headless compiler checks (subtask 2: label resolution + the four guard errors)
+  // always run; the runtime memoization/snapshot proof (subtask 1) appends when a player runs it.
+  private fun gambitTest(source: CommandSourceStack) {
+    fun nd(g: String, vararg a: SigilNode, label: Int? = null) = SigilNode(g, a.toList(), label)
+    val self = nd("self")
+    fun digit(d: Int) = nd("number", nd("val_$d"))
+    fun health(label: Int? = null) = nd("get_entity_health", self, label = label)
+    fun gref(l: Int) = SigilNode(SigilNode.GAMBIT, label = l)
+    fun heal(mag: SigilNode) = nd("effect_heal", self, mag)
+    fun damage(mag: SigilNode) = nd("effect_damage", self, mag)
+    fun compile(root: SigilNode) = SigilCompiler.compile(root)
+
+    val checks = mutableListOf<Pair<String, Boolean>>()
+
+    // 1. Resolution: a labeled source (home use) and a `gambit` leaf lower to the SAME binding.
+    val resolved = compile(nd("spell", heal(health(1)), damage(gref(1))))
+    checks += "resolution compiles" to (resolved is SigilCompiler.Result.Ok)
+    if (resolved is SigilCompiler.Result.Ok) {
+      val s = resolved.sigil
+      val a = s.effects.getOrNull(0)?.args?.getOrNull(0) as? Expr.Gambit
+      val b = s.effects.getOrNull(1)?.args?.getOrNull(0) as? Expr.Gambit
+      checks += "home + reference share one binding" to
+          (s.bindings.size == 1 && a != null && b != null && a.id == b.id)
+    }
+
+    // 2-5. Each guard rejects its case.
+    checks += "dangling reference errors" to
+        hasError<CompileError.GambitDangling>(compile(nd("spell", heal(gref(99)))))
+    val branchSrc = nd("if_else", nd("lt", digit(1), digit(2)), health(2), digit(0))
+    checks += "source-in-branch errors" to
+        hasError<CompileError.GambitSourceInBranch>(
+            compile(nd("spell", heal(branchSrc), damage(gref(2)))))
+    checks += "cyclic binding errors" to
+        hasError<CompileError.GambitCycle>(
+            compile(nd("spell", heal(nd("plus", gref(3), digit(1), label = 3)))))
+    checks += "duplicate label errors" to
+        hasError<CompileError.GambitDuplicate>(
+            compile(nd("spell", heal(health(4)), damage(health(4)))))
+
+    // 6. length(vec3) -> NUMBER lowers to Expr.Length.
+    val lenRes = compile(nd("spell", heal(nd("length", nd("get_entity_view_direction", self)))))
+    checks += "length lowers to Expr.Length" to
+        (lenRes is SigilCompiler.Result.Ok && lenRes.sigil.effects[0].args[0] is Expr.Length)
+
+    // 7. no_effect anchor on the main path holds a labeled source; a gambit reuses it.
+    val anchorRes = compile(nd("spell", nd("no_effect", health(5)), heal(gref(5))))
+    checks += "no_effect anchor + gambit reuse" to
+        (anchorRes is SigilCompiler.Result.Ok &&
+            run {
+              val s = anchorRes.sigil
+              val hold = s.steps.filterIsInstance<Step.Hold>().firstOrNull()?.value as? Expr.Gambit
+              val healArg = s.effects.getOrNull(0)?.args?.getOrNull(0) as? Expr.Gambit
+              s.bindings.size == 1 && hold != null && healArg != null && hold.id == healArg.id
+            })
+
+    // 8-11. Editor-model validation (subtask 4): each gambit fault badges the right element + blocks ready.
+    run { // unbound gambit → GambitUnbound on the gambit, not ready
+      val root = RootNode()
+      val heal = root.addEffect("effect_heal"); heal.input(0).drop("self")
+      val gb = heal.input(1).dropGambit()
+      val d = root.validate()
+      checks += "unbound gambit badged + blocks" to
+          (!d.ready && d.errorsByOrigin[EditorOrigin.OfNode(gb)]?.any { it is CompileError.GambitUnbound } == true)
+    }
+    run { // bound source then deleted → GambitDangling on the gambit
+      val root = RootNode()
+      val heal = root.addEffect("effect_heal"); heal.input(0).drop("self")
+      val source = heal.input(1).drop("get_entity_health").setSubject("self")
+      val dmg = root.addEffect("effect_damage"); dmg.input(0).drop("self")
+      val gb = dmg.input(1).dropGambit(source)
+      root.detach(source) // source removed; gb.source now dangles
+      checks += "dangling gambit badged" to
+          (root.validate().errorsByOrigin[EditorOrigin.OfNode(gb)]?.any { it is CompileError.GambitDangling } == true)
+    }
+    run { // source inside an if_else branch → GambitSourceInBranch on the source
+      val root = RootNode()
+      val heal = root.addEffect("effect_heal"); heal.input(0).drop("self")
+      val cond = heal.input(1).drop("if_else").input(0).dropCondition()
+      cond.addToken("get_entity_health").setSubject("self"); cond.addToken("lt"); cond.addToken("val_6")
+      val source = cond.thenSlot.drop("get_entity_health").setSubject("self")
+      cond.elseSlot.dropNumber("val_0")
+      val dmg = root.addEffect("effect_damage"); dmg.input(0).drop("self")
+      dmg.input(1).dropGambit(source)
+      checks += "source-in-branch badged on source" to
+          (root.validate().errorsByOrigin[EditorOrigin.OfNode(source)]?.any { it is CompileError.GambitSourceInBranch } == true)
+    }
+    checks += "valid gambit reuse ready" to EditorFixtures.exampleE().validate().ready
+
+    val msg =
+        literalText("") {
+          text("Gambit compiler") { color = GOLD }
+          newLine()
+          for ((label, ok) in checks) {
+            text(if (ok) "  + " else "  x ") { color = if (ok) GREEN else RED }
+            text(label)
+            newLine()
+          }
+          source.player?.let {
+            emptyLine()
+            text("Gambit runtime") { color = GOLD }
+            newLine()
+            text("  " + SigilRuntime.gambitProof(SpellContext(it, source.level)).replace("\n", "\n  "))
+          }
+        }
+    source.sendSuccess({ msg }, false)
+  }
+
+  private inline fun <reified E : CompileError> hasError(r: SigilCompiler.Result): Boolean =
+      r is SigilCompiler.Result.Err && r.errors.any { it is E }
 
   // M5.3.1 proof: reproduce the spec's worked examples by simulated glyph drops (exercising
   // sprouting), lower each editor tree to SigilNode, then compile — confirming toSigilNode()
@@ -68,6 +184,8 @@ object LexiconCommands {
             "Example B — directional teleport" to EditorFixtures.exampleB(),
             "Example C — conditional teleport (if_else)" to EditorFixtures.exampleC(),
             "Example D — conditional heal (continue skip)" to EditorFixtures.exampleD(),
+            "Example E — gambit value reuse" to EditorFixtures.exampleE(),
+            "Example F — no_effect anchor + gambit" to EditorFixtures.exampleF(),
         )
     val msg =
         literalText("") {

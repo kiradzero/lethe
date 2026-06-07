@@ -78,4 +78,36 @@ object EditorFixtures {
     root.outerClosed = true
     return root
   }
+
+  /**
+   * (spell (effect_heal self N) (effect_damage self (gambit→N))) where N = (get_entity_health self) —
+   * the heal's magnitude node is reused by the damage effect via a Gambit (no subtree duplication).
+   * Exercises model → serializer label round-trip (source stamped, reference leaf reads it).
+   */
+  fun exampleE(): RootNode {
+    val root = RootNode()
+    val heal = root.addEffect("effect_heal")
+    heal.input(0).drop("self") // target
+    val source = heal.input(1).drop("get_entity_health").setSubject("self") // the reused value node
+    val damage = root.addEffect("effect_damage")
+    damage.input(0).drop("self") // target
+    damage.input(1).dropGambit(source) // reuse the heal's magnitude
+    root.outerClosed = true
+    return root
+  }
+
+  /**
+   * (spell (no_effect N) (effect_heal self (gambit→N))) where N = (get_entity_health self) — the
+   * no_effect anchor puts the source on the unconditional main path so a gambit can reuse it.
+   */
+  fun exampleF(): RootNode {
+    val root = RootNode()
+    val anchor = root.addEffect("no_effect")
+    val source = anchor.input(0).drop("get_entity_health").setSubject("self")
+    val heal = root.addEffect("effect_heal")
+    heal.input(0).drop("self") // target
+    heal.input(1).dropGambit(source)
+    root.outerClosed = true
+    return root
+  }
 }

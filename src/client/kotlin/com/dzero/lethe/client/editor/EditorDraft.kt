@@ -1,6 +1,7 @@
 package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.ConditionNode
+import com.dzero.lethe.spell.editor.GambitNode
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
@@ -38,7 +39,16 @@ object EditorDraft {
   // 1.8: a note anchored to a graph element, addressed by a structural [path] (effect index then
   // slot-index / subject steps) so it round-trips object identity through the rebuild.
   private class CommentDto(val path: List<String>, val text: String)
-  private class DraftDto(val camera: CameraDto, val root: RootDto, val comments: List<CommentDto>)
+  // Gambit: structural [path] to the gambit leaf + the [source] it reuses (null = unbound). Both are
+  // resolved after the tree rebuilds, so a forward reference (source lowered later) round-trips.
+  private class GambitDto(val path: List<String>, val source: List<String>?)
+  private class DraftDto(
+      val camera: CameraDto,
+      val root: RootDto,
+      val comments: List<CommentDto>,
+      val gambits: List<GambitDto>? = null, // null on drafts written before gambits existed
+      val collapsed: List<List<String>>? = null, // paths of folded effects/nodes (2b)
+  )
 
   private val gson = GsonBuilder().setPrettyPrinting().create()
   private val path get() = FabricLoader.getInstance().configDir.resolve("lethe_editor_draft.json")
@@ -46,13 +56,30 @@ object EditorDraft {
   // ── capture (current state → file) ──────────────────────────────────────────
   /** [comments] maps each anchor element (effect/node/subject) to its note text; anchors whose path
    *  can't be found are dropped. */
-  fun capture(root: RootNode, comments: Map<Any, String>, camera: Camera) {
+  fun capture(root: RootNode, comments: Map<Any, String>, camera: Camera, collapsed: List<Any>) {
     val dto = DraftDto(
         CameraDto(camera.panX, camera.panY, camera.scale),
         serializeRoot(root),
         comments.mapNotNull { (target, text) -> pathOf(root, target)?.let { CommentDto(it, text) } },
+        collectGambits(root).mapNotNull { g ->
+          pathOf(root, g)?.let { gp -> GambitDto(gp, g.source?.let { pathOf(root, it) }) }
+        },
+        collapsed.mapNotNull { pathOf(root, it) },
     )
     Files.writeString(path, gson.toJson(dto))
+  }
+
+  /** Every [GambitNode] in the tree (leaves, depth-first) — for persisting their source bindings. */
+  private fun collectGambits(root: RootNode): List<GambitNode> {
+    val out = mutableListOf<GambitNode>()
+    fun visit(node: Node) {
+      if (node is GambitNode) { out += node; return }
+      node.slots().forEach { it.child?.let(::visit) }
+      node.triangle?.inputs?.forEach { s -> s.child?.let(::visit) }
+      if (node is ConditionNode) node.tokens.forEach(::visit)
+    }
+    visit(root)
+    return out
   }
 
   // ── comment anchor paths (mirror the serialize traversal) ────────────────────
@@ -131,7 +158,7 @@ object EditorDraft {
    * against the rebuilt tree (unresolved anchors dropped), or null when there is no draft or it failed
    * to parse. The given [root] must be empty. Node positions are not restored — the layout eases them in.
    */
-  fun load(root: RootNode, camera: Camera): List<Pair<Any, String>>? {
+  fun load(root: RootNode, camera: Camera, layout: EditorLayout): List<Pair<Any, String>>? {
     val p = path
     if (!Files.exists(p)) return null
     val dto = try {
@@ -140,6 +167,12 @@ object EditorDraft {
       return null
     } ?: return null
     applyRoot(dto.root, root)
+    // Bind gambits now that every node exists (forward references resolve); unresolved → unbound.
+    dto.gambits.orEmpty().forEach { gd ->
+      (resolve(root, gd.path) as? GambitNode)?.source = gd.source?.let { resolve(root, it) as? Node }
+    }
+    // Restore the folded subtrees (2b) by structural path.
+    dto.collapsed.orEmpty().forEach { cp -> resolve(root, cp)?.let { layout.collapse(it) } }
     camera.restore(dto.camera.panX, dto.camera.panY, dto.camera.scale)
     return dto.comments.orEmpty().mapNotNull { cd -> resolve(root, cd.path)?.let { it to cd.text } }
   }
@@ -158,6 +191,10 @@ object EditorDraft {
   }
 
   private fun restoreNode(slot: Slot, dto: NodeDto) {
+    if (dto.glyph == "lethe:gambit") { // a gambit reference — rebuilt unbound; source bound after load
+      slot.dropGambit()
+      return
+    }
     if (dto.digits != null) { // 3.0: a number circle
       slot.dropNumber(*dto.digits.toTypedArray())
       return

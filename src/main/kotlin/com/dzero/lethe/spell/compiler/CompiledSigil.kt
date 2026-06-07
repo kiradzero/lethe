@@ -2,6 +2,9 @@ package com.dzero.lethe.spell.compiler
 
 import com.dzero.lethe.spell.glyph.GlyphDef
 
+/** Stable identifier for a shared sub-expression (Gambit binding) within one [CompiledSigil]. */
+@JvmInline value class BindingId(val raw: Int)
+
 data class CompiledCondition(
     val glyph: GlyphDef,
     val threshold: Expr? = null,
@@ -29,6 +32,13 @@ sealed interface Step {
   data class Effect(val effect: CompiledEffect) : Step
 
   data class Delay(val ticks: Expr) : Step
+
+  /**
+   * The `no_effect` anchor: evaluates [value] (forcing its computation — and any Gambit snapshot —
+   * at this point in cast order) and applies no behaviour. Its purpose is to put a value on the
+   * unconditional main path so a gambit can reuse it.
+   */
+  data class Hold(val value: Expr) : Step
 }
 
 /**
@@ -38,6 +48,8 @@ sealed interface Step {
 data class CompiledSigil(
     val steps: List<Step>,
     val conditions: List<CompiledCondition> = emptyList(),
+    /** Shared sub-expressions reused via [Expr.Gambit]; evaluated once per cast (memoized). */
+    val bindings: Map<BindingId, Expr> = emptyMap(),
 ) {
   /** Effects only, in order. Metrics/describe read this — delays are uncounted (free, v1). */
   val effects: List<CompiledEffect>
@@ -47,8 +59,11 @@ data class CompiledSigil(
       buildString {
             if (conditions.isNotEmpty())
                 appendLine("conditions: ${conditions.joinToString { it.glyph.id }}")
+            if (bindings.isNotEmpty())
+                appendLine("bindings: ${bindings.entries.joinToString { "#${it.key.raw}=${it.value.describe()}" }}")
             for (step in steps) when (step) {
               is Step.Delay -> appendLine("delay: ${step.ticks.describe()} ticks")
+              is Step.Hold -> appendLine("hold: ${step.value.describe()}")
               is Step.Effect -> {
                 val e = step.effect
                 append("effect: ${e.glyph.id} @ ${e.target.describe()}")

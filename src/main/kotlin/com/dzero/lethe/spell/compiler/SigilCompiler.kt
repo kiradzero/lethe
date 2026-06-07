@@ -33,6 +33,10 @@ object SigilCompiler {
     return diag.at(root) {
       val def = lookup(root.glyph, diag) ?: return@at Result.Err(diag.errors)
 
+      // Index all Gambit binding sources (and flag in-branch ones) before compiling, so a reference
+      // can resolve regardless of whether it appears before or after its source in the tree.
+      collectGambits(root, diag, underBranch = false)
+
       if (def.returnKind == GlyphReturnKind.META) {
         val embedded = compileEmbed(root, diag)
         if (diag.errors.isEmpty() && embedded != null) Result.Ok(embedded.first, embedded.second)
@@ -83,6 +87,12 @@ object SigilCompiler {
         compileDelay(child, cd, diag)?.let { steps += it } ?: run { ok = false }
         return@at
       }
+      // The no_effect anchor is an inner-ring step with one polymorphic value input and no entity
+      // target, so (like timer) it is special-cased ahead of the type dispatch.
+      if (cd.id == nid("no_effect")) {
+        compileNoEffect(child, cd, diag)?.let { steps += it } ?: run { ok = false }
+        return@at
+      }
       when (cd.type) {
         GlyphType.EFFECT ->
             compileEffect(child, cd, diag)?.let { steps += Step.Effect(it) } ?: run { ok = false }
@@ -100,7 +110,8 @@ object SigilCompiler {
       diag.report(CompileError.NoEffect)
       ok = false
     }
-    return if (ok) CompiledSigil(steps, conditions) else null
+    // Every label occurrence compiled above into one Expr.Gambit; carry the accumulated table along.
+    return if (ok) CompiledSigil(steps, conditions, diag.gambits.bindings.toMap()) else null
   }
 
   // ── Delay (timer) ──────────────────────────────────────────────────────────
@@ -110,6 +121,15 @@ object SigilCompiler {
     val inputs = compileInputs(def, node.args, diag) ?: return null
     val ticks = inputs.firstOrNull() ?: return null
     return Step.Delay(ticks)
+  }
+
+  // ── No-effect anchor ─────────────────────────────────────────────────────────
+  // One polymorphic (ANY) input compiled to a held value; applies no behaviour. Used to put a value
+  // (typically a gambit source) on the unconditional main path.
+  private fun compileNoEffect(node: SigilNode, def: GlyphDef, diag: Diag): Step.Hold? {
+    val inputs = compileInputs(def, node.args, diag) ?: return null
+    val value = inputs.firstOrNull() ?: return null
+    return Step.Hold(value)
   }
 
   // ── Embed (meta root) ──────────────────────────────────────────────────────
@@ -186,6 +206,10 @@ object SigilCompiler {
         values += child
         continue
       } // empty value slot → typed in compileInputs
+      if (child.glyph == SigilNode.GAMBIT) {
+        values += child
+        continue
+      } // a gambit reference is always a value slot → resolved in compileInputs/compileExpr
       val cd = diag.at(child) { lookup(child.glyph, diag) }
       if (cd == null) {
         ok = false
@@ -235,8 +259,8 @@ object SigilCompiler {
           return@at null
         }
         val expr = inferExpr(node, diag) ?: return@at null
-        // ⊥ (continue) coerces to any expected type — it never yields a value, it aborts the effect.
-        if (expr.type != ValueType.NEVER && expr.type != expected) {
+        // ⊥ (continue) coerces to any expected type; ⊤ (an ANY slot, e.g. no_effect) accepts any type.
+        if (expr.type != ValueType.NEVER && expected != ValueType.ANY && expr.type != expected) {
           diag.report(CompileError.TypeMismatch(node.glyph, expected, expr.type))
           return@at null
         }
@@ -244,6 +268,21 @@ object SigilCompiler {
       }
 
   private fun inferExpr(node: SigilNode, diag: Diag): Expr? {
+    // A gambit reference leaf resolves to its binding's Expr.Gambit.
+    if (node.glyph == SigilNode.GAMBIT) {
+      val lbl = node.label
+      if (lbl == null) {
+        diag.report(CompileError.GambitUnbound)
+        return null
+      }
+      return resolveLabel(lbl, diag)
+    }
+    // A labeled *source* node also lowers to a reference (the home use is per-reference too) — except
+    // while we are compiling that very binding's body (label in inProgress), where it is the body.
+    node.label?.let { lbl ->
+      if (lbl !in diag.gambits.inProgress) return resolveLabel(lbl, diag)
+    }
+
     val def = lookup(node.glyph, diag) ?: return null
     return when (def.id) {
       nid("number") -> number(node, diag)
@@ -251,6 +290,7 @@ object SigilCompiler {
       nid("minus") -> arith(node, Expr.Op.MINUS, diag)
       nid("mul") -> arith(node, Expr.Op.MUL, diag)
       nid("div") -> arith(node, Expr.Op.DIV, diag)
+      nid("length") -> length(node, diag)
       nid("lt") -> compare(node, Expr.CmpOp.LT, diag)
       nid("gt") -> compare(node, Expr.CmpOp.GT, diag)
       nid("le") -> compare(node, Expr.CmpOp.LE, diag)
@@ -466,6 +506,16 @@ object SigilCompiler {
     return Expr.Skip
   }
 
+  // length(vector: VEC3) → NUMBER. The single arg compiles as VEC3.
+  private fun length(node: SigilNode, diag: Diag): Expr? {
+    if (node.args.size != 1) {
+      diag.report(CompileError.WrongArity(node.glyph, 1, node.args.size))
+      return null
+    }
+    val vector = compileExpr(node.args[0], ValueType.VEC3, diag) ?: return null
+    return Expr.Length(vector)
+  }
+
   // ray_block(origin: VEC3, direction: VEC3) → VEC3. Both args compile before bailing so two empty
   // slots badge independently.
   private fun rayBlock(node: SigilNode, diag: Diag): Expr? {
@@ -517,6 +567,61 @@ object SigilCompiler {
         }
     return Expr.Read(property, subject, def.returns)
   }
+
+  // ── Gambit (value reuse) ───────────────────────────────────────────────────
+
+  // Pre-pass: record every binding source (a labeled node that is not a reference leaf) and whether
+  // it sits inside an if_else branch. References are not sources, so we don't descend into a leaf.
+  private fun collectGambits(node: SigilNode, diag: Diag, underBranch: Boolean) {
+    if (node.glyph == SigilNode.GAMBIT) return
+    node.label?.let { lbl ->
+      if (diag.gambits.sources.containsKey(lbl))
+          diag.at(node) { diag.report(CompileError.GambitDuplicate(lbl)) }
+      else {
+        diag.gambits.sources[lbl] = node
+        if (underBranch) diag.gambits.inBranch += lbl
+      }
+    }
+    // if_else lowers to (if_else cond then else): arg0 is unconditional, args 1/2 are the branches.
+    if (fullId(node.glyph) == nid("if_else") && node.args.size == 3) {
+      collectGambits(node.args[0], diag, underBranch)
+      collectGambits(node.args[1], diag, underBranch = true)
+      collectGambits(node.args[2], diag, underBranch = true)
+    } else {
+      node.args.forEach { collectGambits(it, diag, underBranch) }
+    }
+  }
+
+  // Compiles a binding once (memoized in resolved) and returns the shared Expr.Gambit reference.
+  // Cycles, dangling labels, and in-branch sources each report and yield null.
+  private fun resolveLabel(label: Int, diag: Diag): Expr.Gambit? {
+    val g = diag.gambits
+    g.resolved[label]?.let {
+      return it
+    }
+    if (label in g.inProgress) {
+      diag.report(CompileError.GambitCycle(label))
+      return null
+    }
+    val source = g.sources[label]
+    if (source == null) {
+      diag.report(CompileError.GambitDangling(label))
+      return null
+    }
+    if (label in g.inBranch) {
+      diag.at(source) { diag.report(CompileError.GambitSourceInBranch(label)) }
+      return null
+    }
+    g.inProgress += label
+    val expr = diag.at(source) { inferExpr(source, diag) } // inProgress flag = "compile the body"
+    g.inProgress -= label
+    if (expr == null) return null
+    val id = g.newId()
+    g.bindings[id] = expr
+    return Expr.Gambit(id, expr.type).also { g.resolved[label] = it }
+  }
+
+  private fun fullId(id: String) = if (':' in id) id else "${Lethe.MOD_ID}:$id"
 
   private fun nid(name: String) = "${Lethe.MOD_ID}:$name"
 

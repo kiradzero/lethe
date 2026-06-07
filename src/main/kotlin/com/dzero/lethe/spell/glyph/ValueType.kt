@@ -27,6 +27,9 @@ enum class ValueType {
   LIST,
   /** No value: effects and meta glyphs. */
   NONE,
+  /** Top type (⊤): a polymorphic slot that accepts any value — the `no_effect` anchor's input. As an
+   *  *expected* type it matches anything; no glyph ever *returns* it (a node's real type is concrete). */
+  ANY,
   /** Bottom type (⊥): the `continue` control-flow sentinel. Coerces to any expected type and is
    *  never produced as a real value — evaluating it aborts the enclosing effect. */
   NEVER,

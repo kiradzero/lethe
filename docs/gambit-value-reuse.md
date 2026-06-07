@@ -1,9 +1,54 @@
-# Gambit — value reuse across branches (design)
+# Gambit — value reuse across branches
 
-**Status:** design, not implemented. **Blocked on:** `if` branching (Type-2 conditional
-nodes / `if_*` forms) — see ROADMAP "Pending". Revisit Gambit once branching lands; the
-two interact (a gambit whose source sits in an untaken branch is the central semantic
-question, below).
+**Status: implemented & verified** (`/lethe gambittest`). This file keeps the original design
+rationale below; the **As built** section at the top is authoritative for the current code.
+
+## As built
+
+Reuse a computed value across the tree without duplicating its subtree.
+
+- **IR / runtime** — Option A in-tree DAG spine: `SigilNode.label: Int?`. A *source* node carries
+  label N; a `lethe:gambit` leaf carries the N it reads. Both lower to one shared `Expr.Gambit(id,
+  type)`; `CompiledSigil.bindings: Map<BindingId, Expr>` holds the shared sub-exprs. Runtime memoizes
+  per cast: `SpellContext.cache.getOrPut(id){ eval(binding) }` — the cache rides `ctx` through
+  `SpellScheduler`, so a gambit survives `timer` delays (returns the pre-delay snapshot). ξ/μ count
+  **per-reference** (inline each use; no count-once, else abstraction could cheat drift).
+- **Glyphs** — `no_effect` (TECHNICAL EFFECT, one `ValueType.ANY` ⊤ input → `Step.Hold(value)`):
+  evaluates a value on the unconditional main path and does nothing, the canonical source anchor.
+  `length` (vec3→NUMBER, `Expr.Length`). `gambit` (returns ANY = editor metadata; real type from the
+  bound source).
+- **Compiler** — `collectGambits` pre-pass indexes sources + flags in-branch (`if_else` arg0=cond is
+  *not* a branch, args 1/2 are). `resolveLabel` compiles each binding once (memoized), `inProgress`
+  flag = cycle detection. Five guards, each badged on its element: **`GambitUnbound`** (no source) +
+  `GambitDangling` (label with no source) on the gambit leaf; `GambitSourceInBranch` + `GambitDuplicate`
+  on the source. **Source-not-in-branch** is the invariant that makes every source unconditionally
+  evaluated, so untaken-branch sentinels are unnecessary.
+- **Editor model** — `GambitNode : Node("gambit")` leaf with `var source: Node?` (bound by `===`).
+  `RootNode.canBindTo(gambit, candidate)` = `producesValue` + not-self + `reachableUnconditionally`
+  (never crosses an `if_else` branch slot). Serializer (`EditorSerializer`) assigns stable labels via a
+  `collectGambitSources` pre-walk, stamps the source's `SigilNode.label`, emits the gambit leaf; an
+  **unbound** gambit emits a label-less `gambit` leaf → `GambitUnbound` (NOT a HOLE — the ErrorOverlay
+  filters `MissingValue`, and a filled slot has no ghost, so the badge would be invisible).
+- **Delete/detach = mark dangling** (not cascade): a deleted source is just no longer reachable, so the
+  compiler's `GambitDangling` surfaces on the gambit; reversible.
+- **Editor UX** — modal **wiring**: draw a `gambit` into a value slot → it lands unbound and aims a live
+  tracer at the cursor (coloured by `canBindTo`); LMB binds a legal source, RMB/ESC cancel, double-click
+  re-arms. **Link display = hover only**, as a **particle flow** (`GambitFlow`) source→gambit: hover a
+  source streams to all its gambits, hover a gambit streams its own; glowing nested-hex particles with
+  per-particle jitter, spacing ∝ link length so density is uniform; on blur, in-flight particles drain.
+  RMB on a gambit glyph: linked → unlink, unlinked → delete. Draft persists the binding (structural
+  path) + collapse state.
+- **Routing was tried and abandoned.** Persistent wires through the dense radial field never read clean
+  (arc-on-ring loops → single outer arc → polar-grid A* + string-pull). The fix was to stop drawing
+  persistent wires at all and show links only on hover (particles, above everything). Don't resurrect
+  the router (`GambitRouter` deleted).
+
+---
+
+# Original design (rationale)
+
+(The sections below are the pre-implementation design; kept for the *why*. Where they describe wires/
+routing/animations, the **As built** section above supersedes them — links are hover-gated particles.)
 
 ## Problem
 
@@ -77,29 +122,40 @@ Read `SigilRuntime`, `Expr`, `CompiledSigil`, `SpellContext`, `EditorModel`.
    `area` `Targets` source, memoized, is the **same entity set** reused across effects and
    across timers even as they move or die — a strong feature.
 
-## Open decisions (must resolve before coding)
+## Resolved decisions (2026-06-06)
 
-- **Skipped-source-branch (interacts with `if`).** If the source's home branch is
-  condition-gated and *not taken*, but a gambit still demands the binding, memoization
-  computes it *at gambit time*, silently breaking "snapshot at source time".
-  - (a) compute on demand — simple, but the snapshot guarantee leaks.
-  - (b) only pre-evaluate bindings whose home branch actually ran; a gambit to an un-run
-    binding reads the type sentinel (`Vec3.ZERO` / `0` / empty set). More honest.
-  - **Leaning (b).** This is exactly why Gambit waits on `if` — branching makes "untaken
-    branch" a real, common state instead of an edge case.
-- **ξ accounting.** Current ξ tree-walks `Σdepth`; a DAG node gets double-counted.
-  - count-once → abstraction literally lowers complexity/drift (great mechanic, exploitable).
-  - per-reference → safer balance, less interesting.
-  - Gambit forces the choice because the walk must decide. Undecided.
+- **Skipped-source-branch → eliminated by restriction, not by sentinels.** A gambit source
+  may **not** live inside any conditional branch. The precise invariant: walking parents from
+  the source to the root, you never cross a `then`/`else` branch slot (transitive — a source
+  nested inside an `if_else` that is itself inside another branch is also rejected). The
+  `if_else` node's own *result* is a legal source only when that `if_else` sits on the
+  unconditional path. Consequence: **every gambit source is unconditionally evaluated**, so the
+  untaken-branch case ceases to exist and old option (b) is dropped. Runtime is plain per-cast
+  memoization (`ctx.cache.getOrPut(id){ eval(binding) }`) — no live-binding set, no sentinels.
+  - Tradeoff accepted: **same-branch** reuse (source and gambit both inside one `then`) is also
+    forbidden, even though it is safe, to keep the rule a single ancestor-chain predicate
+    instead of a dominator analysis. Revisit later if needed.
+  - **"no effect" glyph** = the canonical source anchor: an EFFECT (inner-ring `Step`) that
+    takes one value input, evaluates it, and does nothing. It forces a value onto the
+    unconditional main path (satisfying the rule + giving a definite snapshot point) when no
+    real main-path effect would otherwise host it. Its own arg value node is the gambit source.
+- **ξ accounting → per-reference.** Each gambit reference contributes to `Σdepth` as if the
+  subtree were inlined; no DAG special-casing in `SpellMetrics`. Rationale: count-once would let
+  abstraction *lower* drift (wrap any expensive subtree in a gambit to cheat the drift gate) —
+  exploitable. Per-reference keeps balance honest and matches the existing tree-walk untouched.
+
+Related glyph (independent of Gambit, queued alongside): **`length`** — vec3 → NUMBER, for
+distance comparisons (already pending in ROADMAP).
 
 ## Other constraints
 
 - **Identity bridge.** Editor `Node` uses reference identity (`===`, see `detach`); no id
   field. The binding needs a stable id surviving editor → serializer → `Expr`. Reuse/extend
   the per-node-error identity bridge; the serializer assigns `BindingId`s to shared nodes.
-- **Validation (EditorValidator, existing per-element error overlay).** dangling gambit
-  (source deleted); forward / same-branch reference; type mismatch vs consumer slot; cycles
-  (only if ordering is relaxed).
+- **Validation (EditorValidator, existing per-element error overlay).** primary check =
+  **source-not-in-a-branch** (walk the source's ancestor chain; reject if any link is a
+  `ConditionNode` `then`/`else` slot); dangling gambit (source deleted); type mismatch vs
+  consumer slot; cycle (gambit referencing its own subtree).
 - **`detach`/delete semantics.** Deleting a source that has live gambits → cascade-delete
   the gambits, or mark them dangling (validator error). Pick one.
 - **Layout vs "gaps in the model."** `EditorLayout` eases toward `SpellLayout` every tick

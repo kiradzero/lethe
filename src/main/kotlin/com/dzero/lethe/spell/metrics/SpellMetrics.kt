@@ -4,6 +4,7 @@ import com.dzero.lethe.spell.compiler.CompiledCondition
 import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
+import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.ValueType
 import kotlin.math.exp
@@ -51,6 +52,12 @@ object SpellMetrics {
     var sumDepth = 0
 
     fun visit(e: Expr, depth: Int) {
+      // Gambit ξ is per-reference: re-walk the bound subtree as if inlined here, so abstraction never
+      // lowers complexity (every reference — home use included — pays the full subtree).
+      if (e is Expr.Gambit) {
+        sigil.bindings[e.id]?.let { visit(it, depth) }
+        return
+      }
       w++
       sumDepth += depth
       when (e) {
@@ -62,6 +69,7 @@ object SpellMetrics {
           visit(e.origin, depth + 1)
           visit(e.direction, depth + 1)
         }
+        is Expr.Length -> visit(e.vector, depth + 1)
         is Expr.Targets -> e.radius?.let { visit(it, depth + 1) }
         is Expr.Compare -> {
           visit(e.lhs, depth + 1)
@@ -75,6 +83,7 @@ object SpellMetrics {
         is Expr.Read,
         is Expr.Num,
         is Expr.Skip -> {} // leaf: continue counts as a drawn node (w/Σdepth), like a number
+        is Expr.Gambit -> {} // handled by the early return above
       }
     }
 
@@ -84,6 +93,8 @@ object SpellMetrics {
       visit(effect.target, 2)
       effect.args.forEach { visit(it, 2) }
     }
+    // The no_effect anchor glyph is free, but its held value is a real computation — count it.
+    for (step in sigil.steps) if (step is Step.Hold) visit(step.value, 1)
 
     val base = Tuning.XI_WIDTH * w + Tuning.XI_DEPTH * sumDepth
     val allConds = sigil.conditions + sigil.effects.flatMap { it.conditions }
@@ -97,6 +108,11 @@ object SpellMetrics {
     var total = 0.0
 
     fun walk(e: Expr) {
+      // Per-reference, mirroring ξ: a gambit prices the bound subtree's glyphs at every reference.
+      if (e is Expr.Gambit) {
+        sigil.bindings[e.id]?.let { walk(it) }
+        return
+      }
       total += exprGlyphMana(e)
       when (e) {
         is Expr.Arith -> {
@@ -107,6 +123,7 @@ object SpellMetrics {
           walk(e.origin)
           walk(e.direction)
         }
+        is Expr.Length -> walk(e.vector)
         is Expr.Targets -> e.radius?.let { walk(it) }
         is Expr.Compare -> {
           walk(e.lhs)
@@ -120,6 +137,7 @@ object SpellMetrics {
         is Expr.Read,
         is Expr.Num,
         is Expr.Skip -> {}
+        is Expr.Gambit -> {} // handled by the early return above
       }
     }
 
@@ -128,6 +146,7 @@ object SpellMetrics {
       walk(effect.target)
       effect.args.forEach { walk(it) }
     }
+    for (step in sigil.steps) if (step is Step.Hold) walk(step.value)
     for (c in sigil.conditions + sigil.effects.flatMap { it.conditions }) {
       total += c.glyph.mana.eval(c.threshold?.let { estimate(it) })
     }
@@ -152,11 +171,13 @@ object SpellMetrics {
             }
         is Expr.Read -> accessorGlyph(e.property).mana.eval(null)
         is Expr.RayBlock -> GlyphRegistry.GET_RAY_BLOCK.mana.eval(null)
+        is Expr.Length -> GlyphRegistry.LENGTH.mana.eval(null)
         is Expr.Num,
         is Expr.Arith,
         is Expr.Compare,
         is Expr.If,
-        is Expr.Skip -> 0.0 // number digits, operators, comparisons, if-else, continue: technical (Const 0)
+        is Expr.Skip,
+        is Expr.Gambit -> 0.0 // technical / handled by walk's inlining: a gambit itself prices nothing
       }
 
   private fun accessorGlyph(p: Expr.Property) =
@@ -181,8 +202,10 @@ object SpellMetrics {
               else -> null // COORDS / VIEW_DIRECTION are vec3, not a scalar magnitude
             }
         is Expr.RayBlock -> null // a vec3 position, not a scalar magnitude
+        is Expr.Length -> null // derived from a runtime vec3; no static nominal
         is Expr.Targets -> null
         is Expr.Skip -> null // ⊥: no value to estimate
+        is Expr.Gambit -> null // no bindings access here; a gambit-fed magnitude falls back to flat
         is Expr.Compare -> null // BOOL, not a scalar magnitude
         is Expr.If -> // nominal: both branches estimated and averaged (we can't know which runs)
             if (e.type != ValueType.NUMBER) null

@@ -28,6 +28,12 @@ sealed class Expr {
 
   data class Arith(val op: Op, val lhs: Expr, val rhs: Expr, override val type: ValueType) : Expr()
 
+  /** Euclidean length (magnitude) of a [vector]; always [ValueType.NUMBER]. */
+  data class Length(val vector: Expr) : Expr() {
+    override val type
+      get() = ValueType.NUMBER
+  }
+
   enum class CmpOp {
     LT,
     GT,
@@ -63,6 +69,16 @@ sealed class Expr {
     override val type
       get() = ValueType.NEVER
   }
+
+  /**
+   * A reference to a shared sub-expression (a "binding") in the Gambit value-reuse mechanism: the
+   * binding is evaluated once per cast and reused by every gambit referencing it (snapshot-at-source-
+   * time). [id] keys into [CompiledSigil.bindings]; [type] mirrors the bound subtree's type
+   * (enforced by [SigilCompiler], so a gambit only fills a slot of its own type). The runtime
+   * memoizes the binding on [com.dzero.lethe.spell.runtime.SpellContext], so reuse survives `timer`
+   * delays for free.
+   */
+  data class Gambit(val id: BindingId, override val type: ValueType) : Expr()
 
   /**
    * Ray-casts from [origin] along [direction] and resolves to the centre of the first block hit
@@ -118,6 +134,8 @@ sealed class Expr {
         is Compare -> null
         is If -> null
         is Skip -> null
+        is Gambit -> null // depends on runtime state; never folded
+        is Length -> null // depends on a runtime vec3
         is Arith -> {
           if (type != ValueType.NUMBER) null
           else {
@@ -147,6 +165,8 @@ sealed class Expr {
         is Compare -> "(${lhs.describe()} ${op.symbol} ${rhs.describe()})"
         is If -> "if(${cond.describe()}, ${then.describe()}, ${otherwise.describe()})"
         is Skip -> "continue"
+        is Gambit -> "gambit#${id.raw}"
+        is Length -> "length(${vector.describe()})"
       }
 }
 

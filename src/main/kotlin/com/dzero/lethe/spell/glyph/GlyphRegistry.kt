@@ -263,6 +263,18 @@ object GlyphRegistry {
               description = "Delays the following effects by a number of ticks",
           )
       )
+  val NO_EFFECT =
+      register(
+          GlyphDef(
+              id = id("no_effect"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              xi = 0.0,
+              inputs = listOf(InputSlot(ValueType.ANY, "value")),
+              description = "Computes a value and does nothing — an anchor to reuse (gambit) it",
+          )
+      )
 
   // ── SPELL_CONDITION (Type 1) ───────────────────────────────────────────────
   // Root-only gates. xi = selectivity sel_c: discount factor in ξ denominator (M2).
@@ -434,6 +446,33 @@ object GlyphRegistry {
                       InputSlot(ValueType.NUMBER, "divisor"),
                   ),
               description = "Divides the first number by the second",
+          )
+      )
+  val LENGTH =
+      register(
+          GlyphDef(
+              id = id("length"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.NUMBER,
+              xi = 0.0,
+              returnKind = GlyphReturnKind.SCALAR,
+              inputs = listOf(InputSlot(ValueType.VEC3, "vector")),
+              description = "The length (magnitude) of a vector",
+          )
+      )
+  // A Gambit reference: reuses the value computed by another node (its bound source). returns = ANY
+  // is editor metadata only — the compiler resolves the real type from the bound source (Option A,
+  // SigilNode.label). Placement + source-binding wiring lands with the editor model (subtask 3).
+  val GAMBIT =
+      register(
+          GlyphDef(
+              id = id("gambit"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.ANY,
+              xi = 0.0,
+              description = "Reuses the value of another node — bind it to a source",
           )
       )
 

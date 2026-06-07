@@ -36,6 +36,32 @@ sealed class CompileError {
         else "incomplete: an empty slot remains"
   }
 
+  /** A `gambit` leaf has no binding at all — placed but never wired to a source. */
+  object GambitUnbound : CompileError() {
+    override fun toString() = "this gambit isn't wired to a source yet"
+  }
+
+  /** A `gambit` leaf references a binding label that no source node declares. */
+  data class GambitDangling(val label: Int) : CompileError() {
+    override fun toString() = "gambit references binding #$label, which is not defined"
+  }
+
+  /** A gambit binding (directly or transitively) references its own subtree. */
+  data class GambitCycle(val label: Int) : CompileError() {
+    override fun toString() = "gambit binding #$label is cyclic (it depends on itself)"
+  }
+
+  /** A gambit source sits inside an `if_else` branch; sources must be unconditionally evaluated. */
+  data class GambitSourceInBranch(val label: Int) : CompileError() {
+    override fun toString() =
+        "gambit source #$label cannot live inside an if_else branch — move it onto the main path"
+  }
+
+  /** Two source nodes claim the same binding label. */
+  data class GambitDuplicate(val label: Int) : CompileError() {
+    override fun toString() = "gambit binding #$label is defined more than once"
+  }
+
   object TechnicalAtRoot : CompileError() {
     override fun toString() = "a technical glyph cannot be the sigil root"
   }

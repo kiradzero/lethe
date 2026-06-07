@@ -290,6 +290,23 @@ position/target slot (e.g. `effect_break_block (if_else cond ray_block continue)
 
 ---
 
+# Gambit — value reuse (implemented)
+
+Reuse one computed value in several places without duplicating its subtree. Draw a **`gambit`**
+glyph into any value slot: it lands *unbound* and enters **wiring** — a live tracer follows the
+cursor (coloured by legality), LMB binds it to a legal **source** node (any value-producing node on
+the unconditional path — not inside an `if_else` branch), RMB/ESC cancel, double-click a gambit to
+re-arm. The **`no_effect`** glyph (an inner-ring anchor with one polymorphic input) forces a value
+onto the main path so it can be a source. A gambit reads the source's value at cast (memoized once,
+shared across all references, surviving `timer` delays).
+
+Links are shown **only on hover**, as a particle flow source → gambit (hover a source → all its
+gambits; hover a gambit → its own); there are no persistent wires. **RMB** on a gambit: linked →
+unlink, unlinked → delete. An unbound gambit badges "isn't wired to a source yet"; deleting a bound
+source leaves the gambit *dangling* (badged). Full design + internals: `docs/gambit-value-reuse.md`.
+
+---
+
 # Worked examples (fixtures — `/lethe editortest`)
 
 ### A — AoE heal for missing health, embedded on use

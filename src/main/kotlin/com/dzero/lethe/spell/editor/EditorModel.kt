@@ -42,6 +42,10 @@ class Slot(val type: ValueType, val role: String) {
 
   /** Fill this slot with an empty condition circle (Type-2) — the single child of an `if_else` node. */
   fun dropCondition(): ConditionNode = ConditionNode().also { child = it }
+
+  /** Fill this slot with a gambit reference reusing [source]'s value (or unbound — wired up later via
+   *  the editor's wiring mode). Callers gate a non-null [source] with `RootNode.canBindTo`. */
+  fun dropGambit(source: Node? = null): GambitNode = GambitNode().also { it.source = source; child = it }
 }
 
 /** A glyph placed in a node, with the input slots its metadata sprouts on drop. */
@@ -138,6 +142,76 @@ class NumberNode : Node(null) {
     get() = false
 
   override fun slots(): List<Slot> = emptyList()
+}
+
+/**
+ * A Gambit value-reuse reference (docs/gambit-value-reuse.md): a value leaf that reuses the result of
+ * another node — its [source], bound by reference identity (`===`). It fills any value slot; it is a
+ * leaf (the `gambit` glyph sprouts no inputs) and has no subject. An *unbound* gambit (source == null)
+ * lowers to a [com.dzero.lethe.spell.ir.SigilNode.HOLE] ("bind me"); a gambit whose source was later
+ * deleted is detected at serialize time — the source is no longer in the live tree, so no node carries
+ * its binding label and the compiler reports it dangling (mark-dangling delete semantics).
+ */
+class GambitNode : Node("gambit") {
+  /** The node whose value this gambit reuses; null while unbound (wiring not yet committed). */
+  var source: Node? = null
+
+  override val needsSubject: Boolean
+    get() = false
+
+  override fun slots(): List<Slot> = emptyList()
+}
+
+/**
+ * True when [this] node lowers to a reusable value — a legal Gambit source: a [NumberNode] or any
+ * value-returning head. Effects (NONE), the ⊥ `continue` sentinel (NEVER), the root, headless
+ * condition circles, and other [GambitNode]s are excluded.
+ */
+fun Node.producesValue(): Boolean {
+  if (this is GambitNode) return false
+  if (this is NumberNode) return true
+  val returns = head?.def?.returns ?: return false
+  return returns != ValueType.NONE && returns != ValueType.NEVER
+}
+
+/** Bind [this] gambit to [source] (or null to clear). Callers gate with [RootNode.canBindTo]. */
+fun GambitNode.bindTo(source: Node?) {
+  this.source = source
+}
+
+/**
+ * Whether [candidate] is a legal Gambit source for [gambit] right now: it [producesValue], is not the
+ * gambit itself, and sits on the spell's **unconditional path** — never inside an `if_else`
+ * `then`/`else` branch (the source-not-in-branch rule, docs/gambit-value-reuse.md). Walks the live
+ * tree from the root, so a candidate that is no longer reachable (already detached) is rejected.
+ * Cycles and value-type mismatches are left to the compiler; binding to another gambit is refused
+ * here (via [producesValue]).
+ */
+fun RootNode.canBindTo(gambit: GambitNode, candidate: Node): Boolean {
+  if (candidate === gambit || !candidate.producesValue()) return false
+  return reachableUnconditionally(candidate)
+}
+
+/** Child slots tagged with whether descending into them enters an `if_else` branch (a [ConditionNode]'s
+ *  two branch slots). Subject-triangle inputs are unconditional. Mirrors [slotsOf] for traversal. */
+private fun childSlotsTagged(node: Node): List<Pair<Slot, Boolean>> {
+  val branch = node is ConditionNode
+  return node.slots().map { it to branch } + (node.triangle?.inputs?.map { it to false } ?: emptyList())
+}
+
+/** DFS for [target] over the live tree; true only when it is reached without crossing any branch slot
+ *  (i.e. it lives on the unconditional main path). */
+private fun RootNode.reachableUnconditionally(target: Node): Boolean {
+  fun rec(node: Node, underBranch: Boolean): Boolean {
+    for ((slot, branch) in childSlotsTagged(node)) {
+      val child = slot.child ?: continue
+      val nowBranch = underBranch || branch
+      if (child === target) return !nowBranch
+      if (rec(child, nowBranch)) return true
+    }
+    return false
+  }
+  return rec(this, false)
 }
 
 /** Every input [Slot] reachable from a node for subtree traversal: its own [Node.slots] plus the

@@ -1,6 +1,7 @@
 package com.dzero.lethe.spell.runtime
 
 import com.dzero.lethe.config.ModConfig
+import com.dzero.lethe.spell.compiler.BindingId
 import com.dzero.lethe.spell.compiler.CompiledCondition
 import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
@@ -40,10 +41,12 @@ object SigilRuntime {
   private object SkipEffect : RuntimeException(null, null, false, false)
 
   fun execute(sigil: CompiledSigil, ctx: SpellContext): CastResult {
+    // Carry the spell's Gambit bindings into the cast context (sharing its per-cast memo cache).
+    val c = if (sigil.bindings.isEmpty()) ctx else ctx.copy(bindings = sigil.bindings)
     // Root (Type-1) gates are checked once, at cast — not re-checked when a delayed segment resumes.
-    if (!checkAll(sigil.conditions, ctx.caster, ctx))
+    if (!checkAll(sigil.conditions, c.caster, c))
         return CastResult.Suppressed("spell conditions not met")
-    return runFrom(sigil, 0, ctx)
+    return runFrom(sigil, 0, c)
   }
 
   // Runs steps from [start] until the list ends or a delay parks the remainder. A timer with steps
@@ -55,6 +58,7 @@ object SigilRuntime {
     while (i < sigil.steps.size) {
       when (val step = sigil.steps[i]) {
         is Step.Effect -> if (applyStep(step.effect, ctx)) anyTarget = true
+        is Step.Hold -> forceValue(step.value, ctx) // evaluate (memoize/snapshot), apply nothing
         is Step.Delay -> {
           val next = i + 1
           // A trailing delay (nothing after it) is a no-op; only park when there is work to resume.
@@ -99,6 +103,20 @@ object SigilRuntime {
         false
       }
 
+  // Forces a held value to evaluate (so a Gambit snapshots at this step), discarding the result. A
+  // `continue` inside it is swallowed — a no_effect anchor has nothing to abort.
+  private fun forceValue(value: Expr, ctx: SpellContext) {
+    try {
+      when (value.type) {
+        ValueType.NUMBER -> evalNumber(value, ctx)
+        ValueType.VEC3 -> evalVec3(value, ctx)
+        ValueType.ENTITY -> evalEntities(value, ctx)
+        ValueType.BOOL -> evalBoolean(value, ctx)
+        else -> {} // NONE / ANY / NEVER: nothing meaningful to compute
+      }
+    } catch (_: SkipEffect) {}
+  }
+
   // ── Target resolution ────────────────────────────────────────────────────
   // Entity exprs are set-valued: self → [caster], single → 0..1, area → entities in range.
 
@@ -122,6 +140,7 @@ object SigilRuntime {
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalEntities(expr.then, ctx)
             else evalEntities(expr.otherwise, ctx)
+        is Expr.Gambit -> gambit(expr, ctx) { evalEntities(it, ctx) }
         is Expr.Skip -> throw SkipEffect
         else -> emptyList()
       }
@@ -235,9 +254,25 @@ object SigilRuntime {
   // Accessor subjects resolve against the caster (self) or look target (single), independent of
   // the entity an effect currently acts on. Pure read of live state; no mutation here.
 
+  // Gambit memoization: a binding is evaluated once per cast and cached on the context (surviving
+  // timer delays). The binding flows through the evaluator matching the gambit's type, so each id is
+  // stored/read by exactly one evaluator — the Any cache never type-confuses.
+  @Suppress("UNCHECKED_CAST")
+  private fun <T> gambit(g: Expr.Gambit, ctx: SpellContext, eval: (Expr) -> T): T {
+    ctx.cache[g.id]?.let {
+      return it as T
+    }
+    val binding = ctx.bindings[g.id] ?: throw IllegalStateException("unbound gambit ${g.id.raw}")
+    val v = eval(binding) as Any
+    ctx.cache[g.id] = v
+    return v as T
+  }
+
   private fun evalNumber(expr: Expr, ctx: SpellContext): Double =
       when (expr) {
         is Expr.Num -> expr.value
+        is Expr.Gambit -> gambit(expr, ctx) { evalNumber(it, ctx) }
+        is Expr.Length -> evalVec3(expr.vector, ctx).length()
         is Expr.Arith -> {
           val a = evalNumber(expr.lhs, ctx)
           val b = evalNumber(expr.rhs, ctx)
@@ -286,11 +321,13 @@ object SigilRuntime {
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalBoolean(expr.then, ctx)
             else evalBoolean(expr.otherwise, ctx)
+        is Expr.Gambit -> gambit(expr, ctx) { evalBoolean(it, ctx) }
         is Expr.Skip -> throw SkipEffect
         is Expr.Num,
         is Expr.Arith,
         is Expr.Read,
         is Expr.RayBlock,
+        is Expr.Length,
         is Expr.Targets -> false // unreachable: compiler types these as non-BOOL
       }
 
@@ -334,11 +371,13 @@ object SigilRuntime {
           if (hit.type == HitResult.Type.BLOCK) hit.blockPos.center else Vec3.ZERO
         }
         is Expr.Num -> Vec3.ZERO // unreachable: a bare number is never typed VEC3
+        is Expr.Length -> Vec3.ZERO // unreachable: compiler types this as NUMBER
         is Expr.Targets -> Vec3.ZERO // unreachable: compiler types these as ENTITY
         is Expr.Compare -> Vec3.ZERO // unreachable: compiler types these as BOOL
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalVec3(expr.then, ctx)
             else evalVec3(expr.otherwise, ctx)
+        is Expr.Gambit -> gambit(expr, ctx) { evalVec3(it, ctx) }
         is Expr.Skip -> throw SkipEffect
       }
 
@@ -347,4 +386,36 @@ object SigilRuntime {
         Expr.Subject.CASTER -> ctx.caster
         Expr.Subject.LOOK -> lookTarget(ctx)
       }
+
+  // Subtask-1 proof (/lethe gambittest): demonstrates Gambit memoization + snapshot-at-source-time.
+  // Binds health(self) and references it through two gambits: read #1, mutate the caster's health by
+  // -2, read #2. If memoized, both reads equal the pre-mutation snapshot and exactly one binding is
+  // cached; a direct (non-gambit) Read after the mutation sees the new value. Health is restored.
+  fun gambitProof(ctx: SpellContext): String {
+    val id = BindingId(0)
+    val healthBinding = Expr.Read(Expr.Property.HEALTH, Expr.Subject.CASTER, ValueType.NUMBER)
+    val g = Expr.Gambit(id, ValueType.NUMBER)
+    val c = ctx.copy(bindings = mapOf(id to healthBinding))
+
+    val before = c.caster.health
+    val mutated = (before - 2f).coerceAtLeast(1f)
+
+    val read1 = evalNumber(g, c)
+    c.caster.health = mutated
+    val read2 = evalNumber(g, c) // cached snapshot — must still equal `before`, not `mutated`
+    val directNow = evalNumber(healthBinding, c) // no gambit — re-reads live state -> `mutated`
+    c.caster.health = before // restore
+
+    val memoOk = read1 == read2
+    val snapshotOk = read1.toFloat() == before && directNow.toFloat() == mutated
+    val cacheOk = c.cache.size == 1
+    fun mark(ok: Boolean) = if (ok) "OK" else "FAIL"
+    return buildString {
+      appendLine("[gambit] memo:     read1=$read1 read2=$read2 -> ${mark(memoOk)} (cached, equal)")
+      appendLine(
+          "[gambit] snapshot: gambit kept $read1 while direct re-read=$directNow (=$mutated) -> ${mark(snapshotOk)}"
+      )
+      append("[gambit] cache:    size=${c.cache.size} -> ${mark(cacheOk)} (one binding)")
+    }
+  }
 }

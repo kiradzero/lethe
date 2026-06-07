@@ -137,6 +137,12 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     /** Toggle the collapsed state of [target]; the next [tick]/[refresh] reflows the mandala to fit. */
     fun toggleCollapse(target: Any) { if (!collapsed.remove(target)) collapsed.add(target) }
 
+    /** The currently-collapsed targets (effects/nodes), for draft persistence. */
+    fun collapsedTargets(): List<Any> = collapsed.toList()
+
+    /** Mark [target] collapsed (idempotent) — used to restore the persisted fold state on draft load. */
+    fun collapse(target: Any) { collapsed.add(target) }
+
     /** Ring levels hidden under a collapsed [target] — drives the badge's dot count (1 per depth). 0 if
      *  not collapsed or nothing below. Walks the *full* (unpruned) subtree, so it counts what's hidden. */
     fun hiddenDepth(target: Any): Int {

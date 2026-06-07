@@ -62,6 +62,10 @@ object GlyphForms {
           // META — drawn in the root gap.
           "lethe:embed" to GlyphForm.parse("6ae288c004"),
           "lethe:on_use" to GlyphForm.parse("cae2"),
+          // Value reuse (Gambit) + the vector-length operator + the no-op anchor.
+          "lethe:length" to GlyphForm.parse("44d44d44"),
+          "lethe:gambit" to GlyphForm.parse("62ee26"),
+          "lethe:no_effect" to GlyphForm.parse("62ea"),
       )
 
   init {

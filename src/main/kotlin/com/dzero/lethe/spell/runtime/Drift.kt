@@ -73,6 +73,8 @@ object Drift {
                 when (step) {
                   // Delays are left untouched — drift bends magnitudes, not timing (v1).
                   is Step.Delay -> step
+                  // A held value is a snapshot source; drift leaves it as-is (v1).
+                  is Step.Hold -> step
                   is Step.Effect ->
                       Step.Effect(
                           step.effect.copy(

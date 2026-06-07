@@ -30,5 +30,6 @@ fun ValueType.shapeClass(): ShapeClass? =
       ValueType.BOOL -> ShapeClass.SHAPE4
       ValueType.LIST -> ShapeClass.SHAPE5
       ValueType.NONE,
+      ValueType.ANY,
       ValueType.NEVER -> null
     }

@@ -11,6 +11,8 @@ import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
 import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.editor.ConditionNode
+import com.dzero.lethe.spell.editor.GambitNode
+import com.dzero.lethe.spell.editor.canBindTo
 import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.editor.validate
@@ -91,6 +93,14 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   @Suppress("UNCHECKED_CAST")
   private fun asAny(list: MutableList<*>): MutableList<Any> = list as MutableList<Any>
 
+  // Gambit wiring: a just-placed (or re-armed) gambit reference whose binding is being aimed. Non-null
+  // = wiring active → a live tracer follows the cursor (drawWiring), LMB binds to a legal source under
+  // the cursor, RMB cancels (leaving it unbound), double-click on a gambit re-arms.
+  private var wiring: GambitNode? = null
+
+  // Gambit links are shown only on hover, as a particle flow source→gambit (no persistent wires).
+  private val gambitFlow = GambitFlow()
+
   // Commit gesture (item 4): a 2-node confirm stroke over the ready arc; fills as drawn, cancels if
   // short.
   private var committing = false
@@ -162,7 +172,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     if (initialized) return
     initialized = true
     layout = EditorLayout(tree, width / 2f, height * 0.6f)
-    commentLayer.loadFrom(EditorDraft.load(tree, camera))
+    commentLayer.loadFrom(EditorDraft.load(tree, camera, layout))
     val prefs = EditorPrefs.load() // tree panel fold/width persist across spells (1.7)
     treePanel.folded = prefs.treeFolded
     treePanel.width = prefs.treeWidth.coerceIn(TreePanel.MIN_W, TreePanel.MAX_W)
@@ -214,7 +224,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   override fun onClose() {
     EditorPrefs.save(treePanel.folded, treePanel.width) // remember the tree panel layout (1.7)
     if (committed || !hasContent()) EditorDraft.clear()
-    else EditorDraft.capture(tree, commentLayer.captureMap(), camera)
+    else EditorDraft.capture(tree, commentLayer.captureMap(), camera, layout.collapsedTargets())
     super.onClose()
   }
 
@@ -249,16 +259,23 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     GridRenderer.draw(g, camera, mouseX.toFloat(), mouseY.toFloat())
 
     // Canvas is drawn through the camera (world space); the palette/errors stay in screen space.
+    // Gambit link particle flow: stream source→gambit for the link(s) under the cursor (hover a source →
+    // all its gambits; hover a gambit → its own). Updated here, drawn on top within the camera pose.
+    val hoverNode = treeController.canvasTarget(camera.toWorldX(mouseX.toFloat()), camera.toWorldY(mouseY.toFloat())) as? Node
+    gambitFlow.update(dt, layout, activeGambits(hoverNode))
+
     val pose = g.pose()
     pose.pushMatrix()
     pose.translate(camera.panX, camera.panY)
     pose.scale(camera.scale)
     EditorRenderer.draw(g, layout, t, diag, false, camera.wobble(), dt, ambient)
+    gambitFlow.draw(g, layout) // particles above the graph, world space
     pose.popMatrix()
 
     commentLayer.draw(g, t, dt, selectedTreeTarget)
     strokeCapture.draw(g, mouseX, mouseY, t)
     drawCommitLine(g, mouseX, mouseY, t)
+    drawWiring(g, mouseX, mouseY, t)
 
     val hovered = pane.rowAt(mouseX.toFloat(), mouseY.toFloat(), palette.size) ?: -1
     val selected = held?.let { palette.indexOf(it) } ?: -1
@@ -357,9 +374,48 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     )
   }
 
+  /**
+   * Live gambit wiring tracer (subtask 3c): a zappy line from the gambit being wired to the cursor,
+   * coloured by the source legality of the node under the cursor — faint (no node), red (incompatible),
+   * green (a legal source). The routed, non-circle-crossing render of a *bound* wire is subtask 5.
+   */
+  private fun drawWiring(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {
+    val gambit = wiring ?: return
+    val from = layout.pos(gambit)
+    val sx = camera.toScreenX(from.x)
+    val sy = camera.toScreenY(from.y)
+    val cand = treeController.canvasTarget(camera.toWorldX(mouseX.toFloat()), camera.toWorldY(mouseY.toFloat())) as? Node
+    val col =
+        when {
+          cand == null -> EditorTheme.MUTED // no node under the cursor
+          tree.canBindTo(gambit, cand) -> EditorTheme.READY // a legal source
+          else -> EditorTheme.ERROR // a node, but not a legal source
+        }
+    val mesh = ZappyMesh()
+    val bare = floatArrayOf(sx, sy, mouseX.toFloat(), mouseY.toFloat())
+    val pts = Zappy.makeZappy(bare, variance = StrokeCapture.STROKE_VARIANCE, seed = 13.0, time = t)
+    Zappy.drawLineSeq(mesh, pts, StrokeCapture.STROKE_W_OUTER, col)
+    Zappy.drawLineSeq(mesh, pts, StrokeCapture.STROKE_W_INNER, Zappy.screen(col))
+    Zappy.drawSpot(mesh, sx, sy, StrokeCapture.STROKE_W_OUTER * 0.6f, Zappy.dodge(col))
+    g.guiRenderState.addGuiElement(
+        ZappyElement(
+            mesh.verts(),
+            mesh.colors(),
+            Matrix3x2f(g.pose()),
+            ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()),
+            null,
+        )
+    )
+  }
+
   override fun keyPressed(event: KeyEvent): Boolean {
     // Editing a comment captures navigation/edit keys; letters fall through to charTyped.
     if (commentLayer.isEditing()) return if (commentLayer.handleKey(event)) true else super.keyPressed(event)
+    // Esc cancels an active gambit wiring first (leaving the gambit unbound), before deselect/close.
+    if (event.key() == GLFW.GLFW_KEY_ESCAPE && wiring != null) {
+      wiring = null
+      return true
+    }
     // Esc deselects the current graph element before falling through to close the screen (1.8).
     if (event.key() == GLFW.GLFW_KEY_ESCAPE && selectedTreeTarget != null) {
       selectedTreeTarget = null
@@ -423,6 +479,26 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
     val mx = event.x().toFloat()
     val my = event.y().toFloat()
+    // Gambit wiring is modal: LMB binds to a legal source under the cursor (no-op + keep aiming if
+    // illegal), RMB cancels (leaving the gambit unbound, does NOT delete under the cursor). MMB falls
+    // through so the canvas can still pan while aiming.
+    wiring?.let { gambit ->
+      when (event.button()) {
+        GLFW.GLFW_MOUSE_BUTTON_LEFT -> {
+          val cand = treeController.canvasTarget(camera.toWorldX(mx), camera.toWorldY(my)) as? Node
+          if (cand != null && tree.canBindTo(gambit, cand)) {
+            gambit.source = cand
+            wiring = null
+            revalidate()
+          }
+          return true
+        }
+        GLFW.GLFW_MOUSE_BUTTON_RIGHT -> {
+          wiring = null
+          return true
+        }
+      }
+    }
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) toggleAt(mx, my)?.let {
       when (it) {
         Toggle.NOTES -> commentLayer.toggleShowAll()
@@ -477,6 +553,10 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
         // selected target that has children folds/unfolds it (2b — like a double-click). Never unfolds
         // the panel.
         val target = treeController.canvasTarget(wx, wy)
+        if (doubleClick && target is GambitNode) { // re-arm wiring to rebind an existing gambit
+          wiring = target
+          return true
+        }
         if (target != null) {
           if (target === selectedTreeTarget && treeController.childTargets(target).isNotEmpty()) layout.toggleCollapse(target)
           else {
@@ -494,10 +574,23 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
           held = null
           return true
         }
-        if (deleteAt(camera.toWorldX(mx), camera.toWorldY(my))) return true
+        val wx = camera.toWorldX(mx); val wy = camera.toWorldY(my)
+        // RMB on a gambit glyph: a linked one is unlinked (stays, ready to re-wire); an unlinked one is
+        // deleted (falls through to deleteAt). Other glyphs delete as usual.
+        (layout.glyphAt(wx, wy) as? GlyphHit.NodeHead)?.node?.let { nd ->
+          if (nd is GambitNode && nd.source != null) { nd.source = null; revalidate(); return true }
+        }
+        if (deleteAt(wx, wy)) return true
       }
     }
     return super.mouseClicked(event, doubleClick)
+  }
+
+  /** Gambit links to animate this frame: every visible gambit whose source or self is the [hovered] node
+   *  (hover a source → all its gambits stream; hover a gambit → just its own). */
+  private fun activeGambits(hovered: Node?): List<GambitNode> {
+    if (hovered == null) return emptyList()
+    return layout.visibleNodes().filterIsInstance<GambitNode>().filter { it === hovered || it.source === hovered }
   }
 
   /**
@@ -679,6 +772,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
    */
   private fun place(target: DropTarget, def: GlyphDef): GlyphInstance? {
     if (def.role !in target.acceptedRoles) return null
+    if (def.id == GlyphRegistry.GAMBIT.id && target !is DropTarget.ValueSlot) return null // gambit fills only a value slot
     return when (target) {
       is DropTarget.EffectRing -> {
         target.root.addEffect(def.id)
@@ -702,7 +796,14 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       }
       is DropTarget.ValueSlot -> {
         val ghost = layout.ghostPos(target.slot) // where the ghost sat — start the new node there
-        if (target.slot.type == ValueType.BOOL) {
+        if (def.id == GlyphRegistry.GAMBIT.id) {
+          // A gambit lands unbound and immediately enters wiring mode (aim its source).
+          val gambit = target.slot.dropGambit()
+          if (ghost != null) layout.seedAt(gambit, ghost.x, ghost.y)
+          layout.refresh()
+          wiring = gambit
+          gambit.head
+        } else if (target.slot.type == ValueType.BOOL) {
           // First glyph into a condition (BOOL) slot creates the ConditionNode; more append as tokens
           // (it then hit-tests as an IfCircle). Symmetric with the number-circle path above.
           val cond = target.slot.dropCondition()
