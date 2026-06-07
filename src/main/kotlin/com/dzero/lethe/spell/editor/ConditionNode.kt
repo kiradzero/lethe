@@ -40,6 +40,18 @@ class ConditionNode : Node(null) {
   /** The two branch slots are this node's children (the comparison tokens are container content). */
   override fun slots(): List<Slot> = listOf(thenSlot, elseSlot)
 
+  /**
+   * The `(token index → its input slot)` pairs of *compound* operand tokens (e.g. `length`, `plus`):
+   * their own value inputs, which sprout outside the ring as ordinary mandala children. Distinct from
+   * [slots] (the then/else branches) and **unconditional** (an operand is not a branch). Comparator
+   * tokens are excluded — their declared slots are inert here, operands are sibling tokens — and
+   * digit/accessor tokens contribute none (no value inputs; an accessor's entity is its subject).
+   */
+  fun operandSlots(): List<Pair<Int, Slot>> =
+      tokens.flatMapIndexed { i, tok ->
+        if (isComparatorGlyph(tok.head?.id)) emptyList() else tok.slots().map { i to it }
+      }
+
   override val needsSubject: Boolean
     get() = false
 }

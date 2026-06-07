@@ -264,6 +264,20 @@ object EditorRenderer {
           )
         }
       }
+      // Type-2: a ConditionNode's compound-operand wires originate at the *token glyph*, not the
+      // condition centre, so each length/plus input visibly hangs off its own token.
+      if (node is ConditionNode) node.operandSlots().forEach { (ti, slot) ->
+        slot.child?.let { c ->
+          if (!drawn(layout, c)) return@let
+          val tp = layout.tokenPos(node, ti)
+          val tok = node.tokens[ti]
+          val toks = tok.slots()
+          connectAndRecurse(
+              g, layout, tp.x, tp.y, EditorLayout.NUM_DIGIT_R, c, slot.type,
+              tok.head?.def?.commutative == true, toks.size, toks.indexOfFirst { it === slot }, t, dragging,
+          )
+        }
+      }
     }
   }
 
@@ -480,6 +494,9 @@ object EditorRenderer {
       }
       alphaMul = prev
       node.slots().forEach { it.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) } }
+      // Type-2: a ConditionNode's compound-operand subtrees (length/plus inputs) render like any node.
+      if (node is ConditionNode)
+          node.operandSlots().forEach { it.second.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) } }
     }
   }
 

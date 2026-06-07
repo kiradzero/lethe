@@ -67,8 +67,13 @@ object SpellLayout {
    *  comparison tokens are its own ring content (laid by EditorLayout), so [Node.slots] returns only its
    *  then/otherwise branches, which fan outward. */
   private fun children(v: V, isCollapsed: (Any) -> Boolean): List<V> = when (v) {
-    is V.Nod -> if (v.n is NumberNode || isCollapsed(v.n)) emptyList()
-                else v.n.slots().map(::slotVertex)
+    is V.Nod -> {
+      val n = v.n
+      if (n is NumberNode || isCollapsed(n)) emptyList()
+      // A ConditionNode also fans its compound operand inputs (length/plus) outward, beyond then/else.
+      else (n.slots() + if (n is ConditionNode) n.operandSlots().map { it.second } else emptyList())
+          .map(::slotVertex)
+    }
     is V.Gho -> emptyList()
   }
 

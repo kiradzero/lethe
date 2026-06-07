@@ -595,6 +595,13 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
                 node.slots().forEach { slot ->
                     if (!slot.filled) { val g = ghostP(slot); out += SlotGhost(slot, p.x, p.y, r, g.x, g.y) }
                 }
+                // Compound-operand input ghosts (length/plus): the leader stubs from the token glyph.
+                if (node is ConditionNode) node.operandSlots().forEach { (ti, slot) ->
+                    if (!slot.filled) {
+                        val g = ghostP(slot); val tp = tokenPos(node, ti)
+                        out += SlotGhost(slot, tp.x, tp.y, NUM_DIGIT_R, g.x, g.y)
+                    }
+                }
             }
         }
         return out
@@ -612,7 +619,12 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     private fun childrenOf(node: Node): List<Node> =
         if (node is RootNode) effectChildren(node)
-        else node.slots().mapNotNull { it.child }
+        else node.slots().mapNotNull { it.child } + operandChildren(node)
+
+    /** A ConditionNode's compound-operand children (length/plus inputs) — sprouted mandala children
+     *  outside the ring; empty for any other node. */
+    private fun operandChildren(node: Node): List<Node> =
+        if (node is ConditionNode) node.operandSlots().mapNotNull { it.second.child } else emptyList()
 
     private fun effectChildren(root: RootNode): List<Node> =
         root.glyphs.flatMap { eff -> eff.inputs.mapNotNull { it.child } }
@@ -631,7 +643,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         if (node is RootNode)
             root.glyphs.flatMap { eff -> if (isCollapsed(eff)) emptyList() else eff.inputs.mapNotNull { it.child } }
         else if (isCollapsed(node)) emptyList()
-        else node.slots().mapNotNull { it.child }
+        else node.slots().mapNotNull { it.child } + operandChildren(node)
 
     /** Every node currently shown on the canvas (hidden subtrees of collapsed nodes pruned) — the set
      *  hit-testing, ghosts and rendering work over, so a collapsed subtree can't be clicked or sprout. */

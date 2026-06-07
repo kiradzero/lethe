@@ -98,8 +98,12 @@ object EditorDraft {
   private fun inNode(node: Node, path: List<String>, target: Any): List<String>? {
     if (node === target) return path
     // Traverse the node's own child slots (a ConditionNode's then/else; a NumberNode has none — its
-    // digits, like a condition's tokens, aren't addressable anchors).
+    // digits aren't addressable anchors).
     node.slots().forEachIndexed { s, slot -> slot.child?.let { inNode(it, path + "s$s", target)?.let { r -> return r } } }
+    // A ConditionNode's compound-operand tokens (length/plus) sprout addressable children inside them;
+    // descend into each token under a "k<index>" step so their subtrees (incl. gambits) round-trip.
+    if (node is ConditionNode)
+        node.tokens.forEachIndexed { k, tok -> inNode(tok, path + "k$k", target)?.let { r -> return r } }
     node.triangle?.let { inGlyph(it, path + "t", target)?.let { r -> return r } }
     return null
   }
@@ -112,6 +116,10 @@ object EditorDraft {
     for (step in path.drop(1)) {
       cur = when {
         step == "t" -> (cur as? Node)?.triangle ?: return null
+        step.startsWith("k") -> { // into a ConditionNode's compound-operand token
+          val i = step.drop(1).toIntOrNull() ?: return null
+          (cur as? ConditionNode)?.tokens?.getOrNull(i) ?: return null
+        }
         step.startsWith("s") -> {
           val i = step.drop(1).toIntOrNull() ?: return null
           val slots = when (cur) { is GlyphInstance -> cur.inputs; is Node -> cur.slots(); else -> return null }

@@ -234,8 +234,11 @@ object SigilRuntime {
       "lethe:effect_remove_liquid" -> {
         // Only clear full liquid blocks (water/lava) — leaves waterlogged solids intact so the spell
         // removes the liquid, not whatever it is sitting in.
+        // removeBlock() preserves the fluid (it sets the fluid's legacy block, i.e. water→water), so
+        // it's a no-op on a pure liquid. Set air to actually delete the liquid.
         val bp = BlockPos.containing(pos)
-        if (ctx.level.getBlockState(bp).block is LiquidBlock) ctx.level.removeBlock(bp, false)
+        if (ctx.level.getBlockState(bp).block is LiquidBlock)
+            ctx.level.setBlockAndUpdate(bp, Blocks.AIR.defaultBlockState())
       }
       "lethe:effect_explosion" -> {
         val power = num(effect, ctx).toFloat().coerceIn(0f, 64f)

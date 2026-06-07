@@ -47,13 +47,14 @@ fun RootNode.validate(): EditorDiagnostics {
   val result = SigilCompiler.compile(lowered.root, errorOrigins)
   val errors = (result as? SigilCompiler.Result.Err)?.errors ?: emptyList()
 
-  // A condition token (and its subtree) is drawn as a compact ring inside the ConditionNode, not on the
-  // mandala, so its origin has no canvas anchor — a typed error there would light the header/toggle but
-  // never badge the graph. Map every condition-subtree node back to its ConditionNode (which IS laid out)
-  // so those errors re-anchor onto it, matching how conditionStructureError badges it.
+  // A condition *token* (comparator/operator/digit) is drawn as a compact ring glyph inside the
+  // ConditionNode, not on the mandala, so its origin has no canvas anchor — a typed error there would
+  // light the header/toggle but never badge the graph. Map each token back to its ConditionNode (which IS
+  // laid out) so those errors re-anchor onto it. (Operand children — length/plus inputs — ARE laid out,
+  // so they are deliberately NOT redirected; their errors badge themselves.)
   val condOwner = IdentityHashMap<Node, ConditionNode>()
   walk(this) { node ->
-    if (node is ConditionNode) node.tokens.forEach { registerConditionSubtree(it, node, condOwner) }
+    if (node is ConditionNode) node.tokens.forEach { registerConditionToken(it, node, condOwner) }
   }
 
   val byOrigin = LinkedHashMap<EditorOrigin, MutableList<CompileError>>()
@@ -86,10 +87,11 @@ fun RootNode.validate(): EditorDiagnostics {
       (result as? SigilCompiler.Result.Ok)?.sigil)
 }
 
-/** Register [token] and every node in its subtree (input children, recursively) as owned by [owner]. */
-private fun registerConditionSubtree(token: Node, owner: ConditionNode, map: IdentityHashMap<Node, ConditionNode>) {
+/** Register only the bare ring [token] as owned by [owner]. A token (a comparator/operator/digit ring
+ *  glyph) has no canvas anchor, so its errors redirect onto the ConditionNode — but its compound-operand
+ *  children (length/plus inputs) are laid-out mandala nodes now, so their errors badge themselves. */
+private fun registerConditionToken(token: Node, owner: ConditionNode, map: IdentityHashMap<Node, ConditionNode>) {
   map[token] = owner
-  token.slots().forEach { it.child?.let { c -> registerConditionSubtree(c, owner, map) } }
 }
 
 /** If [origin]'s node lives inside a condition subtree, re-anchor it onto the enclosing ConditionNode. */

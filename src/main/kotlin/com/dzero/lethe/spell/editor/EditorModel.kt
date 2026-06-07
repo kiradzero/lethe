@@ -196,7 +196,9 @@ fun RootNode.canBindTo(gambit: GambitNode, candidate: Node): Boolean {
  *  two branch slots). Subject-triangle inputs are unconditional. Mirrors [slotsOf] for traversal. */
 private fun childSlotsTagged(node: Node): List<Pair<Slot, Boolean>> {
   val branch = node is ConditionNode
-  return node.slots().map { it to branch } + (node.triangle?.inputs?.map { it to false } ?: emptyList())
+  // A ConditionNode's compound-operand inputs (length/plus) are unconditional, not a branch.
+  val operand = if (node is ConditionNode) node.operandSlots().map { it.second to false } else emptyList()
+  return node.slots().map { it to branch } + operand + (node.triangle?.inputs?.map { it to false } ?: emptyList())
 }
 
 /** DFS for [target] over the live tree; true only when it is reached without crossing any branch slot
@@ -217,7 +219,9 @@ private fun RootNode.reachableUnconditionally(target: Node): Boolean {
 /** Every input [Slot] reachable from a node for subtree traversal: its own [Node.slots] plus the
  *  subject triangle's inputs (e.g. an `area` subject's radius). */
 private fun slotsOf(node: Node): List<Slot> =
-    node.slots() + (node.triangle?.inputs ?: emptyList())
+    node.slots() +
+        (if (node is ConditionNode) node.operandSlots().map { it.second } else emptyList()) +
+        (node.triangle?.inputs ?: emptyList())
 
 /**
  * Detach [target] from whichever slot in this tree currently holds it, dropping its whole subtree
