@@ -47,6 +47,11 @@ object BookTheme {
   const val BUTTON_BORDER = 0xFF2A2014.toInt()
   const val BUTTON_INK = 0xEFE2C2
 
+  // Lexicon glyph picture (Hexcasting-style trace): faint base, accent pen-trail, pen head
+  const val GLYPH_FAINT = 0xFF8A7A55.toInt() // the whole stroke, dim, always drawn
+  const val GLYPH_ACCENT = 0xFF2FAE74.toInt() // segments the pen has passed
+  const val GLYPH_PEN = 0xFFD8463A.toInt() // the moving pen hexagon
+
   // Thumbnail (mini-mandala): box + the dots/edges drawn inside
   const val THUMB_BG = 0x33000000
   const val THUMB_BORDER = 0xFF8A7A55.toInt()

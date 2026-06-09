@@ -44,11 +44,10 @@ import org.lwjgl.glfw.GLFW
 
 /**
  * Opens on an empty [RootNode] (M5.3.4): inner circle + open outer arc + empty triangle + empty
- * gap, authored from scratch with a throwaway click-take / click-drop palette ([Pane]). Click a
- * glyph name to *hold* it (right-click or re-click cancels), then click a canvas working
- * sub-region: if the glyph's role fits ([DropTarget.acceptedRoles]) it is placed via the matching
- * model mutator and live-sprouts. With nothing held, left-drag translates a circle and its whole
- * subtree rigidly. Retained-mode render.
+ * gap, authored from scratch by **drawing** glyph strokes ([StrokeCapture]): zoom into a working
+ * sub-region and trace a glyph; if it is recognized and its role fits ([DropTarget.acceptedRoles])
+ * it is placed via the matching model mutator and live-sprouts. Left-drag translates a circle and
+ * its whole subtree rigidly. Retained-mode render.
  */
 class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     Screen(Component.literal("Sigil Editor")) {
@@ -60,12 +59,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   // bookContext = the debug G editor (draft-file persistence, no Save).
   private val nameField = TextField(bookContext?.initialName ?: "", maxLen = 32)
 
-  private val palette: List<GlyphDef> =
-      GlyphRegistry.all().sortedWith(compareBy({ it.role.ordinal }, { it.id }))
-  private val paletteLabels: List<String> = palette.map { shortId(it.id) }
-  private lateinit var pane: Pane
-
-  // Left spell-tree panel (1.7); debug glyph palette [pane] moves to the right.
+  // Left spell-tree panel (1.7).
   private val treePanel = TreePanel()
   // Selected tree target (a GlyphInstance effect or a Node), by identity; synced both ways (1.9).
   private var selectedTreeTarget: Any? = null
@@ -74,7 +68,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   // Shared screen-space anchor geometry for the comment (1.8) + error (#4) overlays. Suppliers, not
   // captured refs: [layout] is swapped in init, width/height change on resize.
   private val anchors = OverlayAnchors(camera, tree, { layout }, { width }, { height })
-  private var held: GlyphDef? = null
 
   // Currently-held WASD keys + the eased pan velocity (screen px/s) they drive, applied per frame.
   private val panKeys = mutableSetOf<Int>()
@@ -177,7 +170,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   override fun isPauseScreen(): Boolean = false
 
   override fun init() {
-    pane = Pane(width - 98f, 6f, 92f) // debug palette docked right (1.7: left is the tree panel)
     if (initialized) return
     initialized = true
     layout = EditorLayout(tree, width / 2f, height * 0.6f)
@@ -327,10 +319,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     drawCommitLine(g, mouseX, mouseY, t)
     drawWiring(g, mouseX, mouseY, t)
 
-    val hovered = pane.rowAt(mouseX.toFloat(), mouseY.toFloat(), palette.size) ?: -1
-    val selected = held?.let { palette.indexOf(it) } ?: -1
-    pane.draw(g, paletteLabels, selected, hovered)
-
     treePanel.draw(g, height, treeController.rows(), headerError = !diag.ready)
     // Show the live metrics, or the last valid ones greyed as "pending" while the spell is incomplete.
     val pending = metrics == null && lastMetrics != null
@@ -345,10 +333,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         pending)
     errorOverlay.draw(g, dt, selectedTreeTarget)
     drawShowAllButton(g) // after the panel BG so strip toggles aren't painted over (2c)
-    held?.let {
-      g.textRenderer()
-          .accept(TextAlignment.LEFT, mouseX + 8, mouseY - 4, Component.literal(shortId(it.id)))
-    }
     renderBookBar(g, mouseX, mouseY, t)
   }
 
@@ -592,21 +576,8 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     if (commentLayer.handleClick(mx, my, event.button(), selectedTreeTarget)) return true
     when (event.button()) {
       GLFW.GLFW_MOUSE_BUTTON_LEFT -> {
-        pane.rowAt(mx, my, palette.size)?.let { row ->
-          held = if (held === palette[row]) null else palette[row]
-          return true
-        }
         val wx = camera.toWorldX(mx)
         val wy = camera.toWorldY(my) // canvas queries are world-space
-        val h = held
-        if (h != null) {
-          layout.dropTargetAt(wx, wy)?.let {
-            place(it, h)
-            revalidate()
-          }
-          held = null
-          return true
-        }
         // Grab an effect or digit glyph for a live reorder within its circle. Selection + collapse-on-
         // reclick are preserved (the latter decided on release if no drag happened).
         layout.glyphAt(wx, wy)?.let(::armReorder)?.let { r ->
@@ -650,10 +621,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
       }
       GLFW.GLFW_MOUSE_BUTTON_MIDDLE -> return true // consume so the drag pans the camera
       GLFW.GLFW_MOUSE_BUTTON_RIGHT -> {
-        if (held != null) {
-          held = null
-          return true
-        }
         val wx = camera.toWorldX(mx); val wy = camera.toWorldY(my)
         // RMB on a gambit glyph: a linked one is unlinked (stays, ready to re-wire); an unlinked one is
         // deleted (falls through to deleteAt). Other glyphs delete as usual.

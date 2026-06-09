@@ -3,6 +3,7 @@ package com.dzero.lethe.net
 import com.dzero.lethe.item.ModDataComponents
 import com.dzero.lethe.item.SpellbookItem
 import com.dzero.lethe.spell.ir.SigilNode
+import com.dzero.lethe.spell.lexicon.Lexicon
 import com.dzero.lethe.spell.library.SavedSpell
 import com.dzero.lethe.spell.library.SpellbookContent
 import com.dzero.lethe.spell.runtime.SpellSubmission
@@ -54,7 +55,8 @@ object LethePackets {
   private fun SavedSpell.toEntry() = SpellEntry(id, name, payload)
 
   private fun sync(player: ServerPlayer, c: SpellbookContent, open: Boolean, savedId: String? = null) {
-    librarySync.send(LibrarySync(c.spells.map { it.toEntry() }, open, savedId), player)
+    val unlocked = Lexicon.of(player.level().server).snapshot()
+    librarySync.send(LibrarySync(c.spells.map { it.toEntry() }, open, savedId, unlocked), player)
   }
 
   /** Open the held spellbook: bind it if unowned, refuse if someone else's, else send its spells. */

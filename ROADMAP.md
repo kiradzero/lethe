@@ -301,8 +301,9 @@ before any pixel is drawn. Sub-steps:
     removed; `Expr.Targets`); **1.2** triangles render outside as ghost triangles (ENTITY = triangle),
     wires run glyph-centre→centre dashed with circumradius fade; **3.0** per-digit numbers (`val_0..9`
     /`val_neg`/`val_dot` drawn into a `number` circle, folded to one literal). Accessors renamed
-    `get_entity_*`; GlyphForm encoding moved to radial-CCW. Pending: 1.6 shape render, 1.7/1.9/2.0 left
-    tree panel + errors-in-tree, 1.8 comment glyph; then remove `Pane`. ✅ for 1.1/1.2/3.0.
+    `get_entity_*`; GlyphForm encoding moved to radial-CCW. ✅ all done (1.1/1.2/3.0, 1.6 shape render,
+    1.7/1.9/2.0 left tree panel + errors-in-tree, 1.8 comment glyph). **`Pane` removed (S6)** — editor
+    placement is now stroke-drawing only (`StrokeCapture`).
 
 May be postponed indefinitely without blocking gameplay.
 

@@ -13,13 +13,15 @@ import kotlinx.serialization.Serializable
  * S2C snapshot of a player's library. [open] = true tells the client to open the book screen (the
  * `/lethe book` and, later, item-use path); false is a post-mutation refresh of an already-open
  * book. [savedId] echoes the id of a just-saved spell so the editor's session keeps updating that
- * entry instead of creating duplicates.
+ * entry instead of creating duplicates. [unlocked] is the world's unlocked glyph-id set (the Lexicon
+ * tab's source of truth) — it rides every sync since the set is small.
  */
 @Serializable
 data class LibrarySync(
     val entries: List<SpellEntry>,
     val open: Boolean,
     val savedId: String? = null,
+    val unlocked: List<String> = emptyList(),
 )
 
 @Serializable data class SaveSpellMsg(val id: String?, val name: String, val payload: String)

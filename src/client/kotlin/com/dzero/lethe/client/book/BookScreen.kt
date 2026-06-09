@@ -21,7 +21,8 @@ import net.minecraft.network.chat.Component
  * (Spells/Lexicon/Guidebook are stubs until S3/S6/S7). Page-texture art replaces the placeholder
  * fills later.
  */
-class BookScreen(initialEntries: List<SpellEntry>) : Screen(Component.literal("Lethe")) {
+class BookScreen(initialEntries: List<SpellEntry>, initialUnlocked: List<String>) :
+    Screen(Component.literal("Lethe")) {
 
   /** Live library snapshot; replaced by librarySync refreshes (open = false) without reopening.
    *  NB: named distinctly from the ctor param so the [SpellsTab] supplier below binds to this
@@ -29,8 +30,13 @@ class BookScreen(initialEntries: List<SpellEntry>) : Screen(Component.literal("L
   var entries: List<SpellEntry> = initialEntries
     private set
 
-  fun update(entries: List<SpellEntry>) {
+  /** Unlocked glyph ids (the Lexicon tab's source list); refreshed alongside [entries]. */
+  var unlocked: List<String> = initialUnlocked
+    private set
+
+  fun update(entries: List<SpellEntry>, unlocked: List<String>) {
     this.entries = entries
+    this.unlocked = unlocked
   }
 
   // New → empty editor; Edit → editor loaded with the entry. Save (in the editor) reopens the book.
@@ -41,7 +47,7 @@ class BookScreen(initialEntries: List<SpellEntry>) : Screen(Component.literal("L
               onNew = { Minecraft.getInstance().setScreen(SpellEditorScreen(BookEditContext(null, "", null))) },
               onEdit = { e -> Minecraft.getInstance().setScreen(SpellEditorScreen(BookEditContext(e.id, e.name, e.payload))) },
           ),
-          LexiconTab(),
+          LexiconTab(unlocked = { unlocked }),
           GuidebookTab(),
       )
   private var activeTab = 0

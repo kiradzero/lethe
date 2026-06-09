@@ -38,8 +38,8 @@ object LetheClient : ClientModInitializer {
       mc.execute {
         val screen = mc.screen
         when {
-          sync.open -> mc.setScreen(BookScreen(sync.entries))
-          screen is BookScreen -> screen.update(sync.entries)
+          sync.open -> mc.setScreen(BookScreen(sync.entries, sync.unlocked))
+          screen is BookScreen -> screen.update(sync.entries, sync.unlocked)
         }
       }
     }

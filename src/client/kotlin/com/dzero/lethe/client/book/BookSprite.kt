@@ -12,6 +12,7 @@ object BookSprite {
 
   val BACKGROUND     = Sprite(id("background"),      242, 158)
   val PAGE_OVERLAY   = Sprite(id("page_overlay"),     199, 108)
+  val GLYPH_FRAME    = Sprite(id("glyph_frame"),       80,  80) // 6px border → 74×74 working area
 
   val TAB_SPELLS     = Sprite(id("tab_spells"),        27,  17)
   val TAB_LEXICON    = Sprite(id("tab_lexicon"),       28,  18)

@@ -149,21 +149,25 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
     (`seg4`/`moteCircle`) for the dash/mote/leader emitters → near-zero per-frame allocation.
   - `EditorTheme` — **central colour registry**: one named ARGB token per role (state/ink/surfaces/panel/
     type-hues/metric-ramp/feedback + a couple `*_RGB` bases). All editor draw colours reference it (theming-
-    ready); coincidental hexes stay independent tokens. Exceptions: `Pane` (legacy) keeps its own literals.
+    ready); coincidental hexes stay independent tokens.
   - `SpellLayout` (MAIN set) — pure radial mandala `graph → form` (argument subtrees only, adaptive ring
     radius → no overlap; root+effects fixed); `isCollapsed` predicate (2b); `/lethe layouttest`.
   - `EditorLayout` — **eases** toward `SpellLayout` each `tick` (no dragging; `K=32`, `CELL=6.25`);
     `effectAnchor`/`subjectTriPos`/`dropTargetAt`; appear/fade + collapse-retract; `rotation` = only manual override.
   - `TypePalette` (type→hue), `EditorPrefs` (fold/width persist), `Camera` (scroll=zoom@cursor, MMB=pan),
-    `GridRenderer`, `DropTarget` (incl. `NumberCircle`), `Pane` (legacy palette, to remove), `shortId` (in
-    `EditorText.kt`).
+    `GridRenderer`, `DropTarget` (incl. `NumberCircle`), `shortId` (in `EditorText.kt`). **Placement is
+    stroke-drawing only** (`StrokeCapture`); the legacy click-take/click-drop `Pane` palette was removed.
 - `client/book/` — the Lethe book UI (player-facing spell authoring/storage). `BookScreen` (shell:
   geometry, chrome, tab routing); `BookSprite` (sprite registry — all sprites individually in
   `assets/lethe/textures/gui/sprites/book/*.png`, auto-included in MC's GUI atlas via vanilla
   `minecraft/atlases/gui.json`; identifier = `lethe:book/<name>`; blit via `blitSprite`); `BookTab`
   interface + `Rect`/`BookPages`; `BookTheme` (ARGB/RGB colour registry); `SpellsTab` (search,
-  drag-reorder list, detail panel, mini-mandala thumb via `SpellThumbnail`); `LexiconTab`/`GuidebookTab`
-  (stubs). Layout: **native canvas = 242×158**; uniform scale = `bookW / 242.0`; all positions derived
+  drag-reorder list, detail panel, mini-mandala thumb via `SpellThumbnail`); `LexiconTab` (S6: paged
+  reference of the player's **unlocked** glyphs — two per spread, each name + framed animated
+  `GlyphPicture` + wrapped `GlyphDef.description` + forward/back nav; unlocked set rides `LibrarySync`);
+  `GlyphPicture` (Hexcasting-style trace: full stroke faint, an accent pen walks it by **arc length**
+  then fades back; straight segments so the accent registers on the faint; text fallback for formless
+  glyphs); `GuidebookTab` (stub). Layout: **native canvas = 242×158**; uniform scale = `bookW / 242.0`; all positions derived
   with `BookPages` extension fns `nr(x, y, w, h)` — the scale anchor is `left.w / 95` (rendered left-page
   width vs native). Tabs/bookmarks/buttons all blitted at scaled size (pass `r.w, r.h` to `blit`, not
   native sprite dimensions). `PAGE_LEFT`/`PAGE_RIGHT` are NOT separate blits — pages are baked into
@@ -216,12 +220,15 @@ as a `GambitFlow` particle stream source→gambit (no persistent wires — routi
 abandoned). RMB on a gambit: linked→unlink, else delete. Draft persists binding + collapse state. ξ/μ
 per-reference (no count-once abstraction cheat). Proof: `/lethe gambittest`. See `docs/gambit-value-reuse.md`.
 
-**Lethe book (done):** S0–S5 + spellbook-item pivot + pixel-art textures integrated. `BookSprite` GUI
+**Lethe book (done):** S0–S6 + spellbook-item pivot + pixel-art textures integrated. `BookSprite` GUI
 atlas sprites (242×158 native canvas, uniform scale); `page_overlay` chrome; tab/bookmark/button scaling;
 no-shadow text (`withoutShadow()`); search field bare (no bg/outline); rename by clicking spell name.
-**Pending:** S6 Lexicon (glyph pic + animated path trace + `GlyphDef.description`), S7 Guidebook;
-real textures + craft recipe. Remove legacy `Pane` palette. Formless glyphs (text fallback):
-`single`, `get_entity_health`, `get_entity_max_health`.
+**S6 Lexicon (done):** paged unlocked-glyph reference, two per spread, animated `GlyphPicture` trace +
+`GlyphDef.description`; unlocked set rides `LibrarySync`. **Legacy `Pane` palette removed** — editor
+placement is stroke-drawing only.
+**Pending:** S7 Guidebook; real textures + craft recipe. Formless glyphs (still text-fallback in the
+lexicon, and now **unplaceable** with `Pane` gone until forms are authored): `single`,
+`get_entity_health`, `get_entity_max_health`.
 (Role-personality animations dropped from scope; metrics-driven ambient done; timer/if_else/continue/gambit
 in-game verified.)
 
