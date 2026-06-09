@@ -3,7 +3,11 @@ package com.dzero.lethe.client.editor
 import com.dzero.lethe.client.render.Zappy
 import com.dzero.lethe.client.render.ZappyElement
 import com.dzero.lethe.client.render.ZappyMesh
+import com.dzero.lethe.client.ui.FieldColors
+import com.dzero.lethe.client.ui.TextField
 import com.dzero.lethe.net.LethePackets
+import com.dzero.lethe.net.OpenBookMsg
+import com.dzero.lethe.net.SaveSpellMsg
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
@@ -46,10 +50,15 @@ import org.lwjgl.glfw.GLFW
  * model mutator and live-sprouts. With nothing held, left-drag translates a circle and its whole
  * subtree rigidly. Retained-mode render.
  */
-class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
+class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
+    Screen(Component.literal("Sigil Editor")) {
 
   private val tree = RootNode()
   private var layout = EditorLayout(tree, 0f, 0f)
+
+  // Book mode (S4): a name field + Save button author straight into the server library. null
+  // bookContext = the debug G editor (draft-file persistence, no Save).
+  private val nameField = TextField(bookContext?.initialName ?: "", maxLen = 32)
 
   private val palette: List<GlyphDef> =
       GlyphRegistry.all().sortedWith(compareBy({ it.role.ordinal }, { it.id }))
@@ -172,7 +181,12 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
     if (initialized) return
     initialized = true
     layout = EditorLayout(tree, width / 2f, height * 0.6f)
-    commentLayer.loadFrom(EditorDraft.load(tree, camera, layout))
+    // Book mode loads the library spell (never the draft file); the debug editor loads its draft.
+    if (bookContext != null) {
+      bookContext.payload?.let { commentLayer.loadFrom(EditorDraft.loadSpell(tree, it)) }
+    } else {
+      commentLayer.loadFrom(EditorDraft.load(tree, camera, layout))
+    }
     val prefs = EditorPrefs.load() // tree panel fold/width persist across spells (1.7)
     treePanel.folded = prefs.treeFolded
     treePanel.width = prefs.treeWidth.coerceIn(TreePanel.MIN_W, TreePanel.MAX_W)
@@ -223,8 +237,11 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
    */
   override fun onClose() {
     EditorPrefs.save(treePanel.folded, treePanel.width) // remember the tree panel layout (1.7)
-    if (committed || !hasContent()) EditorDraft.clear()
-    else EditorDraft.capture(tree, commentLayer.captureMap(), camera, layout.collapsedTargets())
+    // The draft file belongs to the debug editor only; book spells live server-side.
+    if (bookContext == null) {
+      if (committed || !hasContent()) EditorDraft.clear()
+      else EditorDraft.capture(tree, commentLayer.captureMap(), camera, layout.collapsedTargets())
+    }
     super.onClose()
   }
 
@@ -233,6 +250,39 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
           tree.embed != null ||
           tree.spellConditions.isNotEmpty() ||
           commentLayer.hasComments()
+
+  // ── book mode: name field + Save (S4) ────────────────────────────────────────
+  private val editorField =
+      FieldColors(EditorTheme.OVERLAY_BG, EditorTheme.MUTED, EditorTheme.SELECTED, EditorTheme.INK, EditorTheme.FAINT, EditorTheme.INK)
+
+  private fun nameBox() = intArrayOf(width / 2 - 99, 6, 150, 16)
+  private fun saveBox() = intArrayOf(width / 2 + 56, 6, 44, 16)
+  private fun inBox(b: IntArray, mx: Int, my: Int) = mx >= b[0] && mx < b[0] + b[2] && my >= b[1] && my < b[1] + b[3]
+
+  /** Serialise the tree and save it to the server library, then reopen the book with fresh data. */
+  private fun doSave() {
+    val ctx = bookContext ?: return
+    val name = nameField.text.trim()
+    if (name.isEmpty()) {
+      nameField.focus()
+      return
+    }
+    // The server's open = true reply reopens the book with the saved spell (no separate command).
+    LethePackets.saveSpell.send(SaveSpellMsg(ctx.spellId, name, EditorDraft.serializeSpell(tree, commentLayer.captureMap())))
+    committed = true
+  }
+
+  private fun renderBookBar(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, time: Float) {
+    if (bookContext == null) return
+    val nb = nameBox()
+    nameField.render(g, nb[0], nb[1], nb[2], nb[3], "spell name…", time, editorField)
+    val sb = saveBox()
+    val hov = inBox(sb, mouseX, mouseY)
+    g.fill(sb[0], sb[1], sb[0] + sb[2], sb[1] + sb[3], if (hov) EditorTheme.TOGGLE_ON_BG else EditorTheme.OVERLAY_BG)
+    g.outline(sb[0], sb[1], sb[2], sb[3], if (hov) EditorTheme.SELECTED else EditorTheme.MUTED)
+    g.textRenderer()
+        .accept(TextAlignment.CENTER, sb[0] + sb[2] / 2, sb[1] + (sb[3] - font.lineHeight) / 2, Component.literal("Save").withColor(EditorTheme.READY))
+  }
 
   override fun extractRenderState(
       g: GuiGraphicsExtractor,
@@ -299,6 +349,7 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       g.textRenderer()
           .accept(TextAlignment.LEFT, mouseX + 8, mouseY - 4, Component.literal(shortId(it.id)))
     }
+    renderBookBar(g, mouseX, mouseY, t)
   }
 
   // ── "show all" toggles (1.8 notes + #4 errors) ────────────────────────────────
@@ -409,6 +460,15 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   }
 
   override fun keyPressed(event: KeyEvent): Boolean {
+    // Book-mode name field captures input while focused (Enter saves, Esc unfocuses).
+    if (bookContext != null && nameField.focused) {
+      when (event.key()) {
+        GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> doSave()
+        GLFW.GLFW_KEY_ESCAPE -> nameField.blur()
+        else -> nameField.keyPressed(event)
+      }
+      return true
+    }
     // Editing a comment captures navigation/edit keys; letters fall through to charTyped.
     if (commentLayer.isEditing()) return if (commentLayer.handleKey(event)) true else super.keyPressed(event)
     // Esc cancels an active gambit wiring first (leaving the gambit unbound), before deselect/close.
@@ -428,6 +488,11 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       panKeys += event.key()
       return true
     }
+    // Book mode: Esc returns to the book (reopen the held spellbook) instead of closing to the world.
+    if (event.key() == GLFW.GLFW_KEY_ESCAPE && bookContext != null) {
+      LethePackets.openBook.send(OpenBookMsg())
+      return true
+    }
     return super.keyPressed(event)
   }
 
@@ -435,7 +500,8 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
       if (panKeys.remove(event.key())) true else super.keyReleased(event)
 
   override fun charTyped(event: CharacterEvent): Boolean =
-      if (commentLayer.handleChar(event)) true else super.charTyped(event)
+      if (bookContext != null && nameField.focused) nameField.charTyped(event)
+      else if (commentLayer.handleChar(event)) true else super.charTyped(event)
 
   /**
    * Continuous WASD camera pan (screen-space, like MMB drag): the viewport moves toward the held key,
@@ -479,6 +545,20 @@ class SpellEditorScreen : Screen(Component.literal("Sigil Editor")) {
   override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
     val mx = event.x().toFloat()
     val my = event.y().toFloat()
+    // Book-mode top bar: Save button / name field; clicking elsewhere unfocuses the field.
+    if (bookContext != null) {
+      val imx = mx.toInt()
+      val imy = my.toInt()
+      if (inBox(saveBox(), imx, imy)) {
+        doSave()
+        return true
+      }
+      if (inBox(nameBox(), imx, imy)) {
+        nameField.focus()
+        return true
+      }
+      nameField.blur()
+    }
     // Gambit wiring is modal: LMB binds to a legal source under the cursor (no-op + keep aiming if
     // illegal), RMB cancels (leaving the gambit unbound, does NOT delete under the cursor). MMB falls
     // through so the canvas can still pan while aiming.

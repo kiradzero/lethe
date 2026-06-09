@@ -1,5 +1,8 @@
 {
   "item.lethe.suspicious_substance": "Suspicious Substance",
   "item.lethe.focus": "Focus",
-  "subtitles.lethe.add_segment": "Sigil resonates"
+  "item.lethe.spellbook": "Spellbook",
+  "subtitles.lethe.add_segment": "Sigil resonates",
+  "key.lethe.custom_category": "Lethe",
+  "key.lethe.open_sigil_editor": "Open Sigil Editor (debug)"
 }

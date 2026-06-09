@@ -50,8 +50,44 @@ object EditorDraft {
       val collapsed: List<List<String>>? = null, // paths of folded effects/nodes (2b)
   )
 
+  // A saved library spell: the authoring tree + comments + gambit bindings only — NO camera/collapsed
+  // (those are editor view-state, not part of the spell). Reuses the same tree DTOs as the draft.
+  private class SpellDto(
+      val root: RootDto,
+      val comments: List<CommentDto>,
+      val gambits: List<GambitDto>?,
+  )
+
   private val gson = GsonBuilder().setPrettyPrinting().create()
   private val path get() = FabricLoader.getInstance().configDir.resolve("lethe_editor_draft.json")
+
+  // ── spell payload (tree → opaque string, for the book's server-side library) ──
+  /** Serialise [root] + [comments] to the opaque JSON the [SpellLibrary] stores (S4). */
+  fun serializeSpell(root: RootNode, comments: Map<Any, String>): String {
+    val dto =
+        SpellDto(
+            serializeRoot(root),
+            comments.mapNotNull { (target, text) -> pathOf(root, target)?.let { CommentDto(it, text) } },
+            collectGambits(root).mapNotNull { g ->
+              pathOf(root, g)?.let { gp -> GambitDto(gp, g.source?.let { pathOf(root, it) }) }
+            },
+        )
+    return gson.toJson(dto)
+  }
+
+  /** Rebuild a spell payload into [root] (must be empty); returns notes as (anchor → text). */
+  fun loadSpell(root: RootNode, json: String): List<Pair<Any, String>> {
+    val dto = try {
+      gson.fromJson(json, SpellDto::class.java)
+    } catch (e: Exception) {
+      return emptyList()
+    } ?: return emptyList()
+    applyRoot(dto.root, root)
+    dto.gambits.orEmpty().forEach { gd ->
+      (resolve(root, gd.path) as? GambitNode)?.source = gd.source?.let { resolve(root, it) as? Node }
+    }
+    return dto.comments.orEmpty().mapNotNull { cd -> resolve(root, cd.path)?.let { it to cd.text } }
+  }
 
   // ── capture (current state → file) ──────────────────────────────────────────
   /** [comments] maps each anchor element (effect/node/subject) to its note text; anchors whose path

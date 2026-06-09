@@ -157,6 +157,20 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
   - `TypePalette` (type→hue), `EditorPrefs` (fold/width persist), `Camera` (scroll=zoom@cursor, MMB=pan),
     `GridRenderer`, `DropTarget` (incl. `NumberCircle`), `Pane` (legacy palette, to remove), `shortId` (in
     `EditorText.kt`).
+- `client/book/` — the Lethe book UI (player-facing spell authoring/storage). `BookScreen` (shell:
+  geometry, chrome, tab routing); `BookSprite` (sprite registry — all sprites individually in
+  `assets/lethe/textures/gui/sprites/book/*.png`, auto-included in MC's GUI atlas via vanilla
+  `minecraft/atlases/gui.json`; identifier = `lethe:book/<name>`; blit via `blitSprite`); `BookTab`
+  interface + `Rect`/`BookPages`; `BookTheme` (ARGB/RGB colour registry); `SpellsTab` (search,
+  drag-reorder list, detail panel, mini-mandala thumb via `SpellThumbnail`); `LexiconTab`/`GuidebookTab`
+  (stubs). Layout: **native canvas = 242×158**; uniform scale = `bookW / 242.0`; all positions derived
+  with `BookPages` extension fns `nr(x, y, w, h)` — the scale anchor is `left.w / 95` (rendered left-page
+  width vs native). Tabs/bookmarks/buttons all blitted at scaled size (pass `r.w, r.h` to `blit`, not
+  native sprite dimensions). `PAGE_LEFT`/`PAGE_RIGHT` are NOT separate blits — pages are baked into
+  `background.png`. Text: always `textRenderer().accept(TextAlignment, x, y, comp.withoutShadow())` —
+  `.withoutShadow()` on every `Component`; `g.text()` does NOT work in `extractRenderState`.
+  `client/ui/TextField` — theme-agnostic single-line field, `bare=true` skips bg fill+outline (used for
+  the search box which overlays the page_overlay sprite).
 - Commands: `/cast` (player-only), `/inspect` (anywhere), `/lethe …` in `command/SpellCommands` +
   `command/LexiconCommands` — both on the **SilkMC `command{}` DSL** (`literalText` output, self-registering).
 
@@ -185,7 +199,7 @@ slashed (reused mesh/pose/scratch). Behavior-preserving, each step launch-verifi
 **Timer glyph (done, compiles):** delayed execution — `CompiledSigil.steps` (Effect|Delay), the `timer`
 glyph (inner-ring, NUMBER `ticks`), `SpellScheduler` (END_SERVER_TICK, transient, abort-on-interruption),
 `SigilRuntime.runFrom`. Delays free in ξ/μ (v1). See the compiler/runtime architecture notes above.
-In-game verification (`/lethe unlock timer`, `/lethe formtest`, multi-effect cast) still pending.
+In-game verified (timer, if_else, continue, gambit all confirmed in a running client+server).
 **Type-2 (done):** `if_else` + comparisons (`lt`/…) + the `continue` ⊥ sentinel. `if_else` node → one
 `ConditionNode` child (flat `[A op B]` ring) → `then`/`else` branches; `continue` skips an effect (no
 mana refund). Statement-level `if`/`Step.Conditional` **dropped** (use `if_else`-of-value + `continue`).
@@ -202,9 +216,14 @@ as a `GambitFlow` particle stream source→gambit (no persistent wires — routi
 abandoned). RMB on a gambit: linked→unlink, else delete. Draft persists binding + collapse state. ξ/μ
 per-reference (no count-once abstraction cheat). Proof: `/lethe gambittest`. See `docs/gambit-value-reuse.md`.
 
-**Pending:** editor **role-personality animations** (rhombus breathe / hexagon flash / triangle micro-rotation),
-**metrics-driven ambient** (φ/ξ/μ/drift), remove the legacy `Pane` palette. Formless glyphs (text fallback):
+**Lethe book (done):** S0–S5 + spellbook-item pivot + pixel-art textures integrated. `BookSprite` GUI
+atlas sprites (242×158 native canvas, uniform scale); `page_overlay` chrome; tab/bookmark/button scaling;
+no-shadow text (`withoutShadow()`); search field bare (no bg/outline); rename by clicking spell name.
+**Pending:** S6 Lexicon (glyph pic + animated path trace + `GlyphDef.description`), S7 Guidebook;
+real textures + craft recipe. Remove legacy `Pane` palette. Formless glyphs (text fallback):
 `single`, `get_entity_health`, `get_entity_max_health`.
+(Role-personality animations dropped from scope; metrics-driven ambient done; timer/if_else/continue/gambit
+in-game verified.)
 
 Conventions: commands on the **SilkMC `command{}` DSL** + `literalText`, self-registering (`SpellCommands`/
 `LexiconCommands`); `/lethe unlock` suggests short names. Library decisions in ROADMAP.md — don't re-audit.

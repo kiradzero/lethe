@@ -2,6 +2,7 @@ package com.dzero.lethe.item
 
 import com.dzero.lethe.Lethe
 import com.dzero.lethe.spell.ir.Sigil
+import com.dzero.lethe.spell.library.SpellbookContent
 import net.minecraft.core.Registry
 import net.minecraft.core.component.DataComponentType
 import net.minecraft.core.registries.BuiltInRegistries
@@ -18,6 +19,14 @@ object ModDataComponents {
               .persistent(Sigil.CODEC)
               .networkSynchronized(ByteBufCodecs.fromCodec(Sigil.CODEC))
               .build(),
+      )
+
+  /** A spellbook item's contents (owner + named spells). Persistent only — the (potentially large)
+   *  payloads are never network-synced; the book loads them via the librarySync packet on open. */
+  val SPELLBOOK: DataComponentType<SpellbookContent> =
+      register(
+          "spellbook",
+          DataComponentType.builder<SpellbookContent>().persistent(SpellbookContent.CODEC).build(),
       )
 
   fun initialize() {

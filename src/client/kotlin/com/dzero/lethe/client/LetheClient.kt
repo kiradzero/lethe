@@ -1,12 +1,15 @@
 package com.dzero.lethe.client
 
+import com.dzero.lethe.client.book.BookScreen
 import com.dzero.lethe.client.editor.SpellEditorScreen
 import com.dzero.lethe.client.render.LetheRenderPipelines
+import com.dzero.lethe.net.LethePackets
 import com.mojang.blaze3d.platform.InputConstants
 import net.fabricmc.api.ClientModInitializer
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper
 import net.minecraft.client.KeyMapping
+import net.minecraft.client.Minecraft
 import net.minecraft.resources.Identifier
 import org.lwjgl.glfw.GLFW
 
@@ -28,6 +31,19 @@ object LetheClient : ClientModInitializer {
 
   override fun onInitializeClient() {
     LetheRenderPipelines.init() // register the §10 zappy triangle pipeline before the first frame
+
+    // S2C: the server pushed a library snapshot — open the book, or refresh an already-open one.
+    LethePackets.librarySync.receiveOnClient { sync, _ ->
+      val mc = Minecraft.getInstance()
+      mc.execute {
+        val screen = mc.screen
+        when {
+          sync.open -> mc.setScreen(BookScreen(sync.entries))
+          screen is BookScreen -> screen.update(sync.entries)
+        }
+      }
+    }
+
     ClientTickEvents.END_CLIENT_TICK.register { client ->
       while (openEditorKey.consumeClick()) {
         client.setScreen(SpellEditorScreen())
