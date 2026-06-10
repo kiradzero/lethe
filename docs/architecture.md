@@ -1,0 +1,223 @@
+# Lethe — architecture (as-built)
+
+Detailed per-package map so a session doesn't have to re-read every file. Read the section
+for the area you're touching; `CLAUDE.md` holds only the operational core.
+
+Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `SigilCompiler` →
+`CompiledSigil` (typed scopes) → `SpellCaster` → `SigilRuntime` (effect executor).
+
+## spell/glyph — dictionary & drawn forms
+
+`GlyphRegistry` is the v1 dictionary. `GlyphDef.xi`: EFFECT=base weight, CONDITION=selectivity
+(sel_c), TECHNICAL=0. Editor metadata: `inputs` (typed sprouted slots — an **effect's slot 0 is its
+`ENTITY` target**, 1.1), `returns`, `commutative`, `subject`. No `get`/companion and **no TARGET
+role**: accessors are standalone selector-as-head, named by domain convention
+(`get_entity_xyz`/`get_entity_health`/`get_entity_view_direction`); selectors `self`/`single`/`area`
+are ENTITY-valued value glyphs. `ValueType` += STRING/NBT/INVENTORY/LIST; `ShapeClass`/
+`ValueType.shapeClass()` kept as latent data — data-type now renders on the **edge**
+(`client/editor/TypePalette` hue + mana flow), not as a shape.
+
+`GlyphForm`/`GlyphForms` = the drawn-shape language: a single-stroke path as a hex string of
+16-neighbour moves ordered **radially CCW** (index i = i·22.5°; `0x0`=(+1,0) … `0xf`=(+2,−1);
+inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. `/lethe formtest` proves it.
+
+## spell/compiler — typed Expr IR
+
+`Expr` = typed runtime-evaluated value expr (`Num`/`Arith`/`Read`/`Targets`/`Compare`/`If`/`Skip`).
+Type-2: `Compare`(BOOL, two NUMBER operands) + `If`(cond,then,else; polymorphic, branch-inferred).
+**`Skip` = the `continue` glyph** = bottom type (`ValueType.NEVER`): coerces to any expected slot
+type (`compileExpr`/`ifElse` absorb it), and at cast its evaluator **throws `SkipEffect`** (caught
+in `SigilRuntime.applyStep`) to abandon the enclosing effect — **mana not refunded** (it's the only
+way to "no value" a position/target slot, e.g. `if_else(cond, ray_block, continue)`).
+
+IR (1.1): root is a synthetic `lethe:spell` head over an ordered list; `CompiledSigil(steps,
+conditions)` where `Step = Effect(CompiledEffect) | Delay(ticks:Expr)` — the inner-ring order is the
+cast order, so a `Delay` (the `timer` glyph) sits exactly between the effects it separates.
+`CompiledSigil.effects` is a computed getter (effects only) so metrics/describe/drift read it;
+**delays are uncounted in ξ/μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args, conditions)`
+— each effect owns its target (an `Expr.Targets` selector, **set-valued**: self/single/area). `Num`
+literals are folded from a `number(val_…)` digit sequence (3.0). Arithmetic polymorphic (vec3
+inferred). `SigilRuntime` evals per cast.
+
+## spell/metrics — ξ/μ/φ/P(drift)
+
+Pure functions over the tree. **ξ = tree complexity** = `(b·w + a·Σdepth) / Π(1+sel_c)` (w=node
+count, Σdepth=path-length sum over effects+expr subtrees; conditions are NOT counted, they only
+*discount* — limiting gates narrow scope). **μ = pure per-glyph sum**: each `GlyphDef.mana` (a
+`ManaCost`: Const/Power/Linear) evaluated at that glyph's magnitude estimate; AoE is just the `area`
+glyph's own r² cost (additive, no breadth multiplier); dynamic scalars use nominal estimates
+(health 14 / maxHP 20), vec3 destinations deferred (teleport flat). No structural-mana term.
+**φ=θ/ξ**, `P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13);
+`Drift` tier bands keyed to φ. Constants in `Tuning` + on glyphs are first-pass (verify with
+`/lethe metricstest`).
+
+## spell/runtime
+
+`ManaPool` (transient, lazy tick regen), `Drift` (pure over tree + RandomSource), `SpellCaster`
+(orchestration), `SigilRuntime` (executor + `Expr` evaluator), `SpellContext`, `SpellScheduler`.
+
+**Delayed execution (timer glyph):** `SigilRuntime.execute` checks root gates once then `runFrom`
+walks `steps` — effects apply inline; a `Delay` with steps after it evaluates `ticks`, parks the
+remainder via `SpellScheduler.schedule { runFrom(next) }`, and returns `Cast` (spell underway even
+if the inline segment hit nothing). Consecutive delays sum; a trailing delay is a no-op; root
+conditions are **not** re-checked on resume. `SpellScheduler` = in-memory pending list on
+`ServerTickEvents.END_SERVER_TICK` (registered in `Lethe.onInitialize`), keyed to
+`server.tickCount`; **transient** (a restart drops pending delays, like `ManaPool`) and **aborts** a
+parked segment if the caster died/despawned/changed dimension (mana was spent up front). `Drift`
+scales magnitudes only, leaving `Delay` steps untouched.
+
+## spell/attribute, spell/lexicon, spell/sound
+
+- `ModAttributes` — `THETA`, `MANA_MAX`. Attached via `mixin/PlayerAttributesMixin`.
+- `Lexicon` = 26.x codec `SavedData` in `server.overworld().dataStorage`, per-world unlocked
+  glyph-id set; `/cast` gates the parsed `SigilNode` *after* compile (unknown-glyph/arity errors
+  first; folded technical glyphs still gated).
+- `spell/sound/` — editor per-snap audio. `GlyphTone` (pure, headless `/lethe soundtest`): a glyph
+  stroke segment → pentatonic tone — direction spreads over JI major pentatonic, radius buckets a
+  capped fifth-register (contained glyphs low, long strokes plateau), `rootShift` key-drift per
+  stroke. `ModSounds` registers `ADD_SEGMENT` (baked `add_segment.ogg`); `SpellEditorScreen` plays
+  it via `forUI` (local, non-positional) on each snap + start tonic + soft undo tone,
+  volume-humanized.
+
+## spell/editor — authoring tree (model, server-safe)
+
+The editor's *pure mutable* authoring tree (`Node`/`GlyphInstance`/`Slot`/`RootNode` + sprouting).
+Two **headless containers** (no head glyph, flat ring of inner glyphs): `NumberNode` = ordered digit
+glyphs (3.0); `ConditionNode` = comparison tokens `[A op B]` **plus** its own `then`/`else` branch
+slots (Type-2). **Topology:** an `if_else` is a plain `Node` (GlyphDef inputs `[condition:BOOL]`)
+whose one child is a `ConditionNode`, and the branches hang off the ConditionNode (two nested
+circles). **`Node.slots()`** (open) is the single child-slot source — default `head.inputs`;
+`RootNode`→effects' inputs, `NumberNode`→none, `ConditionNode`→`[then,else]`; **all child-traversal
+uses it**, so headless containers' branches aren't missed. Root has **no** target (1.1);
+`RootNode.setTarget` gone.
+
+Lowering: `toSigilNode()` strict + `toValidationNode()` lenient (`SigilNode.HOLE` per empty slot);
+root→`spell(effect…)`, number→`number(val_…)`, an `if_else` node reaches into its ConditionNode
+child → `(if_else (op A B) then else)` (compiler/runtime/IR unchanged). `EditorValidator.validate()`
+reuses `SigilCompiler` on the lenient tree for live errors + `ready`; condition token-errors
+re-anchor onto the (laid-out) ConditionNode (`redirectConditionOrigin`, since tokens are a compact
+ring, not laid-out nodes).
+
+## client/render — zappy geometry
+
+Hex-style **zappy** stroke geometry (per-frame animated double-line; QUADS via the custom seam — see
+`docs/mc26-api.md` GUI section), the editor's sole renderer: `Zappy` (`makeZappy` wobble +
+`kinkChance` + `drawLineSeq` + `circlePts`/`arcPts`(+`*Into` fill-buffer variants)/`wobblyArcPts` +
+`drawSpot` + `screen`/`dodge`), `ZappyMesh` (QUADS accumulator, `tri` = degenerate quad, `clear()`
+for reuse), `ZappyElement`, `LetheRenderPipelines.ZAPPY`.
+
+## client/editor — the sigil editor
+
+`SpellEditorScreen` (the Screen, **G** keybind, ~730 LoC) is a thin shell: lifecycle, input routing,
+model mutation (`place`/`deleteTarget`/`revalidate`/`select`), draft/submit. Everything cohesive was
+extracted into helpers wired by **suppliers/callbacks** (live `{ layout }`/`{ font }`/`{ diag }`/
+`{ width }` + selection `{ selectedTreeTarget }`/`::select`), since `layout` is swapped in `init`
+and `font`/size are set by MC after construction:
+
+- **Overlays** — `OverlayText` (pure wrap/box-size/caret/fade + shared box consts incl.
+  `FADE_RATE`), `OverlayAnchors` (screen-space anchor geometry shared by both overlays),
+  `CommentLayer` (1.8: notes per graph element, badge + on-select box, **C** to edit, "notes: all",
+  `EditorDraft` persist), `ErrorOverlay` (#4: per-element typed-error badges/boxes, stacks under a
+  comment box via `commentLayer::shownHeight`). Overlay text is bound to the box's *shown* state,
+  not alpha (MC's TextRenderer ignores text alpha).
+- `TreeController` (1.7/1.9/2b/2c) — left `TreePanel` controller: row flatten, per-element error
+  rollup, panel↔canvas selection sync, scroll/resize-drag. Selection stays Screen-owned (read
+  supplier + `::select`).
+- `StrokeCapture` (T3.2c/3.3) — zoom in → LMB-drag snaps to 16-neighbour moves → `GlyphForm` →
+  `GlyphForms.match` → role-gated `place` callback (a digit in a NUMBER slot creates/extends a
+  `NumberNode`; a glyph in a BOOL condition slot creates/extends a `ConditionNode` — symmetric);
+  owns the live stroke geometry, per-snap `GlyphTone` audio, and recognition feedback. Committed
+  codes logged (`LetheGlyphForm`). Companion `drawTracer` = the shared one-segment zappy tracer
+  (commit chord, gambit wiring).
+- `KeyPan` — WASD pan + Q/E zoom (eased velocity, floor/ceil dead-stop); `CommitGesture` — the
+  open-arc confirm chord (grab a gap edge → reach the other → release commits via callback);
+  `GambitWiring` — gambit modality (modal aim: LMB bind / RMB·Esc cancel; hover `GambitFlow`;
+  tracer; `unlink`), hit-tests via the TreeController's `canvasTarget` callback; `BookBar` — the S4
+  name-field + Save top bar (null `bookContext` → no bar), save itself stays a Screen callback.
+- `EditorRenderer` — two-pass (wires *below*, then shapes/glyphs; every primitive a zappy
+  double-line). **Shape = structural role (1.6):** ENTITY = triangle (selector/subject, drawn
+  *outside* the node); single-glyph operator = rhombus; accessor = hexagon; root + `NumberNode` =
+  circle; empty ENTITY slot = ghost triangle. Wires centre→centre, **dashed + circumradius-fade**
+  (`dashFade`), bowed ∝ angular separation, **hued by value type + mana-flow motes** (`TypePalette`,
+  `connectAndRecurse`/`motes`). Collapsed (2b) = rotating badge per hidden depth; `overlayLine` =
+  comment/leader; formless glyph = text label; validation tint. **Perf:** one reused `frameMesh`
+  (cleared per primitive) + `framePose`/`frameClip` captured once per `draw` (pose constant — glyph
+  rotation is baked into point math) + scratch buffers (`seg4`/`moteCircle`) for the dash/mote/
+  leader emitters → near-zero per-frame allocation.
+- `EditorTheme` — **central colour registry**: one named ARGB token per role (state/ink/surfaces/
+  panel/type-hues/metric-ramp/feedback + a couple `*_RGB` bases). All editor draw colours reference
+  it (theming-ready); coincidental hexes stay independent tokens.
+- `SpellLayout` (MAIN set) — pure radial mandala `graph → form` (argument subtrees only, adaptive
+  ring radius → no overlap; root+effects fixed); `isCollapsed` predicate (2b); `/lethe layouttest`.
+- `EditorLayout` — **eases** toward `SpellLayout` each `tick` (no dragging; `K=32`, `CELL=6.25`);
+  `effectAnchor`/`subjectTriPos`/`dropTargetAt`; appear/fade + collapse-retract; `rotation` = only
+  manual override.
+- `TypePalette` (type→hue), `EditorPrefs` (fold/width persist), `Camera` (scroll=zoom@cursor,
+  MMB=pan), `GridRenderer`, `DropTarget` (incl. `NumberCircle`), `shortId` (in `EditorText.kt`).
+  **Placement is stroke-drawing only** (`StrokeCapture`); the legacy click-take/click-drop `Pane`
+  palette was removed.
+
+## client/book — the Lethe book UI
+
+Player-facing spell authoring/storage. `BookScreen` (shell: geometry, chrome, tab routing);
+`BookSprite` (sprite registry — all sprites individually in
+`assets/lethe/textures/gui/sprites/book/*.png`, auto-included in MC's GUI atlas via vanilla
+`minecraft/atlases/gui.json`; identifier = `lethe:book/<name>`; blit via `blitSprite`); `BookTab`
+interface + `Rect`/`BookPages`; `BookTheme` (ARGB/RGB colour registry); `SpellsTab` (search,
+drag-reorder list, detail panel, mini-mandala thumb via `SpellThumbnail`); `LexiconTab` (S6: paged
+reference of the player's **unlocked** glyphs — two per spread, each name + framed animated
+`GlyphPicture` + wrapped `GlyphDef.description` + forward/back nav; unlocked set rides
+`LibrarySync`); `GlyphPicture` (Hexcasting-style trace: full stroke faint, an accent pen walks it by
+**arc length** then fades back; straight segments so the accent registers on the faint; text
+fallback for formless glyphs); `GuidebookTab` (stub).
+
+Layout: **native canvas = 242×158**; uniform scale = `bookW / 242.0`; all positions derived with
+`BookPages` extension fns `nr(x, y, w, h)` — the scale anchor is `left.w / 95` (rendered left-page
+width vs native). Tabs/bookmarks/buttons all blitted at scaled size (pass `r.w, r.h` to `blit`, not
+native sprite dimensions). `PAGE_LEFT`/`PAGE_RIGHT` are NOT separate blits — pages are baked into
+`background.png`. Text: always `textRenderer().accept(TextAlignment, x, y, comp.withoutShadow())` —
+`.withoutShadow()` on every `Component`; `g.text()` does NOT work in `extractRenderState`.
+`client/ui/TextField` — theme-agnostic single-line field, `bare=true` skips bg fill+outline (used
+for the search box which overlays the page_overlay sprite).
+
+## Commands & networking
+
+`/cast` (player-only), `/inspect` (anywhere), `/lethe …` in `command/SpellCommands` +
+`command/LexiconCommands` — both on the **SilkMC `command{}` DSL** (`literalText` output,
+self-registering). The `/lethe *test` proof harnesses live in `command/DevCommands`, attached to the
+single `/lethe` root via `DevCommands.attach(this)` inside LexiconCommands' `command("lethe")` block
+(one registration — avoids Brigadier root-merge dropping a duplicate root's permission requirement).
+
+`/lethe` subcommands: `unlock <glyph>|all` (suggests short names), `reset`, `lexicon`,
+`formtest`/`layouttest`/`soundtest`/`metricstest`/`gambittest`/`editortest` (headless proofs of
+`GlyphForms`/`SpellLayout`/`GlyphTone`/metrics/gambit/editor model; all gamemaster-gated).
+
+Networking base in `net/LethePackets` (silk-network, CBOR `@Serializable`): C2S `submitSpell`
+(server re-compiles + re-gates the untrusted client, casts/inscribes via shared `SpellSubmission`),
+`saveSpell`, `openBook`; `LibrarySync` rides server→client.
+
+## Feature notes (as-built decisions)
+
+- **Timer glyph** — delayed execution via `CompiledSigil.steps` (Effect|Delay), the `timer` glyph
+  (inner-ring, NUMBER `ticks`), `SpellScheduler`, `SigilRuntime.runFrom`. Delays free in ξ/μ (v1).
+  In-game verified.
+- **Type-2 conditions** — `if_else` + comparisons (`lt`/…) + the `continue` ⊥ sentinel. `if_else`
+  node → one `ConditionNode` child (flat `[A op B]` ring) → `then`/`else` branches; `continue` skips
+  an effect (no mana refund). Statement-level `if`/`Step.Conditional` **dropped** (use
+  `if_else`-of-value + `continue`). **Type-1 gates frozen** (root + per-effect CONDITION glyphs; may
+  be removed — don't build on them).
+- **Gambit value-reuse** — reuse a value across the tree without duplicating its subtree.
+  `SigilNode.label` in-tree DAG spine (Option A): a source node carries label N, a `lethe:gambit`
+  leaf reads N → both lower to one shared `Expr.Gambit(id)`, memoized per cast on
+  `SpellContext.cache` (rides `SpellScheduler` → survives `timer`). `no_effect` anchor
+  (`Step.Hold`, `ValueType.ANY` ⊤ input) puts a source on the unconditional main path; `length`
+  glyph (vec3→NUMBER). Compiler guards `GambitUnbound`/`Dangling`/`Cycle`/`SourceInBranch`/
+  `Duplicate`, each badged on its element. Editor: a `GambitNode` leaf bound to a source by identity
+  (`canBindTo` = produces-value + not-in-branch); link shown **only on hover** as a `GambitFlow`
+  particle stream (no persistent wires — polar-A* routing was tried and abandoned). Draft persists
+  binding + collapse state. ξ/μ per-reference (no count-once abstraction cheat). Proof:
+  `/lethe gambittest`. Design doc: `docs/gambit-value-reuse.md`.
+- **Lethe book** — S0–S6 + spellbook-item pivot + pixel-art textures. Storage = owner-bound
+  `SpellbookItem` component (opaque payload), right-click to open; rename by clicking the spell
+  name. M5.3.7 casting paper removed; role-personality animations dropped; metrics-driven ambient
+  done.
