@@ -84,3 +84,31 @@ continue/gambit, zappy render + editor redesign + refactor (thin Screen + helper
 S0–S6 (spellbook item, Lexicon tab). **Pending:** S7 Guidebook, craft recipe + real textures, the
 three missing glyph forms, M6 unlock sources, M7 network hardening. Detail: `docs/architecture.md`
 "Feature notes" + `ROADMAP.md`; next-step candidates: `docs/ideas-2026-06.md`.
+
+## Write it right the first time (lessons from the 2026-06 refactors)
+
+The Screen regrew 650→984 LoC in months because features were added inline "just this once".
+Rules so the next feature doesn't need a refactor:
+
+- **A new interaction/UI feature starts as its own class file**, not as fields+methods on the
+  Screen. The Screen (any shell) only: routes input, owns the model mutation + selection, composes
+  the frame. If a feature adds >1 field of state to the shell, it's a helper.
+- **Wire helpers with suppliers/callbacks, never captured refs**: `{ layout }`/`{ font }`/`{ diag }`
+  (they're swapped in `init` / set by MC post-construction) + `::callback` for mutations. Helpers
+  never reach back into the Screen, and serialization/networking stay shell-owned — a helper
+  signals via `onSave`/`onCommit`-style callbacks (see `BookBar`, `CommitGesture`).
+- **A modal gesture = one object with `active`/`begin`/`update`/`finish`** (`CommitGesture`,
+  `GambitWiring`), never loose booleans on the shell. Prefer state derived from one field
+  (`active = from != null`) over a parallel flag that can desync.
+- **Optional modes = nullable helper** (`bookBar?.…`), not `if (mode != null)` branches scattered
+  through every input handler. For input routing, return `Boolean?` (null = "not mine, fall
+  through") to keep event-consumption semantics exact.
+- **Second copy of a draw/geometry snippet → extract immediately** into the class that owns the
+  constants (`StrokeCapture.drawTracer`). Duplication in render code rots fastest.
+- Player-facing vs dev/test code in **separate files from day one** (`LexiconCommands` vs
+  `DevCommands`); test harnesses attach to the one existing registration — Brigadier merges
+  duplicate roots and silently drops one root's permission requirement.
+- When touching a file, **check its size against `docs/architecture.md`'s stated LoC**; growth
+  beyond ~20% means something inline wants extracting — flag it in the same PR/commit.
+- Keep `docs/architecture.md` in the same commit as structural changes (helper lists and LoC
+  figures are load-bearing context for future sessions).
