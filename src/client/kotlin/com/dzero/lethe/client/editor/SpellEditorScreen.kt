@@ -1,10 +1,5 @@
 package com.dzero.lethe.client.editor
 
-import com.dzero.lethe.client.render.Zappy
-import com.dzero.lethe.client.render.ZappyElement
-import com.dzero.lethe.client.render.ZappyMesh
-import com.dzero.lethe.client.ui.FieldColors
-import com.dzero.lethe.client.ui.TextField
 import com.dzero.lethe.net.LethePackets
 import com.dzero.lethe.net.OpenBookMsg
 import com.dzero.lethe.net.SaveSpellMsg
@@ -16,7 +11,6 @@ import com.dzero.lethe.spell.editor.SerializeResult
 import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.GambitNode
-import com.dzero.lethe.spell.editor.canBindTo
 import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.toSigilNode
 import com.dzero.lethe.spell.editor.validate
@@ -26,20 +20,15 @@ import com.dzero.lethe.spell.glyph.GlyphReturnKind
 import com.dzero.lethe.spell.glyph.ValueType
 import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.metrics.SpellMetrics
-import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.hypot
 import kotlin.math.sin
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
-import net.minecraft.client.gui.navigation.ScreenRectangle
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.input.CharacterEvent
 import net.minecraft.client.input.KeyEvent
 import net.minecraft.client.input.MouseButtonEvent
 import net.minecraft.network.chat.Component
-import org.joml.Matrix3x2f
 import org.lwjgl.glfw.GLFW
 
 /**
@@ -55,9 +44,9 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   private val tree = RootNode()
   private var layout = EditorLayout(tree, 0f, 0f)
 
-  // Book mode (S4): a name field + Save button author straight into the server library. null
-  // bookContext = the debug G editor (draft-file persistence, no Save).
-  private val nameField = TextField(bookContext?.initialName ?: "", maxLen = 32)
+  // Book mode (S4) top bar — see [BookBar]. null bookContext = the debug G editor (draft-file
+  // persistence, no Save → no bar).
+  private val bookBar = bookContext?.let { BookBar(it.initialName, { font }, { width }, ::saveToBook) }
 
   // Left spell-tree panel (1.7).
   private val treePanel = TreePanel()
@@ -69,10 +58,8 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   // captured refs: [layout] is swapped in init, width/height change on resize.
   private val anchors = OverlayAnchors(camera, tree, { layout }, { width }, { height })
 
-  // Currently-held WASD keys + the eased pan velocity (screen px/s) they drive, applied per frame.
-  private val panKeys = mutableSetOf<Int>()
-  private var panVelX = 0f
-  private var panVelY = 0f
+  // WASD pan + Q/E zoom — see [KeyPan]. Muted while a comment is being typed.
+  private val keyPan = KeyPan(camera, { width }, { height }, { commentLayer.isEditing() })
 
   // Live glyph reorder (3.0): an in-progress LMB drag of one glyph within a multi-glyph circle — the
   // root effect ring (execution order) or a number circle (digit order). [number] non-null = digit
@@ -95,24 +82,13 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   @Suppress("UNCHECKED_CAST")
   private fun asAny(list: MutableList<*>): MutableList<Any> = list as MutableList<Any>
 
-  // Gambit wiring: a just-placed (or re-armed) gambit reference whose binding is being aimed. Non-null
-  // = wiring active → a live tracer follows the cursor (drawWiring), LMB binds to a legal source under
-  // the cursor, RMB cancels (leaving it unbound), double-click on a gambit re-arms.
-  private var wiring: GambitNode? = null
+  // Gambit modality (modal wiring aim + hover-only link flow) — see [GambitWiring]; double-click on
+  // a gambit re-arms, RMB on a linked one unlinks.
+  private val gambits =
+      GambitWiring(tree, camera, { layout }, { wx, wy -> treeController.canvasTarget(wx, wy) }, ::revalidate)
 
-  // Gambit links are shown only on hover, as a particle flow source→gambit (no persistent wires).
-  private val gambitFlow = GambitFlow()
-
-  // Commit gesture (item 4): a 2-node confirm stroke over the ready arc; fills as drawn, cancels if
-  // short.
-  private var committing = false
-  private var commitFrom: EditorLayout.P? = null // grabbed gap-edge handle (world)
-  private var commitTo: EditorLayout.P? = null // the other gap-edge handle (world) — the target
-  private var commitComplete = false
-  private val COMMIT_OK =
-      EditorTheme.READY // confirm line turns green when the chord reaches the far edge
-  private val COMMIT_HANDLE_R =
-      EditorLayout.GAP_W // grab/complete tolerance around a gap edge (world)
+  // Commit gesture (item 4) — see [CommitGesture]; a completed chord lowers + submits the spell.
+  private val commit = CommitGesture(tree, camera, { layout }, { diag }, ::submitSpell)
   private var diag = tree.validate() // recomputed on every placement (drags don't change validity)
 
   // Live spell metrics (ξ/μ + φ/P(drift) once paired with θ), recomputed alongside [diag]. Null
@@ -243,37 +219,12 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
           tree.spellConditions.isNotEmpty() ||
           commentLayer.hasComments()
 
-  // ── book mode: name field + Save (S4) ────────────────────────────────────────
-  private val editorField =
-      FieldColors(EditorTheme.OVERLAY_BG, EditorTheme.MUTED, EditorTheme.SELECTED, EditorTheme.INK, EditorTheme.FAINT, EditorTheme.INK)
-
-  private fun nameBox() = intArrayOf(width / 2 - 99, 6, 150, 16)
-  private fun saveBox() = intArrayOf(width / 2 + 56, 6, 44, 16)
-  private fun inBox(b: IntArray, mx: Int, my: Int) = mx >= b[0] && mx < b[0] + b[2] && my >= b[1] && my < b[1] + b[3]
-
   /** Serialise the tree and save it to the server library, then reopen the book with fresh data. */
-  private fun doSave() {
+  private fun saveToBook(name: String) {
     val ctx = bookContext ?: return
-    val name = nameField.text.trim()
-    if (name.isEmpty()) {
-      nameField.focus()
-      return
-    }
     // The server's open = true reply reopens the book with the saved spell (no separate command).
     LethePackets.saveSpell.send(SaveSpellMsg(ctx.spellId, name, EditorDraft.serializeSpell(tree, commentLayer.captureMap())))
     committed = true
-  }
-
-  private fun renderBookBar(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, time: Float) {
-    if (bookContext == null) return
-    val nb = nameBox()
-    nameField.render(g, nb[0], nb[1], nb[2], nb[3], "spell name…", time, editorField)
-    val sb = saveBox()
-    val hov = inBox(sb, mouseX, mouseY)
-    g.fill(sb[0], sb[1], sb[0] + sb[2], sb[1] + sb[3], if (hov) EditorTheme.TOGGLE_ON_BG else EditorTheme.OVERLAY_BG)
-    g.outline(sb[0], sb[1], sb[2], sb[3], if (hov) EditorTheme.SELECTED else EditorTheme.MUTED)
-    g.textRenderer()
-        .accept(TextAlignment.CENTER, sb[0] + sb[2] / 2, sb[1] + (sb[3] - font.lineHeight) / 2, Component.literal("Save").withColor(EditorTheme.READY))
   }
 
   override fun extractRenderState(
@@ -293,7 +244,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         }
     lastT = t
     camera.update(dt)
-    applyKeyboardPan(dt) // after update: adds on top of any zoom-anchor-derived pan this frame
+    keyPan.tick(dt) // after update: adds on top of any zoom-anchor-derived pan this frame
     layout.tick(dt)
     drawAmbientBackground(g, t)
 
@@ -301,23 +252,22 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     GridRenderer.draw(g, camera, mouseX.toFloat(), mouseY.toFloat())
 
     // Canvas is drawn through the camera (world space); the palette/errors stay in screen space.
-    // Gambit link particle flow: stream source→gambit for the link(s) under the cursor (hover a source →
-    // all its gambits; hover a gambit → its own). Updated here, drawn on top within the camera pose.
-    val hoverNode = treeController.canvasTarget(camera.toWorldX(mouseX.toFloat()), camera.toWorldY(mouseY.toFloat())) as? Node
-    gambitFlow.update(dt, layout, activeGambits(hoverNode))
+    // Gambit link particle flow for the link(s) under the cursor: updated here, drawn on top within
+    // the camera pose.
+    gambits.update(dt, mouseX.toFloat(), mouseY.toFloat())
 
     val pose = g.pose()
     pose.pushMatrix()
     pose.translate(camera.panX, camera.panY)
     pose.scale(camera.scale)
     EditorRenderer.draw(g, layout, t, diag, false, camera.wobble(), dt, ambient)
-    gambitFlow.draw(g, layout) // particles above the graph, world space
+    gambits.drawFlow(g) // particles above the graph, world space
     pose.popMatrix()
 
     commentLayer.draw(g, t, dt, selectedTreeTarget)
     strokeCapture.draw(g, mouseX, mouseY, t)
-    drawCommitLine(g, mouseX, mouseY, t)
-    drawWiring(g, mouseX, mouseY, t)
+    commit.draw(g, mouseX, mouseY, t)
+    gambits.drawTracer(g, mouseX, mouseY, t)
 
     treePanel.draw(g, height, treeController.rows(), headerError = !diag.ready)
     // Show the live metrics, or the last valid ones greyed as "pending" while the spell is incomplete.
@@ -333,7 +283,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         pending)
     errorOverlay.draw(g, dt, selectedTreeTarget)
     drawShowAllButton(g) // after the panel BG so strip toggles aren't painted over (2c)
-    renderBookBar(g, mouseX, mouseY, t)
+    bookBar?.render(g, mouseX, mouseY, t)
   }
 
   // ── "show all" toggles (1.8 notes + #4 errors) ────────────────────────────────
@@ -383,83 +333,13 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     return null
   }
 
-  /**
-   * The confirm stroke (item 4): a short zappy line from the start node to the cursor, gold while
-   * drawing, green once the 2-node step completes (release to commit).
-   */
-  private fun drawCommitLine(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {
-    val start = commitFrom ?: return
-    val sx = camera.toScreenX(start.x)
-    val sy = camera.toScreenY(start.y)
-    val col = if (commitComplete) COMMIT_OK else EditorTheme.STROKE
-    val mesh = ZappyMesh()
-    val bare = floatArrayOf(sx, sy, mouseX.toFloat(), mouseY.toFloat())
-    val pts = Zappy.makeZappy(bare, variance = StrokeCapture.STROKE_VARIANCE, seed = 11.0, time = t)
-    Zappy.drawLineSeq(mesh, pts, StrokeCapture.STROKE_W_OUTER, col)
-    Zappy.drawLineSeq(mesh, pts, StrokeCapture.STROKE_W_INNER, Zappy.screen(col))
-    Zappy.drawSpot(mesh, sx, sy, StrokeCapture.STROKE_W_OUTER * 0.6f, Zappy.dodge(col))
-    g.guiRenderState.addGuiElement(
-        ZappyElement(
-            mesh.verts(),
-            mesh.colors(),
-            Matrix3x2f(g.pose()),
-            ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()),
-            null,
-        )
-    )
-  }
-
-  /**
-   * Live gambit wiring tracer (subtask 3c): a zappy line from the gambit being wired to the cursor,
-   * coloured by the source legality of the node under the cursor — faint (no node), red (incompatible),
-   * green (a legal source). The routed, non-circle-crossing render of a *bound* wire is subtask 5.
-   */
-  private fun drawWiring(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {
-    val gambit = wiring ?: return
-    val from = layout.pos(gambit)
-    val sx = camera.toScreenX(from.x)
-    val sy = camera.toScreenY(from.y)
-    val cand = treeController.canvasTarget(camera.toWorldX(mouseX.toFloat()), camera.toWorldY(mouseY.toFloat())) as? Node
-    val col =
-        when {
-          cand == null -> EditorTheme.MUTED // no node under the cursor
-          tree.canBindTo(gambit, cand) -> EditorTheme.READY // a legal source
-          else -> EditorTheme.ERROR // a node, but not a legal source
-        }
-    val mesh = ZappyMesh()
-    val bare = floatArrayOf(sx, sy, mouseX.toFloat(), mouseY.toFloat())
-    val pts = Zappy.makeZappy(bare, variance = StrokeCapture.STROKE_VARIANCE, seed = 13.0, time = t)
-    Zappy.drawLineSeq(mesh, pts, StrokeCapture.STROKE_W_OUTER, col)
-    Zappy.drawLineSeq(mesh, pts, StrokeCapture.STROKE_W_INNER, Zappy.screen(col))
-    Zappy.drawSpot(mesh, sx, sy, StrokeCapture.STROKE_W_OUTER * 0.6f, Zappy.dodge(col))
-    g.guiRenderState.addGuiElement(
-        ZappyElement(
-            mesh.verts(),
-            mesh.colors(),
-            Matrix3x2f(g.pose()),
-            ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()),
-            null,
-        )
-    )
-  }
-
   override fun keyPressed(event: KeyEvent): Boolean {
     // Book-mode name field captures input while focused (Enter saves, Esc unfocuses).
-    if (bookContext != null && nameField.focused) {
-      when (event.key()) {
-        GLFW.GLFW_KEY_ENTER, GLFW.GLFW_KEY_KP_ENTER -> doSave()
-        GLFW.GLFW_KEY_ESCAPE -> nameField.blur()
-        else -> nameField.keyPressed(event)
-      }
-      return true
-    }
+    bookBar?.keyPressed(event)?.let { return it }
     // Editing a comment captures navigation/edit keys; letters fall through to charTyped.
     if (commentLayer.isEditing()) return if (commentLayer.handleKey(event)) true else super.keyPressed(event)
     // Esc cancels an active gambit wiring first (leaving the gambit unbound), before deselect/close.
-    if (event.key() == GLFW.GLFW_KEY_ESCAPE && wiring != null) {
-      wiring = null
-      return true
-    }
+    if (event.key() == GLFW.GLFW_KEY_ESCAPE && gambits.cancel()) return true
     // Esc deselects the current graph element before falling through to close the screen (1.8).
     if (event.key() == GLFW.GLFW_KEY_ESCAPE && selectedTreeTarget != null) {
       selectedTreeTarget = null
@@ -467,11 +347,8 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     }
     // C attaches/edits a comment on the selected element; no (commentable) selection → ignored (1.8).
     if (event.key() == GLFW.GLFW_KEY_C && commentLayer.beginCommentOn(selectedTreeTarget)) return true
-    // WASD pans the canvas (held = continuous, applied each frame in extractRenderState).
-    if (event.key() in PAN_KEYS) {
-      panKeys += event.key()
-      return true
-    }
+    // WASD/QE camera keys (held = continuous, applied each frame in extractRenderState).
+    if (keyPan.keyPressed(event.key())) return true
     // Book mode: Esc returns to the book (reopen the held spellbook) instead of closing to the world.
     if (event.key() == GLFW.GLFW_KEY_ESCAPE && bookContext != null) {
       LethePackets.openBook.send(OpenBookMsg())
@@ -481,88 +358,19 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   }
 
   override fun keyReleased(event: KeyEvent): Boolean =
-      if (panKeys.remove(event.key())) true else super.keyReleased(event)
+      if (keyPan.keyReleased(event.key())) true else super.keyReleased(event)
 
   override fun charTyped(event: CharacterEvent): Boolean =
-      if (bookContext != null && nameField.focused) nameField.charTyped(event)
-      else if (commentLayer.handleChar(event)) true else super.charTyped(event)
-
-  /**
-   * Continuous WASD camera pan (screen-space, like MMB drag): the viewport moves toward the held key,
-   * diagonal-normalized. The velocity *eases* toward the input (slight acceleration on press, friction
-   * glide on release). Since the exponential glide is asymptotic, the idle tail is truncated toward
-   * zero with floor/ceil so the camera halts cleanly instead of trembling sub-pixel forever. Suppressed
-   * while a comment is being typed.
-   */
-  private fun applyKeyboardPan(dt: Float) {
-    var dx = 0f
-    var dy = 0f
-    if (!commentLayer.isEditing()) {
-      if (GLFW.GLFW_KEY_A in panKeys) dx += 1f
-      if (GLFW.GLFW_KEY_D in panKeys) dx -= 1f
-      if (GLFW.GLFW_KEY_W in panKeys) dy += 1f
-      if (GLFW.GLFW_KEY_S in panKeys) dy -= 1f
-    }
-    val len = hypot(dx, dy)
-    val held = len > 0f
-    val tvx = if (held) dx / len * PAN_SPEED else 0f // target velocity: full speed held, 0 when released
-    val tvy = if (held) dy / len * PAN_SPEED else 0f
-    val rate = if (held) PAN_ACCEL_RATE else PAN_FRICTION_RATE
-    panVelX = approach(panVelX, tvx, dt, rate)
-    panVelY = approach(panVelY, tvy, dt, rate)
-    if (!held) { // truncate toward zero → sub-1-px/s tail snaps to a dead stop (no tremor)
-      panVelX = if (panVelX >= 0f) floor(panVelX) else ceil(panVelX)
-      panVelY = if (panVelY >= 0f) floor(panVelY) else ceil(panVelY)
-    }
-    if (panVelX != 0f || panVelY != 0f) camera.pan(panVelX * dt, panVelY * dt)
-
-    // Q/E zoom about the screen centre (continuous while held), alongside WASD pan.
-    if (!commentLayer.isEditing()) {
-      var zf = 0f
-      if (GLFW.GLFW_KEY_E in panKeys) zf += 1f
-      if (GLFW.GLFW_KEY_Q in panKeys) zf -= 1f
-      if (zf != 0f)
-          camera.zoomAt(width / 2f, height / 2f, Math.exp((zf * ZOOM_KEY_RATE * dt).toDouble()).toFloat())
-    }
-  }
+      bookBar?.charTyped(event)
+          ?: if (commentLayer.handleChar(event)) true else super.charTyped(event)
 
   override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
     val mx = event.x().toFloat()
     val my = event.y().toFloat()
     // Book-mode top bar: Save button / name field; clicking elsewhere unfocuses the field.
-    if (bookContext != null) {
-      val imx = mx.toInt()
-      val imy = my.toInt()
-      if (inBox(saveBox(), imx, imy)) {
-        doSave()
-        return true
-      }
-      if (inBox(nameBox(), imx, imy)) {
-        nameField.focus()
-        return true
-      }
-      nameField.blur()
-    }
-    // Gambit wiring is modal: LMB binds to a legal source under the cursor (no-op + keep aiming if
-    // illegal), RMB cancels (leaving the gambit unbound, does NOT delete under the cursor). MMB falls
-    // through so the canvas can still pan while aiming.
-    wiring?.let { gambit ->
-      when (event.button()) {
-        GLFW.GLFW_MOUSE_BUTTON_LEFT -> {
-          val cand = treeController.canvasTarget(camera.toWorldX(mx), camera.toWorldY(my)) as? Node
-          if (cand != null && tree.canBindTo(gambit, cand)) {
-            gambit.source = cand
-            wiring = null
-            revalidate()
-          }
-          return true
-        }
-        GLFW.GLFW_MOUSE_BUTTON_RIGHT -> {
-          wiring = null
-          return true
-        }
-      }
-    }
+    if (bookBar?.mouseClicked(mx.toInt(), my.toInt()) == true) return true
+    // Gambit wiring is modal (LMB bind / RMB cancel; MMB falls through so the canvas can still pan).
+    if (gambits.handleClick(mx, my, event.button())) return true
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) toggleAt(mx, my)?.let {
       when (it) {
         Toggle.NOTES -> commentLayer.toggleShowAll()
@@ -591,7 +399,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
           }
           return true
         }
-        if (beginCommit(wx, wy)) return true
+        if (commit.begin(wx, wy)) return true
         // Zoomed in + inside a working sub-region → draw a glyph stroke. Nodes are auto-placed now
         // (no dragging); empty canvas no longer captures strokes (1.8: comments are C).
         if (camera.scale >= GridRenderer.ZOOM_MIN) {
@@ -605,7 +413,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         // the panel.
         val target = treeController.canvasTarget(wx, wy)
         if (doubleClick && target is GambitNode) { // re-arm wiring to rebind an existing gambit
-          wiring = target
+          gambits.arm(target)
           return true
         }
         if (target != null) {
@@ -624,20 +432,11 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         val wx = camera.toWorldX(mx); val wy = camera.toWorldY(my)
         // RMB on a gambit glyph: a linked one is unlinked (stays, ready to re-wire); an unlinked one is
         // deleted (falls through to deleteAt). Other glyphs delete as usual.
-        (layout.glyphAt(wx, wy) as? GlyphHit.NodeHead)?.node?.let { nd ->
-          if (nd is GambitNode && nd.source != null) { nd.source = null; revalidate(); return true }
-        }
+        if (gambits.unlink((layout.glyphAt(wx, wy) as? GlyphHit.NodeHead)?.node)) return true
         if (deleteAt(wx, wy)) return true
       }
     }
     return super.mouseClicked(event, doubleClick)
-  }
-
-  /** Gambit links to animate this frame: every visible gambit whose source or self is the [hovered] node
-   *  (hover a source → all its gambits stream; hover a gambit → just its own). */
-  private fun activeGambits(hovered: Node?): List<GambitNode> {
-    if (hovered == null) return emptyList()
-    return layout.visibleNodes().filterIsInstance<GambitNode>().filter { it === hovered || it.source === hovered }
   }
 
   /**
@@ -761,48 +560,8 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     return true
   }
 
-  /**
-   * Commit gesture (item 4): pressing the open outer arc while the spell validates *starts* a
-   * confirm stroke rather than committing immediately. The arc fills as a single 16-neighbour step
-   * is drawn ([updateCommit]); the actual commit happens on release only if the step completed
-   * ([finishCommit]). No-op (falls through to drag) when the rim isn't pressed or the spell isn't
-   * ready.
-   */
-  private fun beginCommit(wx: Float, wy: Float): Boolean {
-    if (tree.outerClosed || !diag.ready) return false
-    val (a, b) = layout.gapEdges()
-    val da = hypot(wx - a.x, wy - a.y)
-    val db = hypot(wx - b.x, wy - b.y)
-    if (da > COMMIT_HANDLE_R && db > COMMIT_HANDLE_R)
-        return false // must grab one of the two edge handles
-    committing = true
-    if (da <= db) {
-      commitFrom = a
-      commitTo = b
-    } else {
-      commitFrom = b
-      commitTo = a
-    }
-    commitComplete = false
-    return true
-  }
-
-  /** Track the confirm chord: complete once the cursor reaches the opposite gap edge. */
-  private fun updateCommit(wx: Float, wy: Float) {
-    val to = commitTo ?: return
-    commitComplete = hypot(wx - to.x, wy - to.y) <= COMMIT_HANDLE_R
-  }
-
-  /**
-   * Release: commit iff the chord reached the far edge, else cancel. Resets the gesture either way.
-   */
-  private fun finishCommit() {
-    val complete = commitComplete
-    committing = false
-    commitFrom = null
-    commitTo = null
-    commitComplete = false
-    if (!complete) return
+  /** Completed commit chord: lower strictly, submit to the server, close (the draft is dropped). */
+  private fun submitSpell() {
     val lowered = tree.toSigilNode() as? SerializeResult.Ok ?: return
     LethePackets.submitSpell.send(lowered.node)
     tree.outerClosed = true
@@ -811,11 +570,8 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   }
 
   /**
-   * Apply a click-drop: gate by role, then call the matching model mutator (lets the tree
-   * re-sprout).
-   */
-  /**
-   * Apply a click-drop / recognized stroke; returns the placed glyph (for the fly-in key), or null.
+   * Apply a click-drop / recognized stroke: gate by role, then call the matching model mutator
+   * (lets the tree re-sprout); returns the placed glyph (for the fly-in key), or null.
    */
   private fun place(target: DropTarget, def: GlyphDef): GlyphInstance? {
     if (def.role !in target.acceptedRoles) return null
@@ -848,7 +604,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
           val gambit = target.slot.dropGambit()
           if (ghost != null) layout.seedAt(gambit, ghost.x, ghost.y)
           layout.refresh()
-          wiring = gambit
+          gambits.arm(gambit)
           gambit.head
         } else if (target.slot.type == ValueType.BOOL) {
           // First glyph into a condition (BOOL) slot creates the ConditionNode; more append as tokens
@@ -935,8 +691,8 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
       updateReorder(it, camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
     }
-    if (committing) {
-      updateCommit(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
+    if (commit.active) {
+      commit.update(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
     }
     if (strokeCapture.active) {
@@ -958,8 +714,8 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
             layout.toggleCollapse(t)
         return true
       }
-      if (committing) {
-        finishCommit()
+      if (commit.active) {
+        commit.finish()
         return true
       }
       if (strokeCapture.active) {
@@ -968,17 +724,5 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
       }
     }
     return super.mouseReleased(event)
-  }
-
-  private companion object {
-    const val PAN_SPEED = 900f // max keyboard pan speed, screen-space px/s
-    const val PAN_ACCEL_RATE = 12f // velocity ease rate while held (ramp-up)
-    const val PAN_FRICTION_RATE = 9f // velocity ease rate toward 0 once released (glide)
-    const val ZOOM_KEY_RATE = 2.2f // keyboard zoom rate (E in / Q out): e^(rate·dt) per frame
-    val PAN_KEYS =
-        setOf(
-            GLFW.GLFW_KEY_W, GLFW.GLFW_KEY_A, GLFW.GLFW_KEY_S, GLFW.GLFW_KEY_D,
-            GLFW.GLFW_KEY_Q, GLFW.GLFW_KEY_E, // Q/E zoom about the screen centre, alongside WASD pan
-        )
   }
 }

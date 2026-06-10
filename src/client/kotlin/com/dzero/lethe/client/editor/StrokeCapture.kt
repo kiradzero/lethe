@@ -256,10 +256,35 @@ class StrokeCapture(
   }
 
   companion object {
-    // Live zappy stroke widths (screen space; the stroke is zoomed-in). Shared with the Screen's
-    // confirm-chord renderer (drawCommitLine); the ink itself is EditorTheme.STROKE.
+    // Live zappy stroke widths (screen space; the stroke is zoomed-in). Shared with the tracer
+    // below; the ink itself is EditorTheme.STROKE.
     const val STROKE_W_OUTER = 3f
     const val STROKE_W_INNER = 1.2f
     const val STROKE_VARIANCE = 0.6f // gentle wobble so it still tracks the hand (item 1)
+
+    /**
+     * One-segment screen-space tracer (commit chord, gambit wiring): a zappy double-line from
+     * ([sx],[sy]) to the cursor with a glow spot at the start, in the live-stroke widths.
+     */
+    fun drawTracer(
+        g: GuiGraphicsExtractor, sx: Float, sy: Float, mx: Float, my: Float,
+        t: Float, seed: Double, col: Int,
+    ) {
+      val mesh = ZappyMesh()
+      val bare = floatArrayOf(sx, sy, mx, my)
+      val pts = Zappy.makeZappy(bare, variance = STROKE_VARIANCE, seed = seed, time = t)
+      Zappy.drawLineSeq(mesh, pts, STROKE_W_OUTER, col)
+      Zappy.drawLineSeq(mesh, pts, STROKE_W_INNER, Zappy.screen(col))
+      Zappy.drawSpot(mesh, sx, sy, STROKE_W_OUTER * 0.6f, Zappy.dodge(col))
+      g.guiRenderState.addGuiElement(
+          ZappyElement(
+              mesh.verts(),
+              mesh.colors(),
+              Matrix3x2f(g.pose()),
+              ScreenRectangle(0, 0, g.guiWidth(), g.guiHeight()),
+              null,
+          )
+      )
+    }
   }
 }
