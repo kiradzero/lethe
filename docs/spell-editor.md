@@ -91,12 +91,17 @@ Glyph names follow a **coding convention only** (no enforcement): `effect_`,
 
 ## 4. Argument order (correctness-critical)
 
-Order is the **slot index assigned at sprout time**, drag-invariant — never
-derived from spatial position (both `minus` operands are numbers; a swap would be
-type-valid but wrong). Display: an always-visible ordinal pip where each child's
-wire enters its parent, shown **only for non-commutative** parents (`minus`,
-`div`, …); commutative glyphs (`plus`, `mul`) show none. The same mechanism orders
-the root effect list.
+Order is the **slot index** (assigned at sprout time), never *inferred* from
+spatial position. It can be **changed deliberately** by a drag-swap (`ArgSwap`):
+dragging a node onto a **same-typed** sibling slot exchanges the two slots'
+children — type-gated, so a swap can never make a type-valid-but-wrong arrangement
+across differing types, and the ordinal pip keeps the true post-swap order visible.
+(This relaxes the original "drag-invariant" rule for the cases where reorder is
+actually wanted, e.g. a raycast's origin/direction or `minus`'s two operands.)
+Display: an always-visible ordinal pip where each child's wire enters its parent,
+shown **only for non-commutative** parents (`minus`, `div`, …); commutative glyphs
+(`plus`, `mul`) show none. The same mechanism orders the root effect list; number
+digits and condition tokens reorder through their own flat-list drag.
 
 ---
 

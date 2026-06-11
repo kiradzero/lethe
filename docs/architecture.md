@@ -108,8 +108,11 @@ for reuse), `ZappyElement`, `LetheRenderPipelines.ZAPPY`.
 
 ## client/editor — the sigil editor
 
-`SpellEditorScreen` (the Screen, **G** keybind, ~730 LoC) is a thin shell: lifecycle, input routing,
-model mutation (`place`/`deleteTarget`/`revalidate`/`select`), draft/submit. Everything cohesive was
+`SpellEditorScreen` (the Screen, **G** keybind, ~755 LoC) is a thin shell: lifecycle, input routing,
+model mutation (`place`/`deleteTarget`/`revalidate`/`select`), draft/submit. **Canvas selection:** a
+single LMB selects the hit element (no canvas highlight before — now an edge-bloom, below); a real
+**double-click** toggles collapse (the only canvas collapse path; the tree-panel arrow is the other);
+re-clicking a selected element no longer does anything special. Everything cohesive was
 extracted into helpers wired by **suppliers/callbacks** (live `{ layout }`/`{ font }`/`{ diag }`/
 `{ width }` + selection `{ selectedTreeTarget }`/`::select`), since `layout` is swapped in `init`
 and `font`/size are set by MC after construction:
@@ -134,13 +137,24 @@ and `font`/size are set by MC after construction:
   `GambitWiring` — gambit modality (modal aim: LMB bind / RMB·Esc cancel; hover `GambitFlow`;
   tracer; `unlink`), hit-tests via the TreeController's `canvasTarget` callback; `BookBar` — the S4
   name-field + Save top bar (null `bookContext` → no bar), save itself stays a Screen callback.
+- `ArgSwap` — drag-swap a node's **same-typed** argument children (subtask 3): grabbing a `NodeHead`
+  whose owning glyph (via `RootNode.ownerInputsOf`) has ≥2 slots of that type arms it; dragging onto a
+  same-typed sibling slot exchanges the two slots' children live (identity preserved → mandala reflows
+  for free), revalidating through a callback. Slot anchors are snapshotted at `begin` (cursor→slot
+  mapping stays stable) and a swap is gated on the previous one having **settled** (`SETTLE_EPS2`) so a
+  slow drag at the midpoint doesn't thrash. An empty same-typed slot is a valid target. The flat-list
+  reorders (effect ring / number digits / condition tokens) stay the Screen's `Reorder` path.
 - `EditorRenderer` — two-pass (wires *below*, then shapes/glyphs; every primitive a zappy
   double-line). **Shape = structural role (1.6):** ENTITY = triangle (selector/subject, drawn
   *outside* the node); single-glyph operator = rhombus; accessor = hexagon; root + `NumberNode` =
   circle; empty ENTITY slot = ghost triangle. Wires centre→centre, **dashed + circumradius-fade**
   (`dashFade`), bowed ∝ angular separation, **hued by value type + mana-flow motes** (`TypePalette`,
   `connectAndRecurse`/`motes`). Collapsed (2b) = rotating badge per hidden depth; `overlayLine` =
-  comment/leader; formless glyph = text label; validation tint. **Perf:** one reused `frameMesh`
+  comment/leader; formless glyph = text label; validation tint. **Selection/hover (subtask 2):** `glow`
+  draws a soft **edge-bloom** — a gradient band straddling the element's silhouette (shape-conforming:
+  circle annulus for nodes, polygon band for selectors), in the element's own stroke colour, brightest
+  on the outline and fading inward + outward (so a wobbling outline never gaps), eased per element
+  (`glowAnim`; faint=hover, bright=select); root effect glyphs are excluded for now. **Perf:** one reused `frameMesh`
   (cleared per primitive) + `framePose`/`frameClip` captured once per `draw` (pose constant — glyph
   rotation is baked into point math) + scratch buffers (`seg4`/`moteCircle`) for the dash/mote/
   leader emitters → near-zero per-frame allocation.

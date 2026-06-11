@@ -73,14 +73,14 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
       val element: Any,
       val number: NumberNode?,
       val condNode: ConditionNode? = null,
-  ) {
-    var moved = false // crossed at least one slot boundary → a real reorder, not a plain click
-    var wasSelected = false // the grabbed element was already selected → release toggles collapse
-    var selectTarget: Any? = null
-  }
+  )
 
   @Suppress("UNCHECKED_CAST")
   private fun asAny(list: MutableList<*>): MutableList<Any> = list as MutableList<Any>
+
+  // Drag-swap a node's same-typed argument children (subtask 3) — see [ArgSwap]. Arms only when the
+  // grabbed node has ≥2 same-typed sibling slots; swaps live so the mandala reflows.
+  private val argSwap = ArgSwap(tree, { layout }, ::revalidate)
 
   // Gambit modality (modal wiring aim + hover-only link flow) — see [GambitWiring]; double-click on
   // a gambit re-arms, RMB on a linked one unlinks.
@@ -136,6 +136,15 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
       TreeController(
           tree, treePanel, camera, { layout }, { diag }, errorOverlay,
           { selectedTreeTarget }, ::select, { t, o -> deleteTarget(t, o) }, { width }, { height })
+
+  /** Canvas element under the cursor for the hover halo (subtask 2): null over the tree panel or while a
+   *  modal gesture (stroke/commit/gambit/reorder) owns the pointer. Ghosts/empty slots never highlight
+   *  (canvasTarget returns only placed elements). */
+  private fun hoveredTarget(mx: Float, my: Float): Any? {
+    if (treePanel.contains(mx, my, height)) return null
+    if (strokeCapture.active || commit.active || gambits.wiring || reorder != null || argSwap.active) return null
+    return treeController.canvasTarget(camera.toWorldX(mx), camera.toWorldY(my))
+  }
 
   /** Switch the selected element, blurring any open note (the single selection-write path, 1.8). */
   private fun select(target: Any?) {
@@ -260,7 +269,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     pose.pushMatrix()
     pose.translate(camera.panX, camera.panY)
     pose.scale(camera.scale)
-    EditorRenderer.draw(g, layout, t, diag, false, camera.wobble(), dt, ambient)
+    EditorRenderer.draw(g, layout, t, diag, false, camera.wobble(), dt, ambient, selectedTreeTarget, hoveredTarget(mouseX.toFloat(), mouseY.toFloat()))
     gambits.drawFlow(g) // particles above the graph, world space
     pose.popMatrix()
 
@@ -386,14 +395,29 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
       GLFW.GLFW_MOUSE_BUTTON_LEFT -> {
         val wx = camera.toWorldX(mx)
         val wy = camera.toWorldY(my) // canvas queries are world-space
-        // Grab an effect or digit glyph for a live reorder within its circle. Selection + collapse-on-
-        // reclick are preserved (the latter decided on release if no drag happened).
+        val target = treeController.canvasTarget(wx, wy)
+        // Double-click: re-arm a gambit, else toggle collapse on any target with children — the only
+        // canvas collapse path now (parity with the tree-panel arrow; a single click never collapses).
+        if (doubleClick) {
+          if (target is GambitNode) { gambits.arm(target); return true } // re-arm wiring to rebind
+          if (target != null && treeController.childTargets(target).isNotEmpty()) {
+            layout.toggleCollapse(target)
+            return true
+          }
+        }
+        // Grab an effect/digit/token glyph for a live reorder within its circle; a single click selects.
         layout.glyphAt(wx, wy)?.let(::armReorder)?.let { r ->
           reorder = r
-          val target = treeController.canvasTarget(wx, wy)
-          r.selectTarget = target
-          r.wasSelected = target != null && target === selectedTreeTarget
-          if (target != null && !r.wasSelected) {
+          if (target != null && target !== selectedTreeTarget) {
+            select(target)
+            if (!treePanel.folded) treeController.scrollTo(target)
+          }
+          return true
+        }
+        // Grab a node for a same-typed argument swap (subtask 3); arms only when a swap is possible,
+        // else falls through to plain selection below.
+        if (argSwap.begin(wx, wy)) {
+          if (target != null && target !== selectedTreeTarget) {
             select(target)
             if (!treePanel.folded) treeController.scrollTo(target)
           }
@@ -403,25 +427,15 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         // Zoomed in + inside a working sub-region → draw a glyph stroke. Nodes are auto-placed now
         // (no dragging); empty canvas no longer captures strokes (1.8: comments are C).
         if (camera.scale >= GridRenderer.ZOOM_MIN) {
-          layout.dropTargetAt(wx, wy)?.let { target ->
-            strokeCapture.begin(wx, wy, target)
+          layout.dropTargetAt(wx, wy)?.let { dt ->
+            strokeCapture.begin(wx, wy, dt)
             return true
           }
         }
-        // Plain click on a circle/glyph selects it in the tree (canvas→tree); clicking an already-
-        // selected target that has children folds/unfolds it (2b — like a double-click). Never unfolds
-        // the panel.
-        val target = treeController.canvasTarget(wx, wy)
-        if (doubleClick && target is GambitNode) { // re-arm wiring to rebind an existing gambit
-          gambits.arm(target)
-          return true
-        }
+        // Plain click on a circle/glyph selects it in the tree (canvas→tree). Never unfolds the panel.
         if (target != null) {
-          if (target === selectedTreeTarget && treeController.childTargets(target).isNotEmpty()) layout.toggleCollapse(target)
-          else {
-            select(target) // blur any open note + set selection
-            if (!treePanel.folded) treeController.scrollTo(target)
-          }
+          select(target) // blur any open note + set selection
+          if (!treePanel.folded) treeController.scrollTo(target)
           return true
         }
         // Click on empty canvas (nothing hit) deselects the current element (1.8).
@@ -515,7 +529,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     if (tgt != cur && tgt in r.list.indices) {
       r.list.removeAt(cur)
       r.list.add(tgt, r.element)
-      r.moved = true
       layout.refresh()
       revalidate()
     }
@@ -691,6 +704,10 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
       updateReorder(it, camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
     }
+    if (argSwap.active) {
+      argSwap.update(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
+      return true
+    }
     if (commit.active) {
       commit.update(camera.toWorldX(event.x().toFloat()), camera.toWorldY(event.y().toFloat()))
       return true
@@ -705,13 +722,12 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   override fun mouseReleased(event: MouseButtonEvent): Boolean {
     if (treeController.endDrag()) return true
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-      reorder?.let { r ->
+      reorder?.let {
         reorder = null
-        // A grab that never crossed a slot boundary is a plain click: re-clicking an already-selected
-        // collapsible element toggles its collapse, matching mouseClicked's canvas behavior.
-        val t = r.selectTarget
-        if (!r.moved && r.wasSelected && t != null && treeController.childTargets(t).isNotEmpty())
-            layout.toggleCollapse(t)
+        return true
+      }
+      if (argSwap.active) {
+        argSwap.finish()
         return true
       }
       if (commit.active) {

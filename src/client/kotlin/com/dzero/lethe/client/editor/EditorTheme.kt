@@ -15,7 +15,7 @@ object EditorTheme {
   val ERROR = 0xFFFF6B6B.toInt() // unsatisfied slot / typed error / errored row
   val READY = 0xFF8AE08A.toInt() // spell validates: confirm line + outer-arc cue
   val STROKE = 0xFFFFE08A.toInt() // live + committed glyph-stroke ink
-  val SELECTED = 0xFFE0C060.toInt() // selected/active accent: focused note, toggle "on"
+  val SELECTED = 0xFFE0C060.toInt() // selected/active accent: focused note, toggle "on", canvas centre-glow
   val MUTED = 0xFF6A6A78.toInt() // unfocused border / leader line / toggle "off"
 
   // ── Ink / text ───────────────────────────────────────────────────────────────

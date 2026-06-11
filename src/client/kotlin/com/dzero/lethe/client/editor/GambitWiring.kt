@@ -24,6 +24,10 @@ class GambitWiring(
   private var armed: GambitNode? = null
   private val flow = GambitFlow()
 
+  /** True while a gambit is being aimed — callers suppress hover/other affordances during wiring. */
+  val wiring: Boolean
+    get() = armed != null
+
   /** Arm wiring for [gambit] (just placed, or double-clicked to re-bind). */
   fun arm(gambit: GambitNode) {
     armed = gambit

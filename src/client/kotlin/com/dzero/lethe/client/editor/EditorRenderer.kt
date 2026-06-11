@@ -53,6 +53,13 @@ object EditorRenderer {
   // Subtask 5 ambient: P(drift) restlessness, set at the top of [draw]. Drives per-node depth jitter
   // (world-space, so it scales with zoom — no extra wobble when zoomed out). 0 = calm = pre-ambient.
   private var unrest = 0f
+  // Subtask 2: the selected/hovered canvas element (by identity), set at the top of [draw]; each shape's
+  // draw site asks [glow] to light it from the centre. Selected wins over hover; null = nothing lit.
+  private var selected: Any? = null
+  private var hovered: Any? = null
+  // Per-element eased glow intensity (0→target), so selection/hover fade in and out. Pruned once it
+  // decays to ~0 (and on delete, via kill/killGlyph) so the map stays tiny.
+  private val glowAnim = IdentityHashMap<Any, Float>()
   private val depths = IdentityHashMap<Node, Int>() // node → depth, rebuilt per frame when jittering
   private const val JITTER_AMP = 2.5f    // max per-node sway, world px (at the deepest nodes, full drift)
   private const val JITTER_BASE = 1.0f   // base angular speed (rad/s) of the sway
@@ -77,10 +84,10 @@ object EditorRenderer {
   private class DyingGlyph(val pose: GlyphPose, var p: Float)
 
   /** Queue a detached subtree [node] to fade out (S5b). Its child links + layout positions still hold. */
-  fun kill(node: Node) { dying.add(Dying(node, 1f)) }
+  fun kill(node: Node) { dying.add(Dying(node, 1f)); glowAnim.remove(node) }
 
   /** Fade out a removed glyph icon from its last drawn pose (S5b). No-op if it was never drawn keyed. */
-  fun killGlyph(key: Any) { lastGlyphPose.remove(key)?.let { dyingGlyphs.add(DyingGlyph(it, 1f)) } }
+  fun killGlyph(key: Any) { glowAnim.remove(key); lastGlyphPose.remove(key)?.let { dyingGlyphs.add(DyingGlyph(it, 1f)) } }
 
   private val INK = EditorTheme.INK
   private val FAINT = EditorTheme.FAINT
@@ -142,14 +149,29 @@ object EditorRenderer {
   private const val WIRE_DIM = 0.5f     // dashed-line alpha vs full hue, so motes read brighter
   // Collapsed-node badge (2b): a ring of tiny circles ("almost dots") orbiting the node, one per hidden
   // depth level, slowly rotating — a glance reads how much is folded away.
+  // Selection/hover edge-bloom (subtask 2): a soft gradient band straddling the element's silhouette —
+  // brightest ON the outline, fading to transparent both inward ([GLOW_INNER]·r) and outward ([GLOW_R]·r)
+  // — so it simulates the shape's own glow and a wobbling outline never opens a gap. Coloured by the
+  // element's own stroke colour (real bloom), select vs hover by intensity only; lifts toward white as it
+  // intensifies. Conforms to the shape (polygon for selectors, circle/annulus for nodes).
+  private const val GLOW_INNER = 0.82f  // inner band edge as a factor of r (covers the inward wobble)
+  private const val GLOW_R = 1.28f      // outer band edge as a factor of r (the outward spread)
+  private const val GLOW_SEG = 28       // annulus segments for circular elements (smooth ring)
+  private const val GLOW_RATE = 12f     // fade-in/out ease rate (~0.2 s)
+  private const val GLOW_HOVER = 0.4f   // hover target intensity (select = 1.0): "faint on hover"
+  private const val GLOW_MAX_A = 0.85f  // rim alpha fraction at full intensity
+  private const val GLOW_WHITEN = 0.5f  // how far the rim lifts toward white at full intensity (bloom core)
+  private val TRI_START = (PI / 2.0).toFloat() // selector/subject triangle's first-vertex angle (matches zappyTriangle)
   private const val BADGE_GAP = 6f      // orbit radius beyond the node/effect rim
   private const val BADGE_DOT_R = 1.6f  // each dot's radius
   private const val BADGE_SPEED = 0.9f  // orbit angular speed (rad/s) — ~one turn per 7 s
 
-  fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean, wobble: Float, dt: Float, ambient: Ambient = Ambient.CALM) {
+  fun draw(g: GuiGraphicsExtractor, layout: EditorLayout, t: Float, diag: EditorDiagnostics, dragging: Boolean, wobble: Float, dt: Float, ambient: Ambient = Ambient.CALM, selected: Any? = null, hovered: Any? = null) {
     this.unrest = ambient.motion
     this.wobble = wobble
     this.dt = dt
+    this.selected = selected
+    this.hovered = hovered
     this.alphaMul = 1f
     // Capture the camera pose + clip once: constant for every submit inside this draw (see [framePose]).
     framePose = Matrix3x2f(g.pose())
@@ -544,6 +566,7 @@ object EditorRenderer {
     // is an argument circle).
     root.glyphs.forEachIndexed { i, eff ->
       val a = layout.effectAnchor(root, p, i)
+      // (no edge-bloom on root effect glyphs for now — they share the inner circle, no own container)
       glyph(g, a.x, a.y, eff.id, GLYPH_RING, t, seed(root) + 100.0 + i, atan2(a.y - p.y, a.x - p.x) - TOP, key = eff)
     }
   }
@@ -561,6 +584,7 @@ object EditorRenderer {
     // 3.0: a number circle shows its digit/sign/point glyphs evenly on a ring, clockwise from top
     // (a lone digit sits centred). Digits stay upright — not rotated to face the centre.
     if (node is NumberNode) {
+      glow(g, p.x, p.y, r, node, sides = 0, startAngle = 0f, color = INK)
       zappyCircle(g, p.x, p.y, r, INK, t, seed(node).toDouble())
       node.glyphs.forEachIndexed { i, gi ->
         val ap = layout.digitAppear(gi) // 0→1 grow/fade-in (and slide on reorder), eased in EditorLayout
@@ -580,6 +604,7 @@ object EditorRenderer {
     // (bare glyphs, like number digits) inside; its then/otherwise branches fan outside (normal
     // recursion). It is itself the single child of an if_else node.
     if (node is ConditionNode) {
+      glow(g, p.x, p.y, r, node, sides = 0, startAngle = 0f, color = INK)
       drawCondition(g, layout, node, p, r, t)
       return
     }
@@ -587,6 +612,7 @@ object EditorRenderer {
     // 1.2: a placed entity selector (self/single/area) is a triangle, not a circle; its glyph sits
     // inside it and any sub-input (area's radius) hangs off as a normal child circle.
     if (head?.def?.returns == ValueType.ENTITY) {
+      glow(g, p.x, p.y, r, node, sides = 3, startAngle = TRI_START, color = ACCENT)
       zappyTriangle(g, p.x, p.y, r, 0f, ACCENT, t, seed(node) + 3.0)
       glyph(g, p.x, p.y, head.id, r * TRI_GLYPH_FIT, t, seed(node) + 50.0, key = head)
       return
@@ -595,6 +621,7 @@ object EditorRenderer {
     // 1.6: a single-glyph node container encodes its structural role (circles are reserved for the
     // multi-glyph root + number). The shape morphs out of the ghost circle as the node appears.
     val spec = containerSpec(node)
+    glow(g, p.x, p.y, r, node, sides = spec.sides, startAngle = spec.startAngle, color = INK)
     containerShape(g, p.x, p.y, r, spec, layout.nodeMorph(node), INK, t, seed(node).toDouble())
 
     // Head glyph is always centred now (1.2 — the subject triangle moved outside the circle).
@@ -623,6 +650,7 @@ object EditorRenderer {
       val sx = lerp(p.x, tp.x, show); val sy = lerp(p.y, tp.y, show)
       alphaMul = prev * show
       wire(g, p.x, p.y, sx, sy, rc.x, rc.y, ACCENT, t, false, fadeR = triR, originR = r)
+      glow(g, sx, sy, triR, filled, sides = 3, startAngle = TRI_START, color = ACCENT) // subject triangle: its own element
       zappyTriangle(g, sx, sy, triR, 0f, ACCENT, t, seed(node) + 3.0)
       glyph(g, sx, sy, filled.id, triR * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = filled)
       alphaMul = prev
@@ -933,6 +961,51 @@ object EditorRenderer {
       bare[i * 2 + 1] = cy + r * sin(a)
     }
     zappyStroke(g, bare, outerW, innerW, color, variance, kink, 6, seed, t)
+  }
+
+  /**
+   * Subtask 2: bloom [element]'s silhouette when it is the selected (bright) or hovered (faint) target —
+   * selected wins. The intensity eases per element ([glowAnim]) so it fades in/out. The bloom is a band
+   * brightest ON the outline (in [color], lifted toward white as it intensifies) fading to transparent
+   * both inward ([GLOW_INNER]·r) and outward ([GLOW_R]·r), so the shape appears to glow and a wobbling
+   * outline never opens a gap. [sides]=0 draws a circular annulus (nodes); [sides]≥3 a [sides]-gon band
+   * from [startAngle] (selectors, matching [zappyPolygon]). Call **before** the shape/glyph so the light
+   * reads behind it; runs inside the element's current [alphaMul], so it fades with collapse/decay too.
+   */
+  private fun glow(g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, element: Any, sides: Int, startAngle: Float, color: Int) {
+    val target = when {
+      element === selected -> 1f
+      element === hovered -> GLOW_HOVER
+      else -> 0f
+    }
+    val cur = approach(glowAnim[element] ?: 0f, target, dt, GLOW_RATE)
+    if (cur < 0.01f) { glowAnim.remove(element); return }
+    glowAnim[element] = cur
+    val a = (cur * GLOW_MAX_A * 255f).toInt().coerceIn(0, 255)
+    val rim = (lerpArgb(color, -0x1, cur * GLOW_WHITEN) and 0x00FFFFFF) or (a shl 24) // peak, on the outline
+    val edge = rim and 0x00FFFFFF // same hue, alpha 0 → the fade-out edges
+    val n = if (sides <= 0) GLOW_SEG else sides
+    val start = if (sides <= 0) 0f else startAngle
+    val mesh = frameMesh
+    mesh.clear()
+    glowBand(cx, cy, n, start, r * GLOW_INNER, edge, r, rim) // inward bloom
+    glowBand(cx, cy, n, start, r, rim, r * GLOW_R, edge)     // outward bloom
+    submit(g, mesh)
+  }
+
+  /** One gradient band between two concentric [n]-point rings (radii [r0]/[r1], colours [c0]/[c1]),
+   *  appended to [frameMesh]; the per-vertex colour gives a perpendicular [c0]→[c1] gradient. */
+  private fun glowBand(cx: Float, cy: Float, n: Int, start: Float, r0: Float, c0: Int, r1: Float, c1: Int) {
+    val mesh = frameMesh
+    var p0x = cx + r0 * cos(start); var p0y = cy + r0 * sin(start)
+    var p1x = cx + r1 * cos(start); var p1y = cy + r1 * sin(start)
+    for (k in 1..n) {
+      val ang = start + TWO_PI * k / n
+      val a0x = cx + r0 * cos(ang); val a0y = cy + r0 * sin(ang)
+      val a1x = cx + r1 * cos(ang); val a1y = cy + r1 * sin(ang)
+      mesh.vertex(p0x, p0y, c0); mesh.vertex(p1x, p1y, c1); mesh.vertex(a1x, a1y, c1); mesh.vertex(a0x, a0y, c0)
+      p0x = a0x; p0y = a0y; p1x = a1x; p1y = a1y
+    }
   }
 
   /** Equilateral triangle (circumradius [r], [rotation] rad) as a closed zappy loop in its own [color]. */

@@ -224,6 +224,27 @@ private fun slotsOf(node: Node): List<Slot> =
         (node.triangle?.inputs ?: emptyList())
 
 /**
+ * The input-slot list of the [GlyphInstance] that owns [child] — its **sibling slots** — or null if
+ * [child] is not held in any glyph's inputs. Candidate groups are each effect's inputs, each node
+ * head's inputs, and each subject triangle's inputs. The live list is returned, so a caller can swap
+ * two of its slots' children in place (subtask 3: same-typed argument reorder). Headless containers
+ * (the root effect list, number digits, condition tokens/branches) reorder through their own paths.
+ */
+fun RootNode.ownerInputsOf(child: Node): List<Slot>? {
+  val groups = mutableListOf<List<Slot>>()
+  fun collect(node: Node) {
+    if (node is RootNode) node.glyphs.forEach { groups += it.inputs }
+    else {
+      node.head?.let { groups += it.inputs }
+      node.triangle?.let { groups += it.inputs }
+    }
+    slotsOf(node).forEach { it.child?.let(::collect) }
+  }
+  collect(this)
+  return groups.firstOrNull { grp -> grp.any { it.child === child } }
+}
+
+/**
  * Detach [target] from whichever slot in this tree currently holds it, dropping its whole subtree
  * (nothing else references it). Returns true if it was found and removed. The root is never a child,
  * so it cannot be detached.
