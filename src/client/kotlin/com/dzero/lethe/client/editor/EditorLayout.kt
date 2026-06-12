@@ -63,11 +63,6 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     private val curDigit = IdentityHashMap<GlyphInstance, P>()
     private val appearDigit = IdentityHashMap<GlyphInstance, Float>()
 
-    // Per-node empty-subject ghost-triangle appear factor (0→1); subjects are decorations outside the
-    // SpellLayout mandala, so they keep their own easing.
-    private val subjGhostAnim = IdentityHashMap<Node, Float>()
-    // Per-node *filled*-subject show factor (1=shown, 0=hidden); fades out when the node collapses (2b).
-    private val subjShowAnim = IdentityHashMap<Node, Float>()
 
     companion object {
         // ── grid standardization (ST5) ───────────────────────────────────────
@@ -83,8 +78,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         const val ARC_HIT = 10f               // commit-gesture tolerance around the outer rim
         const val GHOST_R = 4 * CELL          // empty sprouted-slot ghost radius (25)
         const val NUM_DIGIT_R = 1.2f * CELL   // per-digit display radius in a number circle (7.5)
-        const val TRI_NODE = 3 * CELL         // subject-triangle circumradius (1.2: outside the circle) (18.75)
-        const val SUBJ_GAP = 2 * CELL         // clearance between a node's rim and its outside subject triangle (12.5)
+        const val TRI_NODE = 3 * CELL         // entity-triangle node circumradius (compact) (18.75)
         const val ROOT_CONTENT_R = 11 * CELL  // effect ring radius (68.75)
         const val GLYPH_HIT_R = 12f           // effect-ring / gap / node-head glyph hit radius
         private const val TRI_GLYPH_FIT = 0.45f
@@ -147,11 +141,8 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
      *  not collapsed or nothing below. Walks the *full* (unpruned) subtree, so it counts what's hidden. */
     fun hiddenDepth(target: Any): Int {
         if (target !in collapsed) return 0
-        // Depth below a node: its deepest filled slot-child chain, and a present subject counts as a level.
-        fun depthOf(node: Node): Int {
-            val kidDepth = childrenOf(node).maxOfOrNull { 1 + depthOf(it) } ?: 0
-            return maxOf(kidDepth, if (node.triangle != null) 1 else 0)
-        }
+        // Depth below a node: its deepest filled slot-child chain.
+        fun depthOf(node: Node): Int = childrenOf(node).maxOfOrNull { 1 + depthOf(it) } ?: 0
         return when (target) {
             is GlyphInstance -> target.inputs.mapNotNull { it.child }.maxOfOrNull { 1 + depthOf(it) } ?: 0
             is Node -> depthOf(target)
@@ -216,17 +207,6 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         curGhost.keys.retainAll(targetGhosts.keys)
         appearGhost.keys.retainAll(targetGhosts.keys)
 
-        // 5. subject triangles (decorations outside the mandala): fade in when shown, out when the node
-        //    collapses (2b ease+fade), matching the argument nodes. Empty → ghost-triangle factor;
-        //    filled → show factor (the renderer also retracts it into the node as it hides).
-        val subjNodes = visibleNodes().filter { it !== root && it.needsSubject }
-        val empties = subjNodes.filter { it.triangle == null }
-        empties.forEach { n -> subjGhostAnim[n] = approach(subjGhostAnim[n] ?: 0f, if (isCollapsed(n)) 0f else 1f, dt, GHOST_RATE) }
-        subjGhostAnim.keys.retainAll(empties.toSet())
-        val filled = subjNodes.filter { it.triangle != null }
-        filled.forEach { n -> subjShowAnim[n] = approach(subjShowAnim[n] ?: (if (isCollapsed(n)) 0f else 1f), if (isCollapsed(n)) 0f else 1f, dt, GHOST_RATE) }
-        subjShowAnim.keys.retainAll(filled.toSet())
-
         // 6. number-circle digits ease toward their ring slot (mirrors the root ring): a fresh digit
         //    grows out from the circle centre, a reorder/repack slides it. Removed digits fall to the
         //    renderer's own glyph fade-out (via killGlyph), so they aren't retracted here.
@@ -283,26 +263,6 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
 
     /** Start position for a freshly-tracked [node]: its parent's current centre (grow-from-parent). */
     private fun parentStart(node: Node): P = parentOf(node)?.let { val p = pos(it); P(p.x, p.y) } ?: P(rootP.x, rootP.y)
-
-    /** Appear factor (0→1) for a node's empty subject ghost triangle; 0 until tracked. */
-    fun subjectGhostAppear(node: Node): Float = subjGhostAnim[node] ?: 0f
-
-    /** Show factor (1=shown, 0=hidden) for a node's *filled* subject triangle; fades out on collapse.
-     *  When the anim entry is gone (node no longer in [visibleNodes] — e.g. hidden under a collapsed
-     *  ancestor), a collapsed node defaults to hidden so its subject can't snap back during the
-     *  ancestor's collapse animation. */
-    fun subjectShow(node: Node): Float = subjShowAnim[node] ?: if (isCollapsed(node)) 0f else 1f
-
-    /**
-     * Where a node's subject triangle sits — just outside the circle rim in the outward direction
-     * (away from the parent), where accessors have no competing value-slot ghosts.
-     */
-    fun subjectTriPos(node: Node): P {
-        val p = pos(node)
-        val base = atan2(p.y - parentY(node), p.x - parentX(node))
-        val dist = radiusOf(node) + SUBJ_GAP + TRI_NODE
-        return P(p.x + cos(base) * dist, p.y + sin(base) * dist)
-    }
 
     /** Drop eased layout state for a removed [node] and its subtree, after its fade-out finishes. */
     fun forget(node: Node) {
@@ -405,19 +365,6 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         return ((k % n) + n) % n
     }
 
-    /** Subject triangle position of an accessor condition token [i] — just outside the if_else circle,
-     *  radially out past the token (mirrors EditorRenderer.drawTokenSubject). */
-    fun tokenSubjectPos(node: ConditionNode, i: Int): P {
-        val c = pos(node)
-        val tp = tokenPos(node, i)
-        val dx = tp.x - c.x
-        val dy = tp.y - c.y
-        val len = hypot(dx, dy).coerceAtLeast(1e-3f)
-        val triR = TRI_NODE * 0.55f
-        val dist = radiusOf(node) + CELL + triR
-        return P(c.x + dx / len * dist, c.y + dy / len * dist)
-    }
-
     /** Nearest effect-ring slot index to a world point — the live-reorder drop index (3.0). */
     fun effectSlotAt(wx: Float, wy: Float): Int {
         val n = root.glyphs.size
@@ -517,20 +464,12 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
                 }
             } else if (node is ConditionNode) {
                 node.head?.let { consider(GlyphHit.NodeHead(node), p.x, p.y, GLYPH_HIT_R) } // centre → whole node
-                node.tokens.forEachIndexed { i, tok ->
+                node.tokens.forEachIndexed { i, _ ->
                     val tpos = tokenPos(node, i)
                     consider(GlyphHit.NodeToken(node, i), tpos.x, tpos.y, NUM_DIGIT_R)
-                    if (tok.triangle != null) {
-                        val sp = tokenSubjectPos(node, i)
-                        consider(GlyphHit.NodeSubject(tok), sp.x, sp.y, TRI_NODE * 0.55f * TRI_GLYPH_FIT)
-                    }
                 }
             } else {
                 node.head?.let { consider(GlyphHit.NodeHead(node), p.x, p.y, GLYPH_HIT_R) }
-                if (node.triangle != null && !isCollapsed(node)) {   // collapsed → subject hidden (2b)
-                    val tp = subjectTriPos(node)
-                    consider(GlyphHit.NodeSubject(node), tp.x, tp.y, TRI_NODE * TRI_GLYPH_FIT)
-                }
             }
         }
         return best
@@ -549,25 +488,12 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
             if (hypot(px - p.x, py - p.y) <= radiusOf(node)) return DropTarget.NumberCircle(node)
         }
 
-        // 1c. if_else circles — an accessor token's subject (just outside) takes a value glyph; else a
-        //     stroke anywhere inside the circle appends a condition token (the whole circle is working area).
+        // 1c. if_else circles — a stroke anywhere inside the circle appends a condition token (the
+        //     whole circle is working area). An accessor token's ENTITY input sprouts as a normal ghost.
         for (node in visibleNodes()) {
             if (node !is ConditionNode) continue
-            node.tokens.forEachIndexed { i, tok ->
-                if (tok.needsSubject) {
-                    val sp = tokenSubjectPos(node, i)
-                    if (hypot(px - sp.x, py - sp.y) <= TRI_NODE * 0.55f + 4f) return DropTarget.Triangle(tok)
-                }
-            }
             val p = pos(node)
             if (hypot(px - p.x, py - p.y) <= radiusOf(node)) return DropTarget.IfCircle(node)
-        }
-
-        // 2. subject triangles — just outside each node's circle (1.2); a collapsed node hides its subject.
-        for (node in visibleNodes()) {
-            if (node === root || !node.needsSubject || isCollapsed(node)) continue
-            val tp = subjectTriPos(node)
-            if (hypot(px - tp.x, py - tp.y) <= TRI_NODE + 4f) return DropTarget.Triangle(node)
         }
 
         // 3. root interior → effect ring; surrounding band → gap.
@@ -666,6 +592,4 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         return null
     }
 
-    private fun parentX(node: Node): Float = parentOf(node)?.let { pos(it).x } ?: rootP.x
-    private fun parentY(node: Node): Float = parentOf(node)?.let { pos(it).y } ?: rootP.y
 }

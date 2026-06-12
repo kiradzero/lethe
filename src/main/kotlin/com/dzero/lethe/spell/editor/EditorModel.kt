@@ -7,7 +7,7 @@ import com.dzero.lethe.spell.glyph.ValueType
 
 /**
  * The editor's mutable authoring tree (M5.3.1). Richer than [com.dzero.lethe.spell.ir.SigilNode]:
- * it carries glyph-areas, subject triangles, the root's specials, and — crucially — *empty*
+ * it carries glyph-areas, the root's specials, and — crucially — *empty*
  * sprouted slots that the transport IR cannot represent. It lowers to `SigilNode` via
  * `toSigilNode()` (see EditorSerializer) only once complete. See docs/spell-editor.md.
  *
@@ -58,38 +58,29 @@ class GlyphInstance(glyph: String) {
 }
 
 /**
- * A regular editor node = one expression: a head glyph (+ optional modifier companions like `get`)
- * and an optional subject [triangle]. The head carries the sprouted [Slot]s.
+ * A regular editor node = one expression: a head glyph that carries the sprouted [Slot]s. An
+ * accessor (`get_entity_*`) is just a head with an `ENTITY` input — the entity it reads from — so
+ * there is no separate "subject" concept; entities are ordinary value children.
  */
 open class Node(headGlyph: String?) {
   val glyphs: MutableList<GlyphInstance> = mutableListOf()
-
-  /** Filled subject/target target glyph; null while the slot is empty. */
-  var triangle: GlyphInstance? = null
 
   init {
     if (headGlyph != null) glyphs += GlyphInstance(headGlyph)
   }
 
   /**
-   * The single type-bearing glyph (selector/operator/effect/target). One glyph per regular node
-   * now.
+   * The single type-bearing glyph (selector/operator/effect/accessor). One glyph per regular node.
    */
   open val head: GlyphInstance?
     get() = glyphs.firstOrNull()
 
-  /** True when this node's head needs a subject (accessor selectors). Root always does. */
-  open val needsSubject: Boolean
-    get() = head?.def?.subject == true
-
   fun input(index: Int): Slot = head!!.input(index)
 
-  fun setSubject(glyph: String): Node = apply { triangle = GlyphInstance(glyph) }
-
   /**
-   * This node's own child-bearing input slots (NOT the subject triangle's). A regular node's are its
-   * head's sprouted inputs; [RootNode] flattens its effects' inputs; [NumberNode] has none; a
-   * [ConditionNode] exposes its two branch slots. The single source of truth for tree traversal.
+   * This node's child-bearing input slots. A regular node's are its head's sprouted inputs;
+   * [RootNode] flattens its effects' inputs; [NumberNode] has none; a [ConditionNode] exposes its two
+   * branch slots. The single source of truth for tree traversal.
    */
   open fun slots(): List<Slot> = head?.inputs ?: emptyList()
 }
@@ -105,9 +96,6 @@ class RootNode : Node(null) {
   var activation: String? = null
   val spellConditions: MutableList<String> = mutableListOf()
   var outerClosed: Boolean = false
-
-  override val needsSubject: Boolean
-    get() = false
 
   /**
    * Append an effect to the inner ordered list; returns it so its inputs (target, magnitude…) are
@@ -138,9 +126,6 @@ class NumberNode : Node(null) {
   /** Remove the last entered digit/sign/point; returns it, or null when empty. */
   fun popDigit(): GlyphInstance? = glyphs.removeLastOrNull()
 
-  override val needsSubject: Boolean
-    get() = false
-
   override fun slots(): List<Slot> = emptyList()
 }
 
@@ -155,9 +140,6 @@ class NumberNode : Node(null) {
 class GambitNode : Node("gambit") {
   /** The node whose value this gambit reuses; null while unbound (wiring not yet committed). */
   var source: Node? = null
-
-  override val needsSubject: Boolean
-    get() = false
 
   override fun slots(): List<Slot> = emptyList()
 }
@@ -193,12 +175,12 @@ fun RootNode.canBindTo(gambit: GambitNode, candidate: Node): Boolean {
 }
 
 /** Child slots tagged with whether descending into them enters an `if_else` branch (a [ConditionNode]'s
- *  two branch slots). Subject-triangle inputs are unconditional. Mirrors [slotsOf] for traversal. */
+ *  two branch slots). Mirrors [slotsOf] for traversal. */
 private fun childSlotsTagged(node: Node): List<Pair<Slot, Boolean>> {
   val branch = node is ConditionNode
   // A ConditionNode's compound-operand inputs (length/plus) are unconditional, not a branch.
   val operand = if (node is ConditionNode) node.operandSlots().map { it.second to false } else emptyList()
-  return node.slots().map { it to branch } + operand + (node.triangle?.inputs?.map { it to false } ?: emptyList())
+  return node.slots().map { it to branch } + operand
 }
 
 /** DFS for [target] over the live tree; true only when it is reached without crossing any branch slot
@@ -216,28 +198,24 @@ private fun RootNode.reachableUnconditionally(target: Node): Boolean {
   return rec(this, false)
 }
 
-/** Every input [Slot] reachable from a node for subtree traversal: its own [Node.slots] plus the
- *  subject triangle's inputs (e.g. an `area` subject's radius). */
+/** Every input [Slot] reachable from a node for subtree traversal: its own [Node.slots] plus a
+ *  ConditionNode's compound-operand inputs. */
 private fun slotsOf(node: Node): List<Slot> =
     node.slots() +
-        (if (node is ConditionNode) node.operandSlots().map { it.second } else emptyList()) +
-        (node.triangle?.inputs ?: emptyList())
+        (if (node is ConditionNode) node.operandSlots().map { it.second } else emptyList())
 
 /**
  * The input-slot list of the [GlyphInstance] that owns [child] — its **sibling slots** — or null if
- * [child] is not held in any glyph's inputs. Candidate groups are each effect's inputs, each node
- * head's inputs, and each subject triangle's inputs. The live list is returned, so a caller can swap
- * two of its slots' children in place (subtask 3: same-typed argument reorder). Headless containers
- * (the root effect list, number digits, condition tokens/branches) reorder through their own paths.
+ * [child] is not held in any glyph's inputs. Candidate groups are each effect's inputs and each node
+ * head's inputs. The live list is returned, so a caller can swap two of its slots' children in place
+ * (subtask 3: same-typed argument reorder). Headless containers (the root effect list, number digits,
+ * condition tokens/branches) reorder through their own paths.
  */
 fun RootNode.ownerInputsOf(child: Node): List<Slot>? {
   val groups = mutableListOf<List<Slot>>()
   fun collect(node: Node) {
     if (node is RootNode) node.glyphs.forEach { groups += it.inputs }
-    else {
-      node.head?.let { groups += it.inputs }
-      node.triangle?.let { groups += it.inputs }
-    }
+    else node.head?.let { groups += it.inputs }
     slotsOf(node).forEach { it.child?.let(::collect) }
   }
   collect(this)

@@ -28,7 +28,6 @@ object EditorDraft {
   private class NodeDto(
       val glyph: String,
       val inputs: List<NodeDto?>,
-      val subject: GlyphDto?,
       val digits: List<String>? = null, // non-null → a number circle (3.0); other fields unused
       val tokens: List<NodeDto>? = null, // non-null → a ConditionNode (Type-2); inputs = [then, else]
   )
@@ -111,7 +110,6 @@ object EditorDraft {
     fun visit(node: Node) {
       if (node is GambitNode) { out += node; return }
       node.slots().forEach { it.child?.let(::visit) }
-      node.triangle?.inputs?.forEach { s -> s.child?.let(::visit) }
       if (node is ConditionNode) node.tokens.forEach(::visit)
     }
     visit(root)
@@ -140,7 +138,6 @@ object EditorDraft {
     // descend into each token under a "k<index>" step so their subtrees (incl. gambits) round-trip.
     if (node is ConditionNode)
         node.tokens.forEachIndexed { k, tok -> inNode(tok, path + "k$k", target)?.let { r -> return r } }
-    node.triangle?.let { inGlyph(it, path + "t", target)?.let { r -> return r } }
     return null
   }
 
@@ -151,7 +148,6 @@ object EditorDraft {
     var cur: Any = root.glyphs.getOrNull(first.drop(1).toIntOrNull() ?: return null) ?: return null
     for (step in path.drop(1)) {
       cur = when {
-        step == "t" -> (cur as? Node)?.triangle ?: return null
         step.startsWith("k") -> { // into a ConditionNode's compound-operand token
           val i = step.drop(1).toIntOrNull() ?: return null
           (cur as? ConditionNode)?.tokens?.getOrNull(i) ?: return null
@@ -177,22 +173,17 @@ object EditorDraft {
       GlyphDto(gi.id, gi.inputs.map { it.child?.let { c -> serializeNode(c) } })
 
   private fun serializeNode(node: Node): NodeDto = when (node) {
-    is NumberNode -> // 3.0: store the ordered digit ids; no head/inputs/subject
-        NodeDto("lethe:number", emptyList(), null, digits = node.glyphs.map { it.id })
+    is NumberNode -> // 3.0: store the ordered digit ids; no head/inputs
+        NodeDto("lethe:number", emptyList(), digits = node.glyphs.map { it.id })
     is ConditionNode -> // Type-2: store the comparison tokens + the two branch slots (inputs)
         NodeDto(
             "lethe:condition",
             listOf(node.thenSlot, node.elseSlot).map { it.child?.let { c -> serializeNode(c) } },
-            null,
             tokens = node.tokens.map { serializeNode(it) },
         )
     else -> {
       val head = node.head!! // a regular node always carries exactly one head glyph
-      NodeDto(
-          head.id,
-          head.inputs.map { it.child?.let { c -> serializeNode(c) } },
-          node.triangle?.let { serializeGlyph(it) },
-      )
+      NodeDto(head.id, head.inputs.map { it.child?.let { c -> serializeNode(c) } })
     }
   }
 
@@ -253,10 +244,9 @@ object EditorDraft {
     fillNode(slot.drop(dto.glyph), dto)
   }
 
-  /** Fill an already-created regular [node] from its [dto]: head inputs + subject (with its inputs). */
+  /** Fill an already-created regular [node] from its [dto]: head inputs (an accessor's ENTITY among them). */
   private fun fillNode(node: Node, dto: NodeDto) {
     node.head?.let { fillInputs(it, dto.inputs) }
-    dto.subject?.let { node.setSubject(it.glyph); node.triangle?.let { tri -> fillInputs(tri, it.inputs) } }
   }
 
   fun clear() {

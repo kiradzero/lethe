@@ -300,12 +300,18 @@ object SigilCompiler {
       nid("if_else") -> ifElse(node, diag)
       nid("continue") -> skip(node, diag)
       nid("get_ray_block") -> rayBlock(node, diag)
+      nid("get_ray_facing") -> rayFacing(node, diag)
+      nid("get_raycast_entity") -> rayEntity(node, diag)
+      nid("make_vec3") -> makeVec3(node, diag)
+      nid("vec_x") -> constVec(node, 1.0, 0.0, 0.0, diag)
+      nid("vec_y") -> constVec(node, 0.0, 1.0, 0.0, diag)
+      nid("vec_z") -> constVec(node, 0.0, 0.0, 1.0, diag)
+      nid("vec_one") -> constVec(node, 1.0, 1.0, 1.0, diag)
       nid("self") -> targets(node, Expr.TargetKind.SELF, diag)
-      nid("single") -> targets(node, Expr.TargetKind.LOOK, diag)
       nid("area") -> area(node, diag)
       else ->
           when {
-            def.subject -> accessor(node, def, diag)
+            isAccessor(def.id) -> accessor(node, def, diag)
             isDigitPart(def.id) -> {
               diag.report(
                   CompileError.ScalarError("'${def.id}' is only valid inside a number circle"))
@@ -397,14 +403,17 @@ object SigilCompiler {
     return Expr.Targets(kind)
   }
 
-  // area takes a NUMBER radius and resolves to the entities within it.
+  // area takes a NUMBER radius and a VEC3 center, resolving to the entities within radius of it.
+  // Both args compile before bailing so empty slots badge independently.
   private fun area(node: SigilNode, diag: Diag): Expr? {
-    if (node.args.size != 1) {
-      diag.report(CompileError.WrongArity(node.glyph, 1, node.args.size))
+    if (node.args.size != 2) {
+      diag.report(CompileError.WrongArity(node.glyph, 2, node.args.size))
       return null
     }
-    val radius = compileExpr(node.args[0], ValueType.NUMBER, diag) ?: return null
-    return Expr.Targets(Expr.TargetKind.AREA, radius)
+    val radius = compileExpr(node.args[0], ValueType.NUMBER, diag)
+    val center = compileExpr(node.args[1], ValueType.VEC3, diag)
+    if (radius == null || center == null) return null
+    return Expr.Targets(Expr.TargetKind.AREA, radius, center)
   }
 
   // plus/minus combine two same-typed operands; mul/div scale a vec3 by a scalar. Result type is
@@ -529,33 +538,76 @@ object SigilCompiler {
     return Expr.RayBlock(origin, direction)
   }
 
-  // Selector head (coords/health/…) carries the read type; its single arg is the subject entity.
+  // ray_entity(origin: VEC3, direction: VEC3) → ENTITY (first living entity hit). Mirrors rayBlock.
+  private fun rayEntity(node: SigilNode, diag: Diag): Expr? {
+    if (node.args.size != 2) {
+      diag.report(CompileError.WrongArity(node.glyph, 2, node.args.size))
+      return null
+    }
+    val origin = compileExpr(node.args[0], ValueType.VEC3, diag)
+    val direction = compileExpr(node.args[1], ValueType.VEC3, diag)
+    if (origin == null || direction == null) return null
+    return Expr.RayEntity(origin, direction)
+  }
+
+  // ray_facing(origin: VEC3, direction: VEC3) → VEC3 (hit block's face normal). Mirrors rayBlock.
+  private fun rayFacing(node: SigilNode, diag: Diag): Expr? {
+    if (node.args.size != 2) {
+      diag.report(CompileError.WrongArity(node.glyph, 2, node.args.size))
+      return null
+    }
+    val origin = compileExpr(node.args[0], ValueType.VEC3, diag)
+    val direction = compileExpr(node.args[1], ValueType.VEC3, diag)
+    if (origin == null || direction == null) return null
+    return Expr.RayFacing(origin, direction)
+  }
+
+  // make_vec3(x, y, z: NUMBER) → VEC3. All three args compile before bailing so empty slots badge
+  // independently.
+  private fun makeVec3(node: SigilNode, diag: Diag): Expr? {
+    if (node.args.size != 3) {
+      diag.report(CompileError.WrongArity(node.glyph, 3, node.args.size))
+      return null
+    }
+    val x = compileExpr(node.args[0], ValueType.NUMBER, diag)
+    val y = compileExpr(node.args[1], ValueType.NUMBER, diag)
+    val z = compileExpr(node.args[2], ValueType.NUMBER, diag)
+    if (x == null || y == null || z == null) return null
+    return Expr.MakeVec3(x, y, z)
+  }
+
+  // A 0-arity constant vector glyph (vec_x/y/z/one): lowers to make_vec3 of literal components.
+  private fun constVec(node: SigilNode, x: Double, y: Double, z: Double, diag: Diag): Expr? {
+    if (node.args.isNotEmpty()) {
+      diag.report(CompileError.WrongArity(node.glyph, 0, node.args.size))
+      return null
+    }
+    return Expr.MakeVec3(Expr.Num(x), Expr.Num(y), Expr.Num(z))
+  }
+
+  // The accessor glyphs: a head reading one property of an entity. Their sole arg is that ENTITY.
+  private fun isAccessor(id: String): Boolean =
+      id in
+          setOf(
+              nid("get_entity_feet"),
+              nid("get_entity_eyes"),
+              nid("get_entity_view_direction"),
+              nid("get_entity_health"),
+              nid("get_entity_max_health"),
+          )
+
+  // Accessor head (coords/health/…) carries the read type; its single arg is the entity read from.
   private fun accessor(node: SigilNode, def: GlyphDef, diag: Diag): Expr? {
     if (node.args.size != 1) {
       diag.report(CompileError.WrongArity(node.glyph, 1, node.args.size))
       return null
     }
-    val subjNode = node.args[0]
-    // The subject owns its own diagnostics so a bad/empty subject badges the triangle, not the head.
-    val subject =
-        diag.at(subjNode) {
-          val subjDef = lookup(subjNode.glyph, diag) ?: return@at null
-          if (subjNode.args.isNotEmpty()) {
-            diag.report(CompileError.WrongArity(subjNode.glyph, 0, subjNode.args.size))
-            return@at null
-          }
-          when (subjDef.id) {
-            nid("self") -> Expr.Subject.CASTER
-            nid("single") -> Expr.Subject.LOOK
-            else -> {
-              diag.report(CompileError.ScalarError("'${subjDef.id}' cannot be an accessor subject"))
-              null
-            }
-          }
-        } ?: return null
+    // The subject is any ENTITY expr (self, or get_raycast_entity(...)). It owns its own diagnostics
+    // (compileExpr badges the triangle, not the head) and the runtime reads its first entity.
+    val subject = compileExpr(node.args[0], ValueType.ENTITY, diag) ?: return null
     val property =
         when (def.id) {
-          nid("get_entity_xyz") -> Expr.Property.COORDS
+          nid("get_entity_feet") -> Expr.Property.COORDS
           nid("get_entity_eyes") -> Expr.Property.EYES
           nid("get_entity_view_direction") -> Expr.Property.VIEW_DIRECTION
           nid("get_entity_health") -> Expr.Property.HEALTH

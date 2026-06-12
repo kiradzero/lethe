@@ -48,7 +48,6 @@ class ErrorOverlay(
   fun originElement(o: EditorOrigin): Any? = when (o) {
     is EditorOrigin.OfNode -> o.node
     is EditorOrigin.OfEffect -> o.effect
-    is EditorOrigin.OfSubject -> o.owner.triangle
     EditorOrigin.OfRoot -> tree
     is EditorOrigin.OfSlot -> null
   }

@@ -13,8 +13,8 @@ package com.dzero.lethe.spell.glyph
  * - [role] where the glyph may be placed and how it behaves when dropped.
  * - [returns] the value the node yields (authoritative typing).
  * - [inputs] typed child slots auto-sprouted on drop, in fixed order (= argument source of truth).
+ *   An accessor simply declares an `ENTITY` input (the entity it reads) like any other arg.
  * - [commutative] when false and [inputs] has >1 slot, the editor shows ordinal markers.
- * - [subject] the node needs its own triangle (a subject target inside it).
  *
  * [returnKind] is the legacy discriminator the compiler still reads to spot META (embed) and
  * ACTIVATION glyphs; all effect/value typing now flows through [inputs]/[returns] (M5.1).
@@ -27,7 +27,6 @@ data class GlyphDef(
     val xi: Double,
     val inputs: List<InputSlot> = emptyList(),
     val commutative: Boolean = false,
-    val subject: Boolean = false,
     val returnKind: GlyphReturnKind? = null,
     // This glyph's own mana cost as a function of its magnitude; μ sums it over the whole spell.
     // Default Const(0): technical/structural glyphs are free unless they declare otherwise.

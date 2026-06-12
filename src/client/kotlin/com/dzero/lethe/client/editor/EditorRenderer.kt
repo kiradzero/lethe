@@ -116,11 +116,6 @@ object EditorRenderer {
   private const val CIRCLE_AMP = 1.5f   // radial bulge, world px
   private const val CIRCLE_FREQ = 2.5f  // ~lobes around the loop — the wavelength knob (lower = smoother)
   private const val CIRCLE_SPEED = 0.3f // how fast the lobes drift
-  // Triangles (ST7): drawn in their own colour, slightly more present than circles.
-  private const val TRI_W_OUTER = 1.0f
-  private const val TRI_W_INNER = 0.45f
-  private const val TRI_VARIANCE = 0.7f
-  private const val TRI_KINK = 0.25f
   // Rhombus (1.6 single-glyph container): circle-thin ink weight, gentle kink so it reads as a quiet frame.
   private const val RHOMBUS_W_OUTER = 0.9f
   private const val RHOMBUS_W_INNER = 0.4f
@@ -161,7 +156,7 @@ object EditorRenderer {
   private const val GLOW_HOVER = 0.4f   // hover target intensity (select = 1.0): "faint on hover"
   private const val GLOW_MAX_A = 0.85f  // rim alpha fraction at full intensity
   private const val GLOW_WHITEN = 0.5f  // how far the rim lifts toward white at full intensity (bloom core)
-  private val TRI_START = (PI / 2.0).toFloat() // selector/subject triangle's first-vertex angle (matches zappyTriangle)
+  private val TRI_START = (PI / 2.0).toFloat() // entity-triangle first-vertex angle (pointy top)
   private const val BADGE_GAP = 6f      // orbit radius beyond the node/effect rim
   private const val BADGE_DOT_R = 1.6f  // each dot's radius
   private const val BADGE_SPEED = 0.9f  // orbit angular speed (rad/s) — ~one turn per 7 s
@@ -229,16 +224,14 @@ object EditorRenderer {
       val appear = layout.ghostAppear(gh.slot)   // S5a: 0→1 fade-in
       if (appear < 0.01f) continue
       alphaMul = appear
-      // ENTITY slots (effect targets) draw a triangle sized to match subject/placed triangles
-      // (TRI_NODE); every other type a circle (GHOST_R). Slight grow as it fades in.
-      val isEntity = gh.slot.type == ValueType.ENTITY
-      val r = (if (isEntity) EditorLayout.TRI_NODE else EditorLayout.GHOST_R) * (0.5f + 0.5f * appear)
+      // Every empty slot is a ghost circle (GHOST_R); the node it sprouts into morphs the circle to
+      // its role shape (triangle for an entity, rhombus/hexagon for value glyphs). Slight grow on fade-in.
+      val r = EditorLayout.GHOST_R * (0.5f + 0.5f * appear)
       // Dashed curve from the parent glyph centre to the ghost centre, fading within each end's radius (1.2).
       val rc = layout.pos(layout.root)
       wire(g, gh.originX, gh.originY, gh.x, gh.y, rc.x, rc.y, GHOST, t, dragging, fadeR = r, originR = gh.parentR)
       val s = (System.identityHashCode(gh.slot) % 1000) / 7.0
-      if (isEntity) zappyTriangle(g, gh.x, gh.y, r, 0f, GHOST, t, s)
-      else zappyCircle(g, gh.x, gh.y, r, GHOST, t, s)
+      zappyCircle(g, gh.x, gh.y, r, GHOST, t, s)
     }
     alphaMul = 1f
   }
@@ -609,60 +602,16 @@ object EditorRenderer {
       return
     }
 
-    // 1.2: a placed entity selector (self/single/area) is a triangle, not a circle; its glyph sits
-    // inside it and any sub-input (area's radius) hangs off as a normal child circle.
-    if (head?.def?.returns == ValueType.ENTITY) {
-      glow(g, p.x, p.y, r, node, sides = 3, startAngle = TRI_START, color = ACCENT)
-      zappyTriangle(g, p.x, p.y, r, 0f, ACCENT, t, seed(node) + 3.0)
-      glyph(g, p.x, p.y, head.id, r * TRI_GLYPH_FIT, t, seed(node) + 50.0, key = head)
-      return
-    }
-
-    // 1.6: a single-glyph node container encodes its structural role (circles are reserved for the
-    // multi-glyph root + number). The shape morphs out of the ghost circle as the node appears.
+    // 1.6: a single-glyph node container encodes its structural role by shape (circles are reserved
+    // for the multi-glyph root + number). An entity is a triangle, an accessor a hexagon, an operator
+    // a rhombus — all morph out of the ghost circle as the node appears.
     val spec = containerSpec(node)
-    glow(g, p.x, p.y, r, node, sides = spec.sides, startAngle = spec.startAngle, color = INK)
-    containerShape(g, p.x, p.y, r, spec, layout.nodeMorph(node), INK, t, seed(node).toDouble())
+    val color = if (head?.def?.returns == ValueType.ENTITY) ACCENT else INK
+    glow(g, p.x, p.y, r, node, sides = spec.sides, startAngle = spec.startAngle, color = color)
+    containerShape(g, p.x, p.y, r, spec, layout.nodeMorph(node), color, t, seed(node).toDouble())
 
-    // Head glyph is always centred now (1.2 — the subject triangle moved outside the circle).
     if (head != null) glyph(g, p.x, p.y, head.id, r * spec.glyphFit, t, seed(node) + 50.0, key = head)
     else label(g, p.x, p.y, "?")
-
-    if (node.needsSubject) drawSubject(g, layout, node, p, r, t)
-  }
-
-  /**
-   * 1.2: a node's subject triangle sits just outside the circle, joined by a short stub. Filled →
-   * a solid triangle holding the selector glyph; empty → a faint ghost triangle that fades in like
-   * a value-slot ghost (the missing-required cue moves to the tree panel, item 2.0).
-   */
-  private fun drawSubject(g: GuiGraphicsExtractor, layout: EditorLayout, node: Node, p: EditorLayout.P, r: Float, t: Float) {
-    val tp = layout.subjectTriPos(node)
-    val rc = layout.pos(layout.root)
-    val triR = EditorLayout.TRI_NODE
-    val filled = node.triangle
-    // 2b: the subject lives off the mandala, so it eases/fades on its own — fading out and retracting
-    // into the node as it collapses (show: 1→0), in (0→1) on expand. Position lerps centre↔outside.
-    val prev = alphaMul
-    if (filled != null) {
-      val show = layout.subjectShow(node)
-      if (show < 0.01f) return
-      val sx = lerp(p.x, tp.x, show); val sy = lerp(p.y, tp.y, show)
-      alphaMul = prev * show
-      wire(g, p.x, p.y, sx, sy, rc.x, rc.y, ACCENT, t, false, fadeR = triR, originR = r)
-      glow(g, sx, sy, triR, filled, sides = 3, startAngle = TRI_START, color = ACCENT) // subject triangle: its own element
-      zappyTriangle(g, sx, sy, triR, 0f, ACCENT, t, seed(node) + 3.0)
-      glyph(g, sx, sy, filled.id, triR * TRI_GLYPH_FIT, t, seed(node) + 70.0, key = filled)
-      alphaMul = prev
-    } else {
-      val appear = layout.subjectGhostAppear(node)
-      if (appear < 0.01f) return
-      val sx = lerp(p.x, tp.x, appear); val sy = lerp(p.y, tp.y, appear)
-      alphaMul = prev * appear
-      wire(g, p.x, p.y, sx, sy, rc.x, rc.y, GHOST, t, false, fadeR = triR, originR = r)
-      zappyTriangle(g, sx, sy, triR, 0f, GHOST, t, seed(node) + 3.0)
-      alphaMul = prev
-    }
   }
 
   /**
@@ -690,33 +639,7 @@ object EditorRenderer {
       val th = tok.head
       if (th != null) glyph(g, tp.x, tp.y, th.id, EditorLayout.NUM_DIGIT_R, t, seed(tok) + 50.0, key = th)
       else label(g, tp.x, tp.y, "?")
-      if (tok.needsSubject) drawTokenSubject(g, layout, node, tok, i, tp, t)
       alphaMul = prev
-    }
-  }
-
-  /** An accessor condition token's subject: a small triangle just outside the circle (position owned by
-   *  [EditorLayout.tokenSubjectPos] so hit-testing matches), joined by a short stub (filled → glyph;
-   *  empty → faint ghost). */
-  private fun drawTokenSubject(
-      g: GuiGraphicsExtractor,
-      layout: EditorLayout,
-      ifNode: ConditionNode,
-      tok: Node,
-      i: Int,
-      tp: EditorLayout.P,
-      t: Float,
-  ) {
-    val sp = layout.tokenSubjectPos(ifNode, i)
-    val triR = EditorLayout.TRI_NODE * 0.55f
-    val rc = layout.pos(layout.root)
-    val filled = tok.triangle
-    if (filled != null) {
-      wire(g, tp.x, tp.y, sp.x, sp.y, rc.x, rc.y, ACCENT, t, false, fadeR = triR, originR = EditorLayout.NUM_DIGIT_R)
-      zappyTriangle(g, sp.x, sp.y, triR, 0f, ACCENT, t, seed(tok) + 3.0)
-      glyph(g, sp.x, sp.y, filled.id, triR * TRI_GLYPH_FIT, t, seed(tok) + 70.0, key = filled)
-    } else {
-      zappyTriangle(g, sp.x, sp.y, triR, 0f, GHOST, t, seed(tok) + 3.0)
     }
   }
 
@@ -1008,24 +931,25 @@ object EditorRenderer {
     }
   }
 
-  /** Equilateral triangle (circumradius [r], [rotation] rad) as a closed zappy loop in its own [color]. */
-  private fun zappyTriangle(
-      g: GuiGraphicsExtractor, cx: Float, cy: Float, r: Float, rotation: Float, color: Int, t: Float, seed: Double,
-  ) = zappyPolygon(
-      g, cx, cy, r, 3, rotation, (PI / 2.0).toFloat(), color, t, seed,
-      TRI_W_OUTER, TRI_W_INNER, TRI_VARIANCE, TRI_KINK)
-
   /**
-   * 1.6: the single-glyph container's shape, by structural role. An accessor (reads a property from a
-   * subject) is a pointy-top **hexagon** (vertices top & bottom → flat vertical left/right edges); an
-   * operator (transforms value inputs) is a **rhombus**. A future glyph just supplies its own
-   * ([sides], [startAngle]) here and the canonical draw + ghost morph follow automatically.
+   * 1.6: the single-glyph container's shape, by structural role. An entity value is a **triangle**; an
+   * accessor (reads a property from an ENTITY input) a pointy-top **hexagon**; an operator (transforms
+   * value inputs) a **rhombus**. A future glyph just supplies its own ([sides], [startAngle]) here and
+   * the canonical draw + ghost morph follow automatically.
    */
   private data class ContainerSpec(val sides: Int, val startAngle: Float, val glyphFit: Float)
 
-  private fun containerSpec(node: Node): ContainerSpec =
-      if (node.needsSubject) ContainerSpec(6, (-PI / 2.0).toFloat(), HEX_GLYPH_FIT)
-      else ContainerSpec(4, (-PI / 2.0).toFloat(), RHOMBUS_GLYPH_FIT)
+  // Shape by structural role: an entity value is a triangle; an accessor (reads a property from an
+  // ENTITY input) a hexagon; any other value glyph (operator) a rhombus.
+  private fun containerSpec(node: Node): ContainerSpec {
+    val def = node.head?.def
+    return when {
+      def?.returns == ValueType.ENTITY -> ContainerSpec(3, TRI_START, TRI_GLYPH_FIT)
+      def?.inputs?.any { it.type == ValueType.ENTITY } == true ->
+          ContainerSpec(6, (-PI / 2.0).toFloat(), HEX_GLYPH_FIT)
+      else -> ContainerSpec(4, (-PI / 2.0).toFloat(), RHOMBUS_GLYPH_FIT)
+    }
+  }
 
   /**
    * Draw a single-glyph container, morphing the ghost **circle** into the [spec] polygon by [morph]

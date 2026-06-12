@@ -16,9 +16,10 @@ A spell is a **tree** of nodes.
   optionally interleaved with `timer` glyphs that delay the following effects by
   their `ticks` argument (drag-reorder sets where a delay falls). The root has **no
   target** of its own: targeting is per-effect (1.1).
-- **Regular node** — a single circle holding one expression: one *head* glyph,
-  plus an optional **subject triangle** (accessors only) drawn *outside* the
-  circle (§8b).
+- **Regular node** — one *head* glyph holding one expression. Its shape signals its
+  role (§8b): an ENTITY value is a triangle, an accessor a hexagon, an operator a
+  rhombus. An accessor's entity is an ordinary `ENTITY` input child (no special
+  "subject" — entities compose like any other value).
 - **Number circle** — an ordered sequence of digit/sign/point glyphs, folded to
   one numeric literal (§6).
 
@@ -52,13 +53,14 @@ the root inner circle (effects) and a number circle (digits).
 - **Effect glyphs** (`effect_heal`, `effect_ignite`, …) — independently
   applicable actions, only in the root inner ordered list. Input slot 0 is the
   `ENTITY` target; order is application order.
-- **Selectors** (`self`, `single`, `area`) — `ENTITY`-valued value glyphs that
-  fill an effect's (or accessor's) target slot. `area` carries a radius input.
-  Rendered as triangles (§8b).
-- **Accessors** (`get_entity_xyz`, `get_entity_health`, `get_entity_max_health`,
-  `get_entity_view_direction`) — selector-as-head: the head reads one property and
-  carries the return type; the node's **subject triangle** supplies the entity
-  (`self`/`single`). There is no `get` companion glyph.
+- **Selectors** (`self`, `area`, `get_raycast_entity`) — `ENTITY`-valued value glyphs that
+  fill an effect's (or accessor's) target slot. `area` carries radius + center inputs;
+  `get_raycast_entity` carries origin + direction. Rendered as triangles (§8b).
+- **Accessors** (`get_entity_feet`, `get_entity_health`, `get_entity_max_health`,
+  `get_entity_view_direction`) — a head that reads one property and carries the return
+  type; its single `ENTITY` input is the entity read from (any ENTITY value — `self` or
+  `get_raycast_entity`), an ordinary child node. There is no `get` companion glyph and no
+  "subject" concept.
 - **Arithmetic** (`plus`/`minus`/`mul`/`div`) — polymorphic; `plus`/`minus`
   combine two same-typed operands, `mul`/`div` scale a vec3 by a number. Result
   type inferred from operands.
@@ -174,11 +176,12 @@ committed stroke's code (logger `LetheGlyphForm`) for authoring.
 **Render rule: an `ENTITY`-typed value is a triangle; everything else is a
 circle** (1.2).
 
-- An empty `ENTITY` slot → a ghost **triangle**; a placed selector
-  (`self`/`single`/`area`) → a triangle holding the glyph (`area`'s radius hangs
-  off as a normal child circle).
-- An accessor's **subject triangle** sits just outside the node's circle, in the
-  outward direction, joined by a short stub.
+- Every empty slot → a ghost **circle**; the node that fills it morphs the circle
+  into its role shape (`nodeMorph`). A placed entity value (`self`/`area`/
+  `get_raycast_entity`) → a **triangle** holding the glyph (`area`'s radius/center and
+  `get_raycast_entity`'s origin/direction hang off as normal child nodes).
+- An accessor's entity is just one of its child nodes (an `ENTITY` input), laid out
+  in the mandala fan like any other argument.
 - Effect glyphs sit on a ring inside the root inner circle, clockwise from top,
   rotated to face centre. A `NumberNode`'s digits sit on their own ring, upright.
   A lone head glyph is centred.
@@ -210,7 +213,7 @@ glyph-stroke authoring.
 | Primitive | How |
 |---|---|
 | circle / inner / outer ring | smooth low-frequency radial wobble (`wobblyArcPts`), thin double-line |
-| triangle (ENTITY slot / accessor subject) | closed 3-pt zappy loop in its own colour; faint ghost when empty |
+| triangle (ENTITY value node) | closed 3-pt zappy loop in its own colour, morphed from the ghost circle |
 | glyph | form polyline → `makeZappy` → double-line + corner `drawSpot`s |
 | wire | **quadratic** bézier centre→centre, bowed perpendicular ∝ angular separation about the root (3b), **dashed**, alpha fading within each end's circumradius (`dashFade`); wobbles only while a node is dragged |
 | collapse badge (2b) | rotating filled squares orbiting a collapsed node/effect, one per hidden depth |
@@ -332,7 +335,7 @@ ignite; written to the held focus, fires on use.
 ```
 (spell
   (effect_teleport self
-    (plus (get_entity_xyz self)
+    (plus (get_entity_feet self)
           (mul (number val_1 val_0) (get_entity_view_direction self)))))
 ```
 

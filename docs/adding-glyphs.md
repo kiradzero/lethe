@@ -64,7 +64,7 @@ model pushes back.
 
 ### Glyph 1 — `get_entity_eyes` (eye-position accessor)
 
-A plain subject accessor, shaped exactly like `get_entity_xyz` but reading eye height — so the
+A plain subject accessor, shaped exactly like `get_entity_feet` but reading eye height — so the
 ray starts at the crosshair, not the feet.
 
 - **GlyphDef** — `id("get_entity_eyes")`, `TECHNICAL`/`VALUE`, `returns = VEC3`,

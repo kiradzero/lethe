@@ -115,7 +115,7 @@ object DevCommands {
     run { // bound source then deleted → GambitDangling on the gambit
       val root = RootNode()
       val heal = root.addEffect("effect_heal"); heal.input(0).drop("self")
-      val source = heal.input(1).drop("get_entity_health").setSubject("self")
+      val source = heal.input(1).drop("get_entity_health").also { it.input(0).drop("self") }
       val dmg = root.addEffect("effect_damage"); dmg.input(0).drop("self")
       val gb = dmg.input(1).dropGambit(source)
       root.detach(source) // source removed; gb.source now dangles
@@ -126,8 +126,8 @@ object DevCommands {
       val root = RootNode()
       val heal = root.addEffect("effect_heal"); heal.input(0).drop("self")
       val cond = heal.input(1).drop("if_else").input(0).dropCondition()
-      cond.addToken("get_entity_health").setSubject("self"); cond.addToken("lt"); cond.addToken("val_6")
-      val source = cond.thenSlot.drop("get_entity_health").setSubject("self")
+      cond.addToken("get_entity_health").input(0).drop("self"); cond.addToken("lt"); cond.addToken("val_6")
+      val source = cond.thenSlot.drop("get_entity_health").also { it.input(0).drop("self") }
       cond.elseSlot.dropNumber("val_0")
       val dmg = root.addEffect("effect_damage"); dmg.input(0).drop("self")
       dmg.input(1).dropGambit(source)
@@ -213,7 +213,7 @@ object DevCommands {
                       RootNode().apply {
                         val heal = addEffect("effect_heal")
                         heal.input(0).drop("self")
-                        heal.input(1).drop("get_entity_xyz").setSubject("self")
+                        heal.input(1).drop("get_entity_feet").input(0).drop("self")
                       },
               )
           for ((label, tree) in diagCases) {
@@ -221,7 +221,7 @@ object DevCommands {
             text(label) { color = YELLOW }
             newLine()
             text(
-                "  ready=${d.ready} empties=${d.emptySlots.size} missingSubjects=${d.missingSubjects.size}"
+                "  ready=${d.ready} empties=${d.emptySlots.size}"
             )
             newLine()
             if (d.errors.isNotEmpty()) {
@@ -266,7 +266,7 @@ object DevCommands {
           val mismRoot = RootNode()
           val h0 = mismRoot.addEffect("effect_heal")
           h0.input(0).drop("self")
-          val badMag = h0.input(1).drop("get_entity_xyz").setSubject("self") // vec3 in NUMBER slot
+          val badMag = h0.input(1).drop("get_entity_feet").also { it.input(0).drop("self") } // vec3 in NUMBER slot
           val h1 = mismRoot.addEffect("effect_heal") // identical effect, magnitude left empty
           h1.input(0).drop("self")
           val dd = mismRoot.validate()
@@ -480,10 +480,10 @@ object DevCommands {
         val tp = addEffect("effect_teleport")
         tp.input(0).drop("self")
         val plus = tp.input(1).drop("plus")
-        plus.input(0).drop("get_entity_xyz").setSubject("self")
+        plus.input(0).drop("get_entity_feet").input(0).drop("self")
         val mul = plus.input(1).drop("mul")
         mul.input(0).dropNumber("val_1", "val_0")
-        mul.input(1).drop("get_entity_view_direction").setSubject("self")
+        mul.input(1).drop("get_entity_view_direction").input(0).drop("self")
       }
     }
     val sres = SpellLayout.compute(stress, 0f, 0f, ringAngles(stress))
@@ -516,18 +516,19 @@ object DevCommands {
     val battery =
         listOf(
             "heal self 5" to "(spell (effect_heal self (number val_5)))",
-            "damage look 10" to "(spell (effect_damage single (number val_1 val_0)))",
-            "AoE damage r5 m8" to "(spell (effect_damage (area (number val_5)) (number val_8)))",
+            "damage look 10" to "(spell (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)))",
+            "AoE damage r5 m8" to
+                "(spell (effect_damage (area (number val_5) (get_entity_feet self)) (number val_8)))",
             "AoE damage r15 m8" to
-                "(spell (effect_damage (area (number val_1 val_5)) (number val_8)))",
+                "(spell (effect_damage (area (number val_1 val_5) (get_entity_feet self)) (number val_8)))",
             "heal self (maxHP-HP)" to
                 "(spell (effect_heal self (minus (get_entity_max_health self) (get_entity_health self))))",
             "teleport ahead 10" to
-                "(spell (effect_teleport self (plus (get_entity_xyz self) (mul (number val_1 val_0) (get_entity_view_direction self)))))",
+                "(spell (effect_teleport self (plus (get_entity_feet self) (mul (number val_1 val_0) (get_entity_view_direction self)))))",
             "damage look 10 @night" to
-                "(spell (effect_damage single (number val_1 val_0)) (if_night))",
+                "(spell (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)) (if_night))",
             "heal5 + damage10" to
-                "(spell (effect_heal self (number val_5)) (effect_damage single (number val_1 val_0)))",
+                "(spell (effect_heal self (number val_5)) (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)))",
         )
 
     val msg =

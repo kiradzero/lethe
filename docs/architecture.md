@@ -11,9 +11,13 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
 `GlyphRegistry` is the v1 dictionary. `GlyphDef.xi`: EFFECT=base weight, CONDITION=selectivity
 (sel_c), TECHNICAL=0. Editor metadata: `inputs` (typed sprouted slots — an **effect's slot 0 is its
 `ENTITY` target**, 1.1), `returns`, `commutative`, `subject`. No `get`/companion and **no TARGET
-role**: accessors are standalone selector-as-head, named by domain convention
-(`get_entity_xyz`/`get_entity_health`/`get_entity_view_direction`); selectors `self`/`single`/`area`
-are ENTITY-valued value glyphs. `ValueType` += STRING/NBT/INVENTORY/LIST; `ShapeClass`/
+role** and **no `subject` concept** — an accessor is a head with an `ENTITY` input like any other
+glyph: accessors are standalone selector-as-head, named by domain convention
+(`get_entity_feet`/`get_entity_health`/`get_entity_view_direction`); ENTITY-valued value glyphs
+`self` (caster), `area` (radius + center), and `get_raycast_entity` (origin + direction). An
+accessor's subject is any ENTITY expr, so `get_entity_health(get_raycast_entity(…))` reads a
+ray-hit entity. `make_vec3`/`vec_x`/`vec_y`/`vec_z`/`vec_one` build VEC3s; `get_ray_facing` is the
+hit block's face normal. `ValueType` += STRING/NBT/INVENTORY/LIST; `ShapeClass`/
 `ValueType.shapeClass()` kept as latent data — data-type now renders on the **edge**
 (`client/editor/TypePalette` hue + mana flow), not as a shape.
 
@@ -35,7 +39,7 @@ conditions)` where `Step = Effect(CompiledEffect) | Delay(ticks:Expr)` — the i
 cast order, so a `Delay` (the `timer` glyph) sits exactly between the effects it separates.
 `CompiledSigil.effects` is a computed getter (effects only) so metrics/describe/drift read it;
 **delays are uncounted in ξ/μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args, conditions)`
-— each effect owns its target (an `Expr.Targets` selector, **set-valued**: self/single/area). `Num`
+— each effect owns its target (set-valued ENTITY expr: `Expr.Targets` self/area, or `Expr.RayEntity`). `Num`
 literals are folded from a `number(val_…)` digit sequence (3.0). Arithmetic polymorphic (vec3
 inferred). `SigilRuntime` evals per cast.
 
@@ -145,9 +149,9 @@ and `font`/size are set by MC after construction:
   slow drag at the midpoint doesn't thrash. An empty same-typed slot is a valid target. The flat-list
   reorders (effect ring / number digits / condition tokens) stay the Screen's `Reorder` path.
 - `EditorRenderer` — two-pass (wires *below*, then shapes/glyphs; every primitive a zappy
-  double-line). **Shape = structural role (1.6):** ENTITY = triangle (selector/subject, drawn
-  *outside* the node); single-glyph operator = rhombus; accessor = hexagon; root + `NumberNode` =
-  circle; empty ENTITY slot = ghost triangle. Wires centre→centre, **dashed + circumradius-fade**
+  double-line). **Shape = structural role (1.6), morphed out of the ghost circle** (`containerSpec`/
+  `nodeMorph`): ENTITY value = triangle; accessor (has an ENTITY input) = hexagon; other single-glyph
+  operator = rhombus; root + `NumberNode` = circle; every empty slot = ghost circle. Wires centre→centre, **dashed + circumradius-fade**
   (`dashFade`), bowed ∝ angular separation, **hued by value type + mana-flow motes** (`TypePalette`,
   `connectAndRecurse`/`motes`). Collapsed (2b) = rotating badge per hidden depth; `overlayLine` =
   comment/leader; formless glyph = text label; validation tint. **Selection/hover (subtask 2):** `glow`
@@ -164,7 +168,7 @@ and `font`/size are set by MC after construction:
 - `SpellLayout` (MAIN set) — pure radial mandala `graph → form` (argument subtrees only, adaptive
   ring radius → no overlap; root+effects fixed); `isCollapsed` predicate (2b); `/lethe layouttest`.
 - `EditorLayout` — **eases** toward `SpellLayout` each `tick` (no dragging; `K=32`, `CELL=6.25`);
-  `effectAnchor`/`subjectTriPos`/`dropTargetAt`; appear/fade + collapse-retract; `rotation` = only
+  `effectAnchor`/`dropTargetAt`; appear/fade + collapse-retract; `rotation` = only
   manual override.
 - `TypePalette` (type→hue), `EditorPrefs` (fold/width persist), `Camera` (scroll=zoom@cursor,
   MMB=pan), `GridRenderer`, `DropTarget` (incl. `NumberCircle`), `shortId` (in `EditorText.kt`).

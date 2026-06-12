@@ -13,11 +13,13 @@ import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.monster.Monster
+import net.minecraft.world.entity.projectile.ProjectileUtil
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.phys.AABB
+import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import kotlin.math.abs
@@ -118,17 +120,16 @@ object SigilRuntime {
   }
 
   // ── Target resolution ────────────────────────────────────────────────────
-  // Entity exprs are set-valued: self → [caster], single → 0..1, area → entities in range.
+  // Entity exprs are set-valued: self → [caster], get_raycast_entity → 0..1, area → entities in range.
 
   private fun evalEntities(expr: Expr, ctx: SpellContext): List<LivingEntity> =
       when (expr) {
         is Expr.Targets ->
             when (expr.kind) {
               Expr.TargetKind.SELF -> listOf(ctx.caster)
-              Expr.TargetKind.LOOK -> listOfNotNull(lookTarget(ctx))
               Expr.TargetKind.AREA -> {
                 val r = (expr.radius?.let { evalNumber(it, ctx) } ?: 0.0).coerceIn(1.0, 32.0)
-                val pos = ctx.caster.position()
+                val pos = expr.center?.let { evalVec3(it, ctx) } ?: ctx.caster.position()
                 ctx.level.getEntitiesOfClass(
                     LivingEntity::class.java,
                     AABB(pos.x - r, pos.y - r, pos.z - r, pos.x + r, pos.y + r, pos.z + r),
@@ -137,6 +138,7 @@ object SigilRuntime {
                 }
               }
             }
+        is Expr.RayEntity -> listOfNotNull(rayEntity(expr.origin, expr.direction, ctx))
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalEntities(expr.then, ctx)
             else evalEntities(expr.otherwise, ctx)
@@ -145,26 +147,17 @@ object SigilRuntime {
         else -> emptyList()
       }
 
-  // Finds the closest entity within 8 blocks that is ≈within 14° of the caster's look direction.
-  private fun lookTarget(ctx: SpellContext): LivingEntity? {
-    val eye = ctx.caster.eyePosition
-    val look = ctx.caster.lookAngle
-    val pos = ctx.caster.position()
-    val candidates =
-        ctx.level.getEntitiesOfClass(
-            LivingEntity::class.java,
-            AABB(pos.x - 8, pos.y - 8, pos.z - 8, pos.x + 8, pos.y + 8, pos.z + 8),
-        ) {
-          it !== ctx.caster
-        }
-
-    return candidates
-        .filter { entity ->
-          val center = entity.position().add(0.0, entity.bbHeight / 2.0, 0.0)
-          val dir = center.subtract(eye)
-          dir.length() <= 8.0 && look.dot(dir.normalize()) > 0.97
-        }
-        .minByOrNull { it.distanceToSqr(eye) }
+  // Ray-casts from origin along direction and returns the first living entity hit. The ray is clipped
+  // at the first solid block (rayHit), so you can't target an entity through a wall.
+  private fun rayEntity(origin: Expr, direction: Expr, ctx: SpellContext): LivingEntity? {
+    val from = evalVec3(origin, ctx)
+    val end = rayHit(origin, direction, ctx).location // block hit, or the ray end on a miss
+    val box = AABB(from, end).inflate(1.0)
+    val hit =
+        ProjectileUtil.getEntityHitResult(ctx.level, ctx.caster, from, end, box, {
+          it !== ctx.caster && it is LivingEntity
+        }, 0.0f)
+    return hit?.entity as? LivingEntity
   }
 
   // ── Conditions ───────────────────────────────────────────────────────────
@@ -297,7 +290,10 @@ object SigilRuntime {
           }
         }
         is Expr.RayBlock -> 0.0 // unreachable: compiler types these as VEC3
-        is Expr.Targets -> 0.0 // unreachable: compiler types these as ENTITY
+        is Expr.RayFacing -> 0.0 // unreachable: compiler types these as VEC3
+        is Expr.MakeVec3 -> 0.0 // unreachable: compiler types these as VEC3
+        is Expr.Targets,
+        is Expr.RayEntity -> 0.0 // unreachable: compiler types these as ENTITY
         is Expr.Compare -> 0.0 // unreachable: compiler types these as BOOL
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalNumber(expr.then, ctx)
@@ -330,6 +326,9 @@ object SigilRuntime {
         is Expr.Arith,
         is Expr.Read,
         is Expr.RayBlock,
+        is Expr.RayFacing,
+        is Expr.RayEntity,
+        is Expr.MakeVec3,
         is Expr.Length,
         is Expr.Targets -> false // unreachable: compiler types these as non-BOOL
       }
@@ -359,23 +358,19 @@ object SigilRuntime {
               }
             }
         is Expr.RayBlock -> {
-          val origin = evalVec3(expr.origin, ctx)
-          val end = origin.add(evalVec3(expr.direction, ctx).normalize().scale(RAY_BLOCK_REACH))
-          val hit =
-              ctx.level.clip(
-                  ClipContext(
-                      origin,
-                      end,
-                      ClipContext.Block.OUTLINE,
-                      ClipContext.Fluid.NONE,
-                      ctx.caster,
-                  )
-              )
+          val hit = rayHit(expr.origin, expr.direction, ctx)
           if (hit.type == HitResult.Type.BLOCK) hit.blockPos.center else Vec3.ZERO
         }
+        is Expr.RayFacing -> {
+          val hit = rayHit(expr.origin, expr.direction, ctx)
+          if (hit.type == HitResult.Type.BLOCK) hit.direction.unitVec3 else Vec3.ZERO
+        }
+        is Expr.MakeVec3 ->
+            Vec3(evalNumber(expr.x, ctx), evalNumber(expr.y, ctx), evalNumber(expr.z, ctx))
         is Expr.Num -> Vec3.ZERO // unreachable: a bare number is never typed VEC3
         is Expr.Length -> Vec3.ZERO // unreachable: compiler types this as NUMBER
-        is Expr.Targets -> Vec3.ZERO // unreachable: compiler types these as ENTITY
+        is Expr.Targets,
+        is Expr.RayEntity -> Vec3.ZERO // unreachable: compiler types these as ENTITY
         is Expr.Compare -> Vec3.ZERO // unreachable: compiler types these as BOOL
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalVec3(expr.then, ctx)
@@ -384,11 +379,17 @@ object SigilRuntime {
         is Expr.Skip -> throw SkipEffect
       }
 
-  private fun subject(s: Expr.Subject, ctx: SpellContext): LivingEntity? =
-      when (s) {
-        Expr.Subject.CASTER -> ctx.caster
-        Expr.Subject.LOOK -> lookTarget(ctx)
-      }
+  // Shared clip for the raycast accessors: from the evaluated origin along the normalized direction,
+  // out to RAY_BLOCK_REACH. Callers read .blockPos / .direction off the result.
+  private fun rayHit(origin: Expr, direction: Expr, ctx: SpellContext): BlockHitResult {
+    val from = evalVec3(origin, ctx)
+    val to = from.add(evalVec3(direction, ctx).normalize().scale(RAY_BLOCK_REACH))
+    return ctx.level.clip(
+        ClipContext(from, to, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, ctx.caster))
+  }
+
+  // An accessor's subject is any ENTITY expr; we read the first entity it yields (null if empty).
+  private fun subject(s: Expr, ctx: SpellContext): LivingEntity? = evalEntities(s, ctx).firstOrNull()
 
   // Subtask-1 proof (/lethe gambittest): demonstrates Gambit memoization + snapshot-at-source-time.
   // Binds health(self) and references it through two gambits: read #1, mutate the caster's health by
@@ -396,7 +397,9 @@ object SigilRuntime {
   // cached; a direct (non-gambit) Read after the mutation sees the new value. Health is restored.
   fun gambitProof(ctx: SpellContext): String {
     val id = BindingId(0)
-    val healthBinding = Expr.Read(Expr.Property.HEALTH, Expr.Subject.CASTER, ValueType.NUMBER)
+    val healthBinding =
+        Expr.Read(
+            Expr.Property.HEALTH, Expr.Targets(Expr.TargetKind.SELF), ValueType.NUMBER)
     val g = Expr.Gambit(id, ValueType.NUMBER)
     val c = ctx.copy(bindings = mapOf(id to healthBinding))
 

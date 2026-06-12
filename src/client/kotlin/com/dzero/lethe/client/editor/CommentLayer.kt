@@ -218,7 +218,7 @@ class CommentLayer(
   fun prune() {
     if (comments.isEmpty()) return
     val live = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
-    layoutSupplier().allNodes().forEach { n -> live.add(n); n.triangle?.let { live.add(it) } }
+    layoutSupplier().allNodes().forEach { n -> live.add(n) }
     tree.glyphs.forEach { live.add(it) }
     comments.keys.retainAll(live)
     if (focused?.let { it.target !in live } == true) focused = null

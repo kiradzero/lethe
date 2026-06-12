@@ -41,12 +41,12 @@ class TreeController(
   private var resizingTree = false
 
   /** One flattened tree entry; [target] is a GlyphInstance (effect/subject) or a Node. [owner] is the
-   *  node a subject triangle hangs off (for positioning it), null otherwise. */
+   *  node this entry hangs off, null otherwise. */
   private class TreeEntry(val target: Any, val owner: Node?, val depth: Int, val hasChildren: Boolean, val collapsed: Boolean, val label: String)
 
   /** Flatten the spell into indented entries: root is excluded, so effects are the top level. A node's
-   *  children are its filled input-slot nodes **plus its subject triangle**, so accessor subjects
-   *  (e.g. `get_entity_view_direction`'s `self`) show up too. */
+   *  children are its filled input-slot nodes (an accessor's `ENTITY` input — e.g.
+   *  `get_entity_view_direction`'s `self` — shows up as a normal child). */
   private fun buildTree(): List<TreeEntry> {
     val out = mutableListOf<TreeEntry>()
     tree.glyphs.forEach { emitEntry(out, it, null, 0) }
@@ -62,11 +62,11 @@ class TreeController(
     kids.forEach { emitEntry(out, it, parent, depth + 1) }
   }
 
-  /** Tree children of an entry: its filled input-slot nodes, plus a node's subject glyph. */
+  /** Tree children of an entry: its filled input-slot nodes (an accessor's ENTITY input among them). */
   fun childTargets(target: Any): List<Any> = when (target) {
     // A node's tree children are its own slots' children (a ConditionNode's then/else; a NumberNode has
-    // none — its digits, like a condition's tokens, aren't tree rows) plus its subject triangle.
-    is Node -> target.slots().mapNotNull { it.child } + listOfNotNull(target.triangle)
+    // none — its digits, like a condition's tokens, aren't tree rows).
+    is Node -> target.slots().mapNotNull { it.child }
     is GlyphInstance -> target.inputs.mapNotNull { it.child }
     else -> emptyList()
   }
@@ -106,11 +106,9 @@ class TreeController(
     else -> emptyList()
   }
 
-  /** A row's own error: a typed error on it, a missing required subject, or an empty input slot. */
+  /** A row's own error: a typed error on it, or an empty input slot. */
   private fun directlyErrored(target: Any, typed: Set<Any>): Boolean =
-      target in typed ||
-          (target is Node && target in diag.missingSubjects) ||
-          slotsOfTarget(target).any { it in diag.emptySlots }
+      target in typed || slotsOfTarget(target).any { it in diag.emptySlots }
 
   /** A row reds when it errors directly, or — while collapsed — when any hidden descendant does. */
   private fun rowErrored(target: Any, collapsed: Boolean, typed: Set<Any>): Boolean =
@@ -120,11 +118,11 @@ class TreeController(
   private fun subtreeErrored(target: Any, typed: Set<Any>): Boolean =
       directlyErrored(target, typed) || childTargets(target).any { subtreeErrored(it, typed) }
 
-  /** Canvas position of a tree entry: an effect's ring anchor, a subject triangle, or a node's centre. */
+  /** Canvas position of a tree entry: an effect's ring anchor or a node's centre. */
   private fun treeTargetPos(entry: TreeEntry): EditorLayout.P? = when (val target = entry.target) {
     is GlyphInstance -> {
       val i = tree.glyphs.indexOf(target)
-      if (i >= 0) layout.effectAnchor(tree, layout.pos(tree), i) else entry.owner?.let { layout.subjectTriPos(it) }
+      if (i >= 0) layout.effectAnchor(tree, layout.pos(tree), i) else null
     }
     is Node -> layout.pos(target)
     else -> null
@@ -136,7 +134,6 @@ class TreeController(
       is GlyphHit.EffectGlyph -> return tree.glyphs.getOrNull(hit.index)
       is GlyphHit.NumberDigit -> return hit.node // a digit selects its number circle in the tree
       is GlyphHit.NodeHead -> return hit.node
-      is GlyphHit.NodeSubject -> return hit.node.triangle // select the subject entry itself
       is GlyphHit.NodeToken -> return hit.node.tokens.getOrNull(hit.index) // the condition token Node
       is GlyphHit.GapGlyph -> return null
       null -> {}

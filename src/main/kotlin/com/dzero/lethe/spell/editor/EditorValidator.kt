@@ -10,7 +10,7 @@ import java.util.IdentityHashMap
 /**
  * Live validation of the editor tree (M5.3.5, docs/spell-editor.md §5).
  *
- * Inline-marker data ([emptySlots], [missingSubjects]) is read straight off the model — the editor
+ * Inline-marker data ([emptySlots]) is read straight off the model — the editor
  * knows its own holes by identity. [errors] and [ready] come from the reused compiler: the tree is
  * lowered leniently (holes for empties) then compiled, so structural incompleteness *and* type
  * errors (including polymorphic arithmetic, where `slot.type` is not authoritative) flow through
@@ -23,7 +23,6 @@ import java.util.IdentityHashMap
  */
 class EditorDiagnostics(
     val emptySlots: Set<Slot>,
-    val missingSubjects: Set<Node>,
     val errors: List<CompileError>,
     val errorsByOrigin: Map<EditorOrigin, List<CompileError>>,
     val unanchoredErrors: List<CompileError>,
@@ -35,12 +34,8 @@ class EditorDiagnostics(
 
 fun RootNode.validate(): EditorDiagnostics {
   val empties: MutableSet<Slot> = Collections.newSetFromMap(IdentityHashMap())
-  val subjects: MutableSet<Node> = Collections.newSetFromMap(IdentityHashMap())
 
-  walk(this) { node ->
-    node.slots().forEach { if (!it.filled) empties += it }
-    if (node.needsSubject && node.triangle == null) subjects += node
-  }
+  walk(this) { node -> node.slots().forEach { if (!it.filled) empties += it } }
 
   val lowered = toValidationNodeTraced()
   val errorOrigins = IdentityHashMap<CompileError, SigilNode>()
@@ -79,7 +74,6 @@ fun RootNode.validate(): EditorDiagnostics {
 
   return EditorDiagnostics(
       empties,
-      subjects,
       errors + extraErrors,
       byOrigin,
       unanchored,
@@ -99,7 +93,6 @@ private fun redirectConditionOrigin(origin: EditorOrigin, condOwner: Map<Node, C
   val node =
       when (origin) {
         is EditorOrigin.OfNode -> origin.node
-        is EditorOrigin.OfSubject -> origin.owner
         else -> return origin
       }
   return condOwner[node]?.let { EditorOrigin.OfNode(it) } ?: origin

@@ -22,14 +22,6 @@ sealed interface DropTarget {
     override val acceptedRoles = setOf(GlyphRole.EFFECT)
   }
 
-  /**
-   * A node's subject triangle: exactly one entity-selector glyph (self/single), centered & fixed;
-   * replaces any existing. Selectors are now VALUE/ENTITY glyphs (1.1, the TARGET role is gone).
-   */
-  data class Triangle(val owner: Node) : DropTarget {
-    override val acceptedRoles = setOf(GlyphRole.VALUE)
-  }
-
   /** Root gap: the embed meta-glyph + activation glyph (`RootNode.setEmbed`). */
   data class Gap(val root: RootNode) : DropTarget {
     override val acceptedRoles = setOf(GlyphRole.META)
@@ -77,9 +69,6 @@ sealed interface GlyphHit {
 
   /** A single digit/sign/point glyph in a number circle → remove digit [index] from [node] (3.0). */
   data class NumberDigit(val node: NumberNode, val index: Int) : GlyphHit
-
-  /** A regular node's subject (triangle) glyph → clear that node's `triangle`. */
-  data class NodeSubject(val node: Node) : GlyphHit
 
   /** A condition token in an if_else circle → remove token [index] from [node] (per-glyph delete). */
   data class NodeToken(val node: ConditionNode, val index: Int) : GlyphHit

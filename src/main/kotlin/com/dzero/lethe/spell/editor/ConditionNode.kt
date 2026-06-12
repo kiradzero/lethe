@@ -11,7 +11,7 @@ import com.dzero.lethe.spell.glyph.ValueType
  * (value token(s), one comparator, digit tokens) edited exactly like number digits — even ring
  * distribution, drag to reorder, per-glyph delete, no outlines. The list folds by position to
  * `(op A B)` (see EditorSerializer): the value token(s) before the comparator are operand A, those
- * after are B; an accessor token keeps its subject sprouting outside via the normal [Node.triangle]
+ * after are B; an accessor token sprouts its ENTITY input outside via the normal operand-slot
  * machinery; a number operand is a run of inline digit tokens. A comparator's own declared slots are
  * inert here — operands are sibling tokens.
  */
@@ -45,13 +45,10 @@ class ConditionNode : Node(null) {
    * their own value inputs, which sprout outside the ring as ordinary mandala children. Distinct from
    * [slots] (the then/else branches) and **unconditional** (an operand is not a branch). Comparator
    * tokens are excluded — their declared slots are inert here, operands are sibling tokens — and
-   * digit/accessor tokens contribute none (no value inputs; an accessor's entity is its subject).
+   * a digit token contributes none (no value inputs); an accessor token contributes its ENTITY input.
    */
   fun operandSlots(): List<Pair<Int, Slot>> =
       tokens.flatMapIndexed { i, tok ->
         if (isComparatorGlyph(tok.head?.id)) emptyList() else tok.slots().map { i to it }
       }
-
-  override val needsSubject: Boolean
-    get() = false
 }

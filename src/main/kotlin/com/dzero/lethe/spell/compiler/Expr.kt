@@ -56,9 +56,12 @@ sealed class Expr {
   data class If(val cond: Expr, val then: Expr, val otherwise: Expr, override val type: ValueType) :
       Expr()
 
-  /** Reads a property of [subject]; [type] mirrors the selector glyph's return type. */
-  data class Read(val property: Property, val subject: Subject, override val type: ValueType) :
-      Expr()
+  /**
+   * Reads a property of the entity [subject] resolves to (the caster, or a raycast-hit entity);
+   * [type] mirrors the accessor glyph's return type. [subject] is any [ValueType.ENTITY] expr; the
+   * runtime takes the first entity it yields.
+   */
+  data class Read(val property: Property, val subject: Expr, override val type: ValueType) : Expr()
 
   /**
    * The `continue` control-flow sentinel: a bottom-typed ([ValueType.NEVER]) leaf that holds no
@@ -89,18 +92,43 @@ sealed class Expr {
       get() = ValueType.VEC3
   }
 
+  /** Assembles a vector from three scalar components. Always [ValueType.VEC3]. */
+  data class MakeVec3(val x: Expr, val y: Expr, val z: Expr) : Expr() {
+    override val type
+      get() = ValueType.VEC3
+  }
+
+  /**
+   * Ray-casts from [origin] along [direction] and resolves to the unit normal of the hit block's
+   * face (or `Vec3.ZERO` on a miss). Always [ValueType.VEC3].
+   */
+  data class RayFacing(val origin: Expr, val direction: Expr) : Expr() {
+    override val type
+      get() = ValueType.VEC3
+  }
+
+  /**
+   * Ray-casts from [origin] along [direction] and resolves to the first living entity hit (the ray
+   * stops at the first solid block, so you can't target through walls). Always [ValueType.ENTITY],
+   * set-valued 0..1.
+   */
+  data class RayEntity(val origin: Expr, val direction: Expr) : Expr() {
+    override val type
+      get() = ValueType.ENTITY
+  }
+
   /**
    * An entity selector — the target an effect acts on. Always [ValueType.ENTITY] and evaluated
    * set-valued (`self`/`single` → 0..1 entities, `area` → the entities within [radius]).
    */
-  data class Targets(val kind: TargetKind, val radius: Expr? = null) : Expr() {
+  data class Targets(val kind: TargetKind, val radius: Expr? = null, val center: Expr? = null) :
+      Expr() {
     override val type
       get() = ValueType.ENTITY
   }
 
   enum class TargetKind {
     SELF,
-    LOOK,
     AREA,
   }
 
@@ -113,15 +141,6 @@ sealed class Expr {
   }
 
   /**
-   * Resolved from the accessor's subject (triangle) target glyph: `self` → caster, `single` → look
-   * target.
-   */
-  enum class Subject {
-    CASTER,
-    LOOK,
-  }
-
-  /**
    * The compile-time constant this expr folds to, or null if it depends on runtime state / is not
    * scalar.
    */
@@ -130,6 +149,9 @@ sealed class Expr {
         is Num -> value
         is Read -> null
         is RayBlock -> null
+        is RayFacing -> null
+        is RayEntity -> null
+        is MakeVec3 -> null
         is Targets -> null
         is Compare -> null
         is If -> null
@@ -158,10 +180,15 @@ sealed class Expr {
         is Num ->
             if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
         is Arith -> "(${lhs.describe()} ${op.symbol} ${rhs.describe()})"
-        is Read -> "${property.name.lowercase()}(${subject.name.lowercase()})"
+        is Read -> "${property.name.lowercase()}(${subject.describe()})"
         is RayBlock -> "ray_block(${origin.describe()}, ${direction.describe()})"
-        is Targets ->
-            kind.name.lowercase() + (radius?.let { "(${it.describe()})" } ?: "")
+        is RayFacing -> "ray_facing(${origin.describe()}, ${direction.describe()})"
+        is RayEntity -> "ray_entity(${origin.describe()}, ${direction.describe()})"
+        is MakeVec3 -> "vec3(${x.describe()}, ${y.describe()}, ${z.describe()})"
+        is Targets -> {
+          val args = listOfNotNull(radius, center).joinToString(", ") { it.describe() }
+          kind.name.lowercase() + if (args.isEmpty()) "" else "($args)"
+        }
         is Compare -> "(${lhs.describe()} ${op.symbol} ${rhs.describe()})"
         is If -> "if(${cond.describe()}, ${then.describe()}, ${otherwise.describe()})"
         is Skip -> "continue"

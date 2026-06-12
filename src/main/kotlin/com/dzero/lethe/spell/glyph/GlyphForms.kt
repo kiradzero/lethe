@@ -12,7 +12,7 @@ package com.dzero.lethe.spell.glyph
 object GlyphForms {
   private val forms: Map<String, GlyphForm> =
       mapOf(
-          // Selectors (entity targets). `single` has no form yet.
+          // Selectors (entity targets).
           "lethe:self" to GlyphForm.parse("28e"),
           "lethe:area" to GlyphForm.parse("53db"),
           // EFFECT — drawn in the roomy inner ring.
@@ -27,15 +27,22 @@ object GlyphForms {
           "lethe:effect_place_water" to GlyphForm.parse("ae26be25"),
           "lethe:effect_remove_liquid" to GlyphForm.parse("26ae36ad"),
           "lethe:timer" to GlyphForm.parse("6ae28c"),
-          // VALUE — arithmetic operators and accessors. `mul` has no form yet.
-          "lethe:plus" to GlyphForm.parse("88ea00"),
-          "lethe:minus" to GlyphForm.parse("488ea00"),
-          "lethe:mul" to GlyphForm.parse("4400cc"),
-          "lethe:div" to GlyphForm.parse("4400cc6"),
-          "lethe:get_entity_xyz" to GlyphForm.parse("5e2b"),
-          "lethe:get_entity_eyes" to GlyphForm.parse("5e2b4"),
+          // VALUE — arithmetic operators and accessors.
+          "lethe:plus" to GlyphForm.parse("006a"),
+          "lethe:minus" to GlyphForm.parse("600a4"),
+          "lethe:mul" to GlyphForm.parse("42ec88"),
+          "lethe:div" to GlyphForm.parse("6400ca44"),
+          "lethe:get_entity_feet" to GlyphForm.parse("5e2b4"),
+          "lethe:get_entity_eyes" to GlyphForm.parse("e5b24"),
           "lethe:get_entity_view_direction" to GlyphForm.parse("06ae2006"),
-          "lethe:get_ray_block" to GlyphForm.parse("b005a006444a006"),
+          "lethe:get_ray_block" to GlyphForm.parse("06ae2007ea1400cc884"),
+          "lethe:make_vec3" to GlyphForm.parse("7ea1"),
+          "lethe:vec_x" to GlyphForm.parse("7ea15e2b"),
+          "lethe:vec_y" to GlyphForm.parse("7ea11ae7"),
+          "lethe:vec_z" to GlyphForm.parse("7ea1b2e5"),
+          "lethe:vec_one" to GlyphForm.parse("7ea1b2e5f6293a6d"),
+          "lethe:get_ray_facing" to GlyphForm.parse("06ae2007ea11ae7400cc884"),
+          "lethe:get_raycast_entity" to GlyphForm.parse("06ae2007ea120aa0288"),
           // get_entity_health / get_entity_max_health have no forms yet.
           // Comparisons + branching (Type-2). `if` (ca006) lands with the statement-level glyph.
           "lethe:gt" to GlyphForm.parse("44d4e88"),

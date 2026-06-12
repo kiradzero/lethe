@@ -69,8 +69,24 @@ object SpellMetrics {
           visit(e.origin, depth + 1)
           visit(e.direction, depth + 1)
         }
+        is Expr.RayFacing -> {
+          visit(e.origin, depth + 1)
+          visit(e.direction, depth + 1)
+        }
+        is Expr.RayEntity -> {
+          visit(e.origin, depth + 1)
+          visit(e.direction, depth + 1)
+        }
+        is Expr.MakeVec3 -> {
+          visit(e.x, depth + 1)
+          visit(e.y, depth + 1)
+          visit(e.z, depth + 1)
+        }
         is Expr.Length -> visit(e.vector, depth + 1)
-        is Expr.Targets -> e.radius?.let { visit(it, depth + 1) }
+        is Expr.Targets -> {
+          e.radius?.let { visit(it, depth + 1) }
+          e.center?.let { visit(it, depth + 1) }
+        }
         is Expr.Compare -> {
           visit(e.lhs, depth + 1)
           visit(e.rhs, depth + 1)
@@ -123,8 +139,24 @@ object SpellMetrics {
           walk(e.origin)
           walk(e.direction)
         }
+        is Expr.RayFacing -> {
+          walk(e.origin)
+          walk(e.direction)
+        }
+        is Expr.RayEntity -> {
+          walk(e.origin)
+          walk(e.direction)
+        }
+        is Expr.MakeVec3 -> {
+          walk(e.x)
+          walk(e.y)
+          walk(e.z)
+        }
         is Expr.Length -> walk(e.vector)
-        is Expr.Targets -> e.radius?.let { walk(it) }
+        is Expr.Targets -> {
+          e.radius?.let { walk(it) }
+          e.center?.let { walk(it) }
+        }
         is Expr.Compare -> {
           walk(e.lhs)
           walk(e.rhs)
@@ -165,12 +197,14 @@ object SpellMetrics {
         is Expr.Targets ->
             when (e.kind) {
               Expr.TargetKind.SELF -> GlyphRegistry.SELF.mana.eval(null)
-              Expr.TargetKind.LOOK -> GlyphRegistry.SINGLE.mana.eval(null)
               Expr.TargetKind.AREA ->
                   GlyphRegistry.AREA.mana.eval(e.radius?.let { estimate(it) } ?: Tuning.NOMINAL_RADIUS)
             }
         is Expr.Read -> accessorGlyph(e.property).mana.eval(null)
         is Expr.RayBlock -> GlyphRegistry.GET_RAY_BLOCK.mana.eval(null)
+        is Expr.RayFacing -> GlyphRegistry.GET_RAY_FACING.mana.eval(null)
+        is Expr.RayEntity -> GlyphRegistry.GET_RAYCAST_ENTITY.mana.eval(null)
+        is Expr.MakeVec3 -> GlyphRegistry.MAKE_VEC3.mana.eval(null)
         is Expr.Length -> GlyphRegistry.LENGTH.mana.eval(null)
         is Expr.Num,
         is Expr.Arith,
@@ -182,7 +216,7 @@ object SpellMetrics {
 
   private fun accessorGlyph(p: Expr.Property) =
       when (p) {
-        Expr.Property.COORDS -> GlyphRegistry.GET_ENTITY_XYZ
+        Expr.Property.COORDS -> GlyphRegistry.GET_ENTITY_FEET
         Expr.Property.EYES -> GlyphRegistry.GET_ENTITY_EYES
         Expr.Property.VIEW_DIRECTION -> GlyphRegistry.GET_ENTITY_VIEW_DIRECTION
         Expr.Property.HEALTH -> GlyphRegistry.GET_ENTITY_HEALTH
@@ -202,6 +236,9 @@ object SpellMetrics {
               else -> null // COORDS / VIEW_DIRECTION are vec3, not a scalar magnitude
             }
         is Expr.RayBlock -> null // a vec3 position, not a scalar magnitude
+        is Expr.RayFacing -> null // a vec3 normal, not a scalar magnitude
+        is Expr.RayEntity -> null // an entity, not a scalar magnitude
+        is Expr.MakeVec3 -> null // a vec3, not a scalar magnitude
         is Expr.Length -> null // derived from a runtime vec3; no static nominal
         is Expr.Targets -> null
         is Expr.Skip -> null // ⊥: no value to estimate

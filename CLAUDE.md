@@ -63,7 +63,7 @@ server-authoritative; the editor submits via C2S and the server re-compiles + re
   companion-nested types in `is` checks.
 - **Type-1 gates are frozen** (root/per-effect CONDITION glyphs) and may be removed — don't build
   on them; conditions = Type-2 `if_else`.
-- Editor **placement is stroke-drawing only**; formless glyphs (`single`, `get_entity_health`,
+- Editor **placement is stroke-drawing only**; the still-formless glyphs (`get_entity_health`,
   `get_entity_max_health`) are currently **unplaceable** until forms are authored.
 - Book/editor text: every `Component` needs `.withoutShadow()`; `g.text()` doesn't work in
   `extractRenderState` (more GUI traps in `docs/mc26-api.md`).

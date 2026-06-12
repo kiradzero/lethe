@@ -36,17 +36,6 @@ object GlyphRegistry {
               description = "The caster",
           )
       )
-  val SINGLE =
-      register(
-          GlyphDef(
-              id = id("single"),
-              type = GlyphType.TECHNICAL,
-              role = GlyphRole.VALUE,
-              returns = ValueType.ENTITY,
-              xi = 1.5,
-              description = "The entity the caster is looking at",
-          )
-      )
   val AREA =
       register(
           GlyphDef(
@@ -55,9 +44,13 @@ object GlyphRegistry {
               role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
               xi = 3.0,
-              inputs = listOf(InputSlot(ValueType.NUMBER, "radius")),
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.NUMBER, "radius"),
+                      InputSlot(ValueType.VEC3, "center"),
+                  ),
               mana = ManaCost.Power(0.05, 2.0), // AoE prices by disc area r²
-              description = "All entities within radius",
+              description = "All entities within radius of a center point",
           )
       )
 
@@ -597,16 +590,16 @@ object GlyphRegistry {
   // Selector-as-head: each accessor is a standalone glyph that reads one property of its subject
   // triangle (no `get` companion). The selector carries the read type.
 
-  val GET_ENTITY_XYZ =
+  val GET_ENTITY_FEET =
       register(
           GlyphDef(
-              id = id("get_entity_xyz"),
+              id = id("get_entity_feet"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
               xi = 0.0,
-              subject = true,
-              description = "The subject's position",
+              inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
+              description = "An entity's feet position",
           )
       )
   val GET_ENTITY_EYES =
@@ -617,8 +610,8 @@ object GlyphRegistry {
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
               xi = 0.0,
-              subject = true,
-              description = "The subject's eye position",
+              inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
+              description = "An entity's eye position",
           )
       )
   val GET_ENTITY_VIEW_DIRECTION =
@@ -629,8 +622,8 @@ object GlyphRegistry {
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
               xi = 0.0,
-              subject = true,
-              description = "The subject's look direction",
+              inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
+              description = "An entity's look direction",
           )
       )
   val GET_ENTITY_HEALTH =
@@ -641,8 +634,8 @@ object GlyphRegistry {
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
               xi = 0.0,
-              subject = true,
-              description = "The subject's current health",
+              inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
+              description = "An entity's current health",
           )
       )
   val GET_ENTITY_MAX_HEALTH =
@@ -653,13 +646,13 @@ object GlyphRegistry {
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
               xi = 0.0,
-              subject = true,
-              description = "The subject's maximum health",
+              inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
+              description = "An entity's maximum health",
           )
       )
   // Raycasts from `origin` along `direction` and returns the centre of the first block hit (or
   // ZERO on a miss). Both origin and direction are free VEC3 value args — not a subject accessor —
-  // so it composes with get_entity_xyz / get_entity_view_direction.
+  // so it composes with get_entity_feet / get_entity_view_direction.
   val GET_RAY_BLOCK =
       register(
           GlyphDef(
@@ -668,7 +661,6 @@ object GlyphRegistry {
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
               xi = 0.0,
-              subject = false,
               inputs =
                   listOf(
                       InputSlot(ValueType.VEC3, "origin"),
@@ -677,6 +669,111 @@ object GlyphRegistry {
               description = "The block hit by a ray cast from origin along direction",
           )
       )
+  // Assembles a VEC3 from three NUMBER components (x, y, z). Order is the argument source of truth;
+  // non-commutative so the editor shows ordinal pips.
+  val MAKE_VEC3 =
+      register(
+          GlyphDef(
+              id = id("make_vec3"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              xi = 0.0,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.NUMBER, "x"),
+                      InputSlot(ValueType.NUMBER, "y"),
+                      InputSlot(ValueType.NUMBER, "z"),
+                  ),
+              description = "Assembles a vector from three numbers",
+          )
+      )
+
+  // Constant axis/unit vectors — 0-arity VEC3 literals (handy direction presets). The compiler
+  // lowers each to make_vec3 of constant components, so no dedicated IR is needed.
+  val VEC_X =
+      register(
+          GlyphDef(
+              id = id("vec_x"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              xi = 0.0,
+              description = "The unit vector ⟨1, 0, 0⟩",
+          )
+      )
+  val VEC_Y =
+      register(
+          GlyphDef(
+              id = id("vec_y"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              xi = 0.0,
+              description = "The unit vector ⟨0, 1, 0⟩",
+          )
+      )
+  val VEC_Z =
+      register(
+          GlyphDef(
+              id = id("vec_z"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              xi = 0.0,
+              description = "The unit vector ⟨0, 0, 1⟩",
+          )
+      )
+  val VEC_ONE =
+      register(
+          GlyphDef(
+              id = id("vec_one"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              xi = 0.0,
+              description = "The vector ⟨1, 1, 1⟩",
+          )
+      )
+
+  // Ray-casts from origin along direction and returns the first living entity hit (the ray stops at
+  // the first solid block). The entity value you feed an effect's target slot or an accessor subject.
+  val GET_RAYCAST_ENTITY =
+      register(
+          GlyphDef(
+              id = id("get_raycast_entity"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.ENTITY,
+              xi = 0.0,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.VEC3, "origin"),
+                      InputSlot(ValueType.VEC3, "direction"),
+                  ),
+              description = "The first living entity hit by a ray from origin along direction",
+          )
+      )
+
+  // Like get_ray_block but returns the unit normal of the hit block's face (the side the ray
+  // struck), or ZERO on a miss. Both args are free VEC3 value sub-expressions.
+  val GET_RAY_FACING =
+      register(
+          GlyphDef(
+              id = id("get_ray_facing"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              xi = 0.0,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.VEC3, "origin"),
+                      InputSlot(ValueType.VEC3, "direction"),
+                  ),
+              description = "The facing normal of the block hit by a ray from origin along direction",
+          )
+      )
+
   // ── META — root gap ─────────────────────────────────────────────────────────
 
   val EMBED =

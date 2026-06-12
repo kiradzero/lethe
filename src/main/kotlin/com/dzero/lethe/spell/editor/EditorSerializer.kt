@@ -30,9 +30,6 @@ sealed interface EditorOrigin {
   /** An empty value hole (a sprouted [Slot] with no child). */
   data class OfSlot(val slot: Slot) : EditorOrigin
 
-  /** A subject triangle, filled or missing, belonging to [owner]. */
-  data class OfSubject(val owner: Node) : EditorOrigin
-
   /** Root-level structure: the synthetic `spell`/`embed` wrapper, activation, or a spell condition. */
   object OfRoot : EditorOrigin
 }
@@ -70,7 +67,6 @@ private fun collectGambitSources(root: RootNode): IdentityHashMap<Node, Int> {
       return // a gambit is a leaf — its source is recorded, not descended
     }
     for (slot in node.slots()) slot.child?.let(::visit)
-    node.triangle?.inputs?.forEach { s -> s.child?.let(::visit) }
     if (node is ConditionNode) node.tokens.forEach(::visit)
   }
   visit(root)
@@ -190,15 +186,7 @@ private fun buildExprBody(node: Node, low: Low): SigilNode {
           else throw Incomplete("an empty circle")
   val args = mutableListOf<SigilNode>()
 
-  // Accessor: the subject triangle becomes the first argument (selector-as-head encoding).
-  if (head.def?.subject == true) {
-    val subject = node.triangle
-    if (subject == null && !low.lenient) throw Incomplete("'${head.id}' needs a subject")
-    args +=
-        if (subject != null) SigilNode(subject.id).from(low.trace, EditorOrigin.OfSubject(node))
-        else hole(low, EditorOrigin.OfSubject(node))
-  }
-  // Head's sprouted inputs, in slot order = argument order.
+  // Head's sprouted inputs, in slot order = argument order (an accessor's ENTITY input among them).
   for (slot in head.inputs) args += buildSlot(slot, low)
 
   return SigilNode(head.id, args).from(low.trace, EditorOrigin.OfNode(node))

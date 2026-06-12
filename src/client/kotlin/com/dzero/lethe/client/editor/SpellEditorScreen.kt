@@ -465,7 +465,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         is GlyphHit.NumberDigit -> deleteDigit(hit.node, hit.index)
         is GlyphHit.NodeToken -> deleteToken(hit.node, hit.index)
         is GlyphHit.NodeHead -> deleteTarget(hit.node, null)
-        is GlyphHit.NodeSubject -> deleteTarget(hit.node.triangle ?: return false, hit.node)
         is GlyphHit.GapGlyph -> { // root embed/activation slot — not in the tree
           if (hit.activation) hit.root.activation = null
           else { hit.root.embed?.let { EditorRenderer.killGlyph(it) }; hit.root.embed = null }
@@ -559,10 +558,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
           target.inputs.mapNotNull { it.child }.forEach { EditorRenderer.kill(it) }
           EditorRenderer.killGlyph(target)
           tree.glyphs.removeAt(ei)
-        } else if (owner != null && owner.triangle === target) { // a subject triangle
-          target.inputs.mapNotNull { it.child }.forEach { EditorRenderer.kill(it) }
-          EditorRenderer.killGlyph(target)
-          owner.triangle = null
         } else return false
       }
       else -> return false
@@ -598,12 +593,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         val a = layout.effectAnchor(target.root, layout.pos(target.root), i)
         recenter(a.x, a.y, eff.inputs)
         eff
-      }
-      is DropTarget.Triangle -> {
-        target.owner.setSubject(def.id)
-        val tp = layout.subjectTriPos(target.owner) // 1.2: subject sits outside the circle
-        recenter(tp.x, tp.y, emptyList()) // selectors (self/single) have no inputs
-        target.owner.triangle
       }
       is DropTarget.Gap -> { // gap glyphs sprout no working area → no recenter, no fly-in
         if (def.returnKind == GlyphReturnKind.ACTIVATION) target.root.activation = def.id

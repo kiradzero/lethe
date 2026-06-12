@@ -45,10 +45,7 @@ class OverlayAnchors(
       is GlyphInstance -> {
         val ei = tree.glyphs.indexOf(target)
         if (ei >= 0) { val p = layout.effectAnchor(tree, layout.pos(tree), ei); Triple(p.x, p.y, 3f * EditorLayout.CELL) }
-        else {
-          val owner = layout.allNodes().firstOrNull { it.triangle === target } ?: return null
-          val tp = layout.subjectTriPos(owner); Triple(tp.x, tp.y, EditorLayout.TRI_NODE)
-        }
+        else return null
       }
       else -> return null
     }
@@ -68,10 +65,6 @@ class OverlayAnchors(
   fun originAnchorScreen(o: EditorOrigin): Triple<Float, Float, Float>? = when (o) {
     is EditorOrigin.OfNode -> if (anchorShown(o.node)) anchorScreen(o.node) else null
     is EditorOrigin.OfEffect -> if (anchorShown(o.effect)) anchorScreen(o.effect) else null
-    is EditorOrigin.OfSubject ->
-        if (layout.isVisible(o.owner) && !layout.isCollapsed(o.owner))
-            screenAt(layout.subjectTriPos(o.owner), EditorLayout.TRI_NODE)
-        else null
     is EditorOrigin.OfSlot -> null
     EditorOrigin.OfRoot -> screenAt(layout.pos(tree), layout.radiusOf(tree))
   }
@@ -89,10 +82,7 @@ class OverlayAnchors(
   /** Whether [target]'s anchor is currently on the canvas (not hidden by a collapse, not detached). */
   fun anchorShown(target: Any): Boolean = when (target) {
     is Node -> target !== tree && layout.isVisible(target)
-    is GlyphInstance ->
-        if (tree.glyphs.contains(target)) true // an effect is always shown
-        else layout.allNodes().firstOrNull { it.triangle === target }
-            ?.let { layout.isVisible(it) && !layout.isCollapsed(it) } ?: false
+    is GlyphInstance -> tree.glyphs.contains(target) // an effect is always shown
     else -> false
   }
 }
