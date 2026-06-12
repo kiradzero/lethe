@@ -159,10 +159,18 @@ list's static cardinality, not with repeated nodes.
   stroke-only → unplaceable until forms exist).
 
 ### stagger (time-spreading)
-- `stagger` is a **Step-level wrapper** over an effect + period (`Step.Stagger(body, period)`), NOT a
-  value transformer — there is **no `STREAM` type** (rejected as needless abstraction). It emits the
-  effect's list elements one per `period`, feeding the `ξ_load` time-window discount (§2). Manual
-  multi-effect split (N effects, N sublists) is the zero-code DIY alternative.
+- `stagger` is a **Step-level wrapper** over an effect + period (`Step.Stagger(body, period)`) in the
+  IR — there is **no `STREAM` type** (rejected as needless abstraction: no value carries timing in
+  the type system). It emits the effect's list elements one per `period`, feeding the `ξ_load`
+  time-window discount (§2). Manual multi-effect split (N effects, N sublists) is the zero-code DIY
+  alternative.
+- **Surface form (revised in G, 2026-06-12):** the player-facing form is **value-position** —
+  `stagger(values, period)` drawn into an effect's *iterable* slot (`break_block(stagger(cube(a,b),
+  20))`, "the effect takes a list and a delay"); the compiler **lifts** it to `Step.Stagger`. Pure
+  syntax: IR/runtime/metrics unchanged, no STREAM type introduced (`stagger` returns NONE and errors
+  outside an iterable effect slot — `StaggerBadSlot`). Editor wins: stagger is an ordinary VALUE
+  node (no novel container UI) and `StaggerNeedsEffect`/`TooManyEffects` are structurally impossible
+  to draw. The `(stagger period (effect …))` text form remains valid; the nested form is canonical.
 
 ### ξ mapping
 - `ξ_struct` counts a generator + its body **once** (loops stay cheap).
@@ -213,9 +221,86 @@ list's static cardinality, not with repeated nodes.
   cap. A safety bound on the server-trusted IR, not a balance lever (mana/budget keep real casts well
   under it). Only `cube` consumes it (the sole unbounded generator; `area` is radius-bounded).
   ξ-estimation half lands with **F**.
-- **E. `stagger`** — `Step.Stagger(body, period)` in IR/compiler/scheduler.
-- **F. ξ evaluator (§6.1 proper)** — `ξ_struct` + `ξ_load` (cardinality × target-weight, time-window
-  max, `k·ξ_total` floor).
-- **G. editor** — `LIST` slot/edge rendering + cube & stagger nodes/forms.
+- **E. `stagger` — DONE (working tree, uncommitted).** `Step.Stagger(body: CompiledEffect, period:
+  Expr)` in `CompiledSigil` (+ `describe`); `stagger` GlyphDef (TECHNICAL, role EFFECT, formless → unplaceable until **G**;
+  one `NUMBER period` slot). Compiler `compileStagger` special-cased like `timer`/`no_effect`:
+  partitions the one EFFECT child (via `compileEffect`) from the `period` value, rejects CONDITION
+  children, errors `StaggerNeedsEffect`/`StaggerTooManyEffects`; the spell "no effect" guard counts a
+  stagger. Runtime: `staggerThunks` **snapshots** the body's resolved targets + conditions at cast
+  order (one thunk/element; magnitudes stay live); `runFrom` fires element 0 inline and parks the rest
+  one-per-`period` via `SpellScheduler`, resuming the spell after the last element — **blocking**
+  (steps after the stagger wait). Shared `resolvePositions` extracted from `applyStep`. Proof
+  `/lethe staggertest` (compiler partition + 4 reject cases; runtime thunk cardinality).
+- **F. ξ evaluator (§6.1 proper) — DONE (working tree, uncommitted).** `ξ_struct` + `ξ_load`
+  (cardinality × target-weight, time-window max, `k·ξ_total` floor). Decisions (2026-06-12): per-effect base load = the dormant `GlyphDef.xi`
+  on EFFECT glyphs (conditions keep reading it as selectivity); non-const cube corners assume the
+  **pessimistic cap** (`MAX_LIST_ELEMENTS`) — cast-time cardinality refinement is a noted future
+  option, not v1; superlinear single-target damage stacking **deferred** to a tuning pass
+  (windowing already prices burst). ξ = ξ_struct + max(peak window load, k·total load).
+  - **F1 — stagger μ/ξ/drift visibility: DONE (working tree).** `CompiledSigil.effects` includes
+    stagger bodies (μ + ξ_struct price them); ξ_struct counts the wrapper node + period expr, μ
+    walks the period; `Drift.scaleMagnitudes` scales the body's NUMBER args like any effect
+    (period untouched — drift bends magnitudes, not timing).
+  - **F2 — per-effect load: DONE (working tree).** `SpellMetrics.effectLoad(effect, bindings)` =
+    `glyph.xi × targetWeight × cardinality`. Weights in `Tuning` (SELF 0.2 / entity 1.0 / block
+    0.3); `area` cardinality = radius × nominal density (1/block), capped at 32; `cube` exact
+    `a·b·c` via componentwise `make_vec3` const-fold (floored, matching `BlockPos.containing`),
+    else the pessimistic `MAX_LIST_ELEMENTS` cap; `If` targets take the worse branch, gambits
+    resolve through bindings, `Skip` (⊥) is 0.
+  - **F3 — time-window bucketing: DONE (working tree).** `SpellMetrics.loadProfile(sigil)` →
+    `LoadProfile(peak, total)`: a virtual clock walks the straight-line step list (window =
+    `Tuning.WINDOW_TICKS` 20); `Delay` advances by `estimate(ticks)` (unknown → 0, no unearned
+    discount), `Effect` lands its full load on the current window, `Stagger` lands one per-element
+    load every `period` (unknown period → 0) and advances the clock past its last element
+    (blocking, matching the runtime), `Hold` is free.
+  - **F4 — combine: DONE (working tree).** `Metrics(xiStruct, xiLoad, mana)`; `xiLoad =
+    max(peak, k·total)` with `Tuning.XI_LOAD_FLOOR_K = 0.3`; `xi` is now a computed property
+    `xiStruct + xiLoad` — φ/drift/HUD keep reading the one number, no client changes.
+  - **μ × cardinality (2026-06-12, confirmed): DONE (working tree).** A list-targeted effect pays
+    its own glyph cost once per element (same static cardinality + pessimism as ξ_load), **never**
+    time-discounted — stagger/delays spread the peak (ξ), not the energy (μ). The energy/power
+    split: μ = kWh (sum, pool-limited), ξ_load = kW (windowed peak, support-limited). Supersedes
+    the A–D-era "generators priced by ξ_load only" note in `GlyphRegistry`.
+  - **F5 — proof: DONE (working tree).** `/lethe metricstest`: battery rows (1-block / cube 10³
+    instant / staggered p20) + 8 relational assertions phrased against `Tuning` constants
+    (1000× single, stagger→k-floor, delay halves peak, entity/self weight ratio, μ×27 for 3³,
+    μ stagger-invariant, runtime-sized cube = cap, ξ composition).
+- **G. editor — code DONE; verified in-game 2026-06-12** (formtest + staggertest green; cube+stagger
+  spell drawn in the editor, HUD metrics live — full cast pending the cube-pricing retune below). Scope shrank to nearly
+  zero by design: placement is role-gated only (type errors come live from `SigilCompiler`, which
+  already knows the iterable coercion), so `cube` needed **only a form**; `stagger` became an
+  ordinary VALUE node via the G2 lift (GlyphDef: role VALUE, slots `[values: ANY, period: NUMBER]`)
+  — no container UI, no editor-model change. LIST edges keep the shared magenta (decided; revisit
+  if LIST types multiply). Forms authored (`GlyphForms`): `cube` = isometric wireframe box, hexagon + the two top-face
+  spokes (`971fcc9744` — the full 3-spoke cube has 4 odd vertices, no Eulerian path, and capture
+  forbids retracing an edge); `stagger` = three-step descending staircase (`0c0c0c`);
+  figure-collision checked against all 55 forms, both strokes retrace-free. Verify: `/lethe formtest` + `staggertest` (now also proves the
+  lift + 4 nested reject cases), then draw cube+stagger into `break_block` and cast.
+
+### Next session (checkpoint 2026-06-12): cube pricing follow-ups
+
+In-game G check surfaced the canonical case: `break_block(stagger(cube(feet(self), feet(self) +
+vec_one·9), 20))` priced ξ 2849.5 / μ 46875 — the static analysis can't fold runtime-anchored
+corners, so the pessimistic cap (25³) fires on every *practical* cube (absolute literal corners are
+useless in play). Agreed plan, in order:
+
+1. **Retune `LOAD_WEIGHT_BLOCK` 0.3 → 0.05** — target: "hundreds of ξ start at thousands of
+   blocks" (1000 blocks ≈ 100 ξ_load instant; cap case ≈ 1562).
+2. **Static Δ-fold** (for the client-side HUD, which has no server context): extend
+   `SpellMetrics.constVec3` to fold `vec±vec` / `vec×num` / `vec÷num`, and `cubeCardinality` to
+   recognize `cube(P, P±d)` with structurally-equal `P` (data-class `Expr.equals`, gambits by id)
+   and const-foldable `d` → exact size from the *difference* (per-axis `|d|+1` for integral
+   components, matching runtime `floor` semantics; conservative +1 for fractional). Unmatched →
+   cap stays (ungameable fallback).
+3. **Live pre-cast metrics** (user: "live-прекастить с конца и более точно всё считать"): at cast,
+   server-side, *before* charging μ / rolling drift — dry-run the value layer only (no effects) on
+   a **cloned context** (fresh `cache`/`listBudget`, discarded) to get exact cardinalities and
+   exact scalar magnitudes (replacing the health-14/maxHP-20 nominals). Sound because: Expr eval
+   reads the world without writing; same-tick determinism (raycasts/positions match the real
+   execution moments later); drift already rolls once at cast start even for delayed phases, so
+   pre-cast is no less honest than the current model. Eval fails / Skip → static fallback.
+   **HUD stays static** (hence step 2): a raycast-sized cube shows the `~`-worst-case in the
+   editor, the cast charges the real size — intended player-facing semantics.
+   Open detail to confirm: "с конца" was read as "server-side dry-run at cast time".
 
 Then §6.2 (φ supports term + interruption) is the next milestone after the list primitive lands.

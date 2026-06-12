@@ -7,6 +7,7 @@ import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.Step
+import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.ValueType
 import net.minecraft.core.BlockPos
 import net.minecraft.world.effect.MobEffectInstance
@@ -61,6 +62,26 @@ object SigilRuntime {
       when (val step = sigil.steps[i]) {
         is Step.Effect -> if (applyStep(step.effect, ctx)) anyTarget = true
         is Step.Hold -> forceValue(step.value, ctx) // evaluate (memoize/snapshot), apply nothing
+        is Step.Stagger -> {
+          // Snapshot the body's targets; fire the first now. With more than one element, park the
+          // rest one-per-period and resume the spell after the last — blocking, like a delay that
+          // also does work each tick. Empty/single set falls through inline (nothing to spread).
+          val thunks = staggerThunks(step.body, ctx)
+          if (thunks.isNotEmpty()) {
+            anyTarget = true
+            fireThunk(thunks[0])
+            if (thunks.size > 1) {
+              val period =
+                  try {
+                    evalNumber(step.period, ctx).toLong().coerceAtLeast(1L)
+                  } catch (_: SkipEffect) {
+                    1L
+                  }
+              scheduleStaggerTail(sigil, i + 1, thunks, 1, period, ctx)
+              return CastResult.Cast
+            }
+          }
+        }
         is Step.Delay -> {
           val next = i + 1
           // A trailing delay (nothing after it) is a no-op; only park when there is work to resume.
@@ -97,22 +118,65 @@ object SigilRuntime {
           // position is the ray-miss sentinel and is skipped (so a list acts on its valid elements).
           if (!checkAll(effect.conditions, ctx.caster, ctx)) false
           else {
-            val positions =
-                if (effect.target.type == ValueType.LIST_VEC3) evalVec3List(effect.target, ctx)
-                else listOf(evalVec3(effect.target, ctx))
-            var acted = false
-            for (pos in positions) {
-              if (pos == Vec3.ZERO) continue
-              applyBlockEffect(effect, pos, ctx)
-              acted = true
-            }
-            acted
+            val positions = resolvePositions(effect.target, ctx)
+            for (pos in positions) applyBlockEffect(effect, pos, ctx)
+            positions.isNotEmpty()
           }
         }
       } catch (_: SkipEffect) {
         // A `continue` in this effect's target/args fired: abandon the effect (mana already spent).
         false
       }
+
+  // Resolves a position-effect's target slot to its (non-sentinel) block positions: a single VEC3, or
+  // a LIST_VEC3 generator (cube) mapped to each block. ZERO is the ray-miss sentinel and is dropped.
+  private fun resolvePositions(target: Expr, ctx: SpellContext): List<Vec3> =
+      (if (target.type == ValueType.LIST_VEC3) evalVec3List(target, ctx)
+          else listOf(evalVec3(target, ctx)))
+          .filter { it != Vec3.ZERO }
+
+  // ── Stagger (time-spreading) ───────────────────────────────────────────────
+  // Snapshots a body effect's resolved targets (and their conditions) at cast order, returning one
+  // thunk per surviving element — each applies the effect to that single target. Magnitude args stay
+  // live (evaluated when the thunk fires); only the target/condition *set* is frozen here. A whole-set
+  // `continue` (e.g. a skipped target expr) yields no elements, mirroring applyStep's abandon.
+  private fun staggerThunks(effect: CompiledEffect, ctx: SpellContext): List<() -> Unit> =
+      try {
+        val t = effect.target.type
+        if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY)
+            evalEntities(effect.target, ctx)
+                .filter { checkAll(effect.conditions, it, ctx) }
+                .map { entity -> { applyEffect(effect, entity, ctx) } }
+        else if (checkAll(effect.conditions, ctx.caster, ctx))
+            resolvePositions(effect.target, ctx).map { pos -> { applyBlockEffect(effect, pos, ctx) } }
+        else emptyList()
+      } catch (_: SkipEffect) {
+        emptyList()
+      }
+
+  // Fires one staggered element; a `continue` in its live magnitude args abandons just this element.
+  private fun fireThunk(thunk: () -> Unit) {
+    try {
+      thunk()
+    } catch (_: SkipEffect) {}
+  }
+
+  // Parks the stagger's remaining elements one per `period`, then resumes the spell at [resumeAt] once
+  // the last element has fired — so the steps after the stagger block until it drains (§2 windowing).
+  private fun scheduleStaggerTail(
+      sigil: CompiledSigil,
+      resumeAt: Int,
+      thunks: List<() -> Unit>,
+      idx: Int,
+      period: Long,
+      ctx: SpellContext,
+  ) {
+    SpellScheduler.schedule(ctx, period) {
+      fireThunk(thunks[idx])
+      if (idx + 1 < thunks.size) scheduleStaggerTail(sigil, resumeAt, thunks, idx + 1, period, ctx)
+      else runFrom(sigil, resumeAt, ctx)
+    }
+  }
 
   // Forces a held value to evaluate (so a Gambit snapshots at this step), discarding the result. A
   // `continue` inside it is swallowed — a no_effect anchor has nothing to abort.
@@ -431,6 +495,32 @@ object SigilRuntime {
 
   // An accessor's subject is any ENTITY expr; we read the first entity it yields (null if empty).
   private fun subject(s: Expr, ctx: SpellContext): LivingEntity? = evalEntities(s, ctx).firstOrNull()
+
+  // Task-E proof (/lethe staggertest): the runtime half of stagger — staggerThunks snapshots a body
+  // effect's resolved targets into one thunk per element. Thunks are built but NOT fired (no world
+  // mutation), so it asserts only cardinality: a vec3 cube body yields one element per block position,
+  // a single ENTITY (self) yields one. The blocking timing itself rides on SpellScheduler (proven by
+  // timer) and needs live server ticks, so it is verified in-game, not here.
+  fun staggerProof(ctx: SpellContext): String {
+    fun vec(x: Double, y: Double, z: Double) = Expr.MakeVec3(Expr.Num(x), Expr.Num(y), Expr.Num(z))
+    val breakDef = GlyphRegistry.getById("lethe:effect_break_block")!!
+    val igniteDef = GlyphRegistry.getById("lethe:effect_ignite")!!
+
+    // vec3 path: a 1×1×3 cube → 3 block positions, snapshotted (count only, never fired).
+    val cubeBody = CompiledEffect(breakDef, Expr.Cube(vec(0.0, 0.0, 0.0), vec(0.0, 0.0, 2.0)))
+    val cubeN = staggerThunks(cubeBody, ctx).size
+
+    // entity path: a single self target → exactly one element.
+    val selfBody =
+        CompiledEffect(igniteDef, Expr.Targets(Expr.TargetKind.SELF), listOf(Expr.Num(1.0)))
+    val selfN = staggerThunks(selfBody, ctx).size
+
+    fun mark(ok: Boolean) = if (ok) "OK" else "FAIL"
+    return buildString {
+      appendLine("[stagger] vec3 cube 1×1×3 -> $cubeN thunks -> ${mark(cubeN == 3)} (one per block)")
+      append("[stagger] single self     -> $selfN thunk  -> ${mark(selfN == 1)} (one element)")
+    }
+  }
 
   // Subtask-1 proof (/lethe gambittest): demonstrates Gambit memoization + snapshot-at-source-time.
   // Binds health(self) and references it through two gambits: read #1, mutate the caster's health by

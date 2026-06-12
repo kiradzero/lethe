@@ -43,6 +43,13 @@ object GlyphForms {
           "lethe:vec_one" to GlyphForm.parse("7ea1b2e5f6293a6d"),
           "lethe:get_ray_facing" to GlyphForm.parse("06ae2007ea11ae7400cc884"),
           "lethe:get_raycast_entity" to GlyphForm.parse("06ae2007ea120aa0288"),
+          // List generators / time-spreading (stability-system G).
+          // cube: an isometric wireframe box — hexagon + the two top-face spokes (the full 3-spoke
+          // cube has four odd vertices, no Eulerian path; capture forbids retracing an edge). Two
+          // odd vertices (NE, NW) → single stroke NE→C→NW→N→NE→SE→S→SW→NW.
+          "lethe:cube" to GlyphForm.parse("971fcc9744"),
+          // stagger: a three-step descending staircase — elements spaced out in time.
+          "lethe:stagger" to GlyphForm.parse("0c0c0c"),
           // get_entity_health / get_entity_max_health have no forms yet.
           // Comparisons + branching (Type-2). `if` (ca006) lands with the statement-level glyph.
           "lethe:gt" to GlyphForm.parse("44d4e88"),

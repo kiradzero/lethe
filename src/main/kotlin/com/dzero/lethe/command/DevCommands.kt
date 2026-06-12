@@ -20,8 +20,10 @@ import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.metrics.SpellMetrics
 import com.dzero.lethe.spell.parser.SigilParser
+import com.dzero.lethe.spell.runtime.MAX_LIST_ELEMENTS
 import com.dzero.lethe.spell.runtime.SigilRuntime
 import com.dzero.lethe.spell.runtime.SpellContext
+import kotlin.math.abs
 import com.dzero.lethe.spell.sound.GlyphTone
 import net.minecraft.commands.CommandSourceStack
 import net.silkmc.silk.commands.LiteralCommandBuilder
@@ -45,7 +47,98 @@ object DevCommands {
       literal("soundtest") { runs { soundTest(source) } }
       literal("metricstest") { runs { metricsTest(source) } }
       literal("gambittest") { runs { gambitTest(source) } }
+      literal("staggertest") { runs { staggerTest(source) } }
     }
+  }
+
+  // Task-E proof. Headless compiler checks (the stagger node's effect/period partition + its three
+  // reject cases) always run; the runtime staggerThunks cardinality proof appends for a player.
+  private fun staggerTest(source: CommandSourceStack) {
+    fun compile(src: String): SigilCompiler.Result =
+        when (val p = SigilParser.parse(src)) {
+          is SigilParser.Result.Err -> SigilCompiler.Result.Err(emptyList()) // parse failure → empty
+          is SigilParser.Result.Ok -> SigilCompiler.compile(p.node)
+        }
+
+    val checks = mutableListOf<Pair<String, Boolean>>()
+
+    // 1. A valid stagger lowers to a Step.Stagger carrying the body effect + the period literal.
+    val ok = compile("(spell (stagger (number val_5) (effect_ignite self (number val_2))))")
+    checks += "stagger compiles" to (ok is SigilCompiler.Result.Ok)
+    if (ok is SigilCompiler.Result.Ok) {
+      val st = ok.sigil.steps.filterIsInstance<Step.Stagger>().firstOrNull()
+      checks += "single step is a Stagger" to (ok.sigil.steps.size == 1 && st != null)
+      checks += "body = effect_ignite @ self" to
+          (st?.body?.glyph?.id == "lethe:effect_ignite" &&
+              (st.body.target as? Expr.Targets)?.kind == Expr.TargetKind.SELF)
+      checks += "period = 5" to ((st?.period as? Expr.Num)?.value == 5.0)
+    }
+
+    // 2. A stagger is the spell's only step yet still satisfies the "needs an effect" guard.
+    checks += "lone stagger satisfies NoEffect guard" to
+        (compile("(spell (stagger (number val_1) (effect_ignite self (number val_2))))")
+            is SigilCompiler.Result.Ok)
+
+    // 3-6. Each malformed stagger reports its dedicated error.
+    checks += "no body errors (StaggerNeedsEffect)" to
+        hasError<CompileError.StaggerNeedsEffect>(compile("(spell (stagger (number val_5)))"))
+    checks += "two bodies error (StaggerTooManyEffects)" to
+        hasError<CompileError.StaggerTooManyEffects>(
+            compile(
+                "(spell (stagger (number val_5) (effect_ignite self (number val_1)) (effect_heal self (number val_1))))"))
+    checks += "condition child rejected (UnexpectedChildType)" to
+        hasError<CompileError.UnexpectedChildType>(
+            compile(
+                "(spell (stagger (number val_5) (effect_ignite self (number val_1)) (if_night)))"))
+    checks += "missing period errors (WrongArity)" to
+        hasError<CompileError.WrongArity>(
+            compile("(spell (stagger (effect_ignite self (number val_1))))"))
+
+    // 7-11. The nested surface form (G2 lift): stagger(values, period) in an effect's iterable slot.
+    val nested = compile("(spell (effect_break_block (stagger (cube $VEC0 $VEC2) (number val_5))))")
+    checks += "nested form lifts to Step.Stagger" to
+        (nested is SigilCompiler.Result.Ok &&
+            (nested.sigil.steps.singleOrNull() as? Step.Stagger)?.let { st ->
+              st.body.glyph.id == "lethe:effect_break_block" &&
+                  st.body.target is Expr.Cube &&
+                  (st.period as? Expr.Num)?.value == 5.0
+            } == true)
+    checks += "nested entity-list form lifts too" to
+        (compile(
+            "(spell (effect_ignite (stagger (area (number val_3) (get_entity_feet self)) (number val_5)) (number val_2)))")
+            .let { it is SigilCompiler.Result.Ok && it.sigil.steps.singleOrNull() is Step.Stagger })
+    checks += "nested in a non-iterable slot rejected (StaggerBadSlot)" to
+        hasError<CompileError.StaggerBadSlot>(
+            compile("(spell (effect_ignite self (stagger (number val_1) (number val_5))))"))
+    checks += "nested deep in a value tree rejected (StaggerBadSlot)" to
+        hasError<CompileError.StaggerBadSlot>(
+            compile(
+                "(spell (effect_ignite self (plus (stagger (number val_1) (number val_2)) (number val_1))))"))
+    checks += "nested inside a wrapper body rejected (StaggerBadSlot)" to
+        hasError<CompileError.StaggerBadSlot>(
+            compile(
+                "(spell (stagger (number val_5) (effect_break_block (stagger (cube $VEC0 $VEC2) (number val_5)))))"))
+    checks += "nested missing period errors (WrongArity)" to
+        hasError<CompileError.WrongArity>(
+            compile("(spell (effect_break_block (stagger (cube $VEC0 $VEC2))))"))
+
+    val msg =
+        literalText("") {
+          text("Stagger compiler") { color = GOLD }
+          newLine()
+          for ((label, pass) in checks) {
+            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
+            text(label)
+            newLine()
+          }
+          source.player?.let {
+            emptyLine()
+            text("Stagger runtime") { color = GOLD }
+            newLine()
+            text("  " + SigilRuntime.staggerProof(SpellContext(it, source.level)).replace("\n", "\n  "))
+          }
+        }
+    source.sendSuccess({ msg }, false)
   }
 
   // Gambit proof. Headless compiler checks (subtask 2: label resolution + the four guard errors)
@@ -529,7 +622,12 @@ object DevCommands {
                 "(spell (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)) (if_night))",
             "heal5 + damage10" to
                 "(spell (effect_heal self (number val_5)) (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)))",
+            "break 1 block" to "(spell (effect_break_block $VEC0))",
+            "cube 10³ instant" to "(spell (effect_break_block (cube $VEC0 $VEC9)))",
+            "cube 10³ stagger p20" to
+                "(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))",
         )
+    val checks = loadChecks()
 
     val msg =
         literalText("") {
@@ -561,8 +659,69 @@ object DevCommands {
                   }
             }
           }
+          emptyLine()
+          text("ξ_load / μ proofs (stability-system F)") { color = GOLD }
+          newLine()
+          for ((label, pass) in checks) {
+            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
+            text(label)
+            newLine()
+          }
         }
     source.sendSuccess({ msg }, false)
+  }
+
+  // Literal corners for cube proofs: 0³..9³ spans 10×10×10 = 1000 blocks, 0³..2³ spans 27.
+  private const val VEC0 = "(make_vec3 (number val_0) (number val_0) (number val_0))"
+  private const val VEC2 = "(make_vec3 (number val_2) (number val_2) (number val_2))"
+  private const val VEC9 = "(make_vec3 (number val_9) (number val_9) (number val_9))"
+
+  // Task-F proof: relational assertions over the public Metrics fields, phrased against the Tuning
+  // constants so retuning weights/k never breaks them — only a structural regression does.
+  private fun loadChecks(): List<Pair<String, Boolean>> {
+    fun metricsOf(src: String): SpellMetrics.Metrics? {
+      val p = SigilParser.parse(src) as? SigilParser.Result.Ok ?: return null
+      val c = SigilCompiler.compile(p.node) as? SigilCompiler.Result.Ok ?: return null
+      return SpellMetrics.compute(c.sigil)
+    }
+    fun eq(a: Double?, b: Double?) = a != null && b != null && abs(a - b) < 1e-6
+
+    val single = metricsOf("(spell (effect_break_block $VEC0))")
+    val cube1000 = metricsOf("(spell (effect_break_block (cube $VEC0 $VEC9)))")
+    val staggered =
+        metricsOf("(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))")
+    val together = metricsOf("(spell (effect_break_block $VEC0) (effect_break_block $VEC0))")
+    val apart =
+        metricsOf(
+            "(spell (effect_break_block $VEC0) (timer (number val_2 val_0)) (effect_break_block $VEC0))")
+    val igniteSelf = metricsOf("(spell (effect_ignite self (number val_1)))")
+    val igniteArea =
+        metricsOf("(spell (effect_ignite (area (number val_1) (get_entity_feet self)) (number val_1)))")
+    val cube27 = metricsOf("(spell (effect_break_block (cube $VEC0 $VEC2)))")
+    val dynCube =
+        metricsOf(
+            "(spell (effect_break_block (cube (get_ray_block (get_entity_eyes self) (get_entity_view_direction self)) $VEC9)))")
+
+    val k = SpellMetrics.Tuning.XI_LOAD_FLOOR_K
+    val weightRatio = SpellMetrics.Tuning.LOAD_WEIGHT_ENTITY / SpellMetrics.Tuning.LOAD_WEIGHT_SELF
+    return listOf(
+        "cube 10³ load = 1000× single block" to
+            eq(cube1000?.xiLoad, single?.xiLoad?.times(1000.0)),
+        "stagger p20 discounts to the k·total floor" to
+            (eq(staggered?.xiLoad, cube1000?.xiLoad?.times(k)) &&
+                (staggered?.xiLoad ?: 0.0) < (cube1000?.xiLoad ?: 0.0)),
+        "20-tick delay halves a 2-effect peak" to
+            eq(apart?.xiLoad, together?.xiLoad?.div(2.0)),
+        "entity target outweighs self ×${weightRatio.toInt()}" to
+            eq(igniteArea?.xiLoad, igniteSelf?.xiLoad?.times(weightRatio)),
+        "μ scales with cardinality (3³ cube = 27×)" to
+            eq(cube27?.mana, single?.mana?.times(27.0)),
+        "μ ignores stagger (energy is conserved)" to eq(staggered?.mana, cube1000?.mana),
+        "runtime-sized cube reads as the cap" to
+            eq(dynCube?.xiLoad, single?.xiLoad?.times(MAX_LIST_ELEMENTS.toDouble())),
+        "ξ = ξ_struct + ξ_load" to
+            eq(cube1000?.xi, cube1000?.let { it.xiStruct + it.xiLoad }),
+    )
   }
 
   private fun sexpr(node: SigilNode): String =

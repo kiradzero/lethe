@@ -1,5 +1,6 @@
 package com.dzero.lethe.spell.runtime
 
+import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.Step
@@ -75,19 +76,20 @@ object Drift {
                   is Step.Delay -> step
                   // A held value is a snapshot source; drift leaves it as-is (v1).
                   is Step.Hold -> step
-                  is Step.Effect ->
-                      Step.Effect(
-                          step.effect.copy(
-                              args =
-                                  step.effect.args.map { arg ->
-                                    if (arg.type == ValueType.NUMBER)
-                                        Expr.Arith(
-                                            Expr.Op.MUL, Expr.Num(factor), arg, ValueType.NUMBER)
-                                    else arg
-                                  }
-                          )
-                      )
+                  // A staggered body drifts like any effect; the period is timing, left untouched.
+                  is Step.Stagger -> step.copy(body = scaleEffect(step.body, factor))
+                  is Step.Effect -> Step.Effect(scaleEffect(step.effect, factor))
                 }
+              }
+      )
+
+  private fun scaleEffect(effect: CompiledEffect, factor: Double): CompiledEffect =
+      effect.copy(
+          args =
+              effect.args.map { arg ->
+                if (arg.type == ValueType.NUMBER)
+                    Expr.Arith(Expr.Op.MUL, Expr.Num(factor), arg, ValueType.NUMBER)
+                else arg
               }
       )
 }

@@ -268,6 +268,28 @@ object GlyphRegistry {
               description = "Computes a value and does nothing — an anchor to reuse (gambit) it",
           )
       )
+  // Spreads an effect's resolved targets over time: the target set is snapshotted at cast order and
+  // one element fires every `period` ticks (blocking — later steps resume after the last element).
+  // Surface form (G2 lift): a VALUE node drawn into an effect's *iterable* slot, wrapping the list —
+  // `break_block(stagger(cube(a,b), 20))`; the compiler lifts it to the IR's `Step.Stagger` wrapper
+  // (the `(stagger period (effect …))` text form also still compiles). Never a real value: `returns`
+  // NONE, and outside an iterable effect slot it errors (StaggerBadSlot).
+  val STAGGER =
+      register(
+          GlyphDef(
+              id = id("stagger"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.NONE,
+              xi = 0.0,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.ANY, "values"),
+                      InputSlot(ValueType.NUMBER, "period"),
+                  ),
+              description = "Spreads an effect over its list, one element per period of ticks",
+          )
+      )
 
   // ── SPELL_CONDITION (Type 1) ───────────────────────────────────────────────
   // Root-only gates. xi = selectivity sel_c: discount factor in ξ denominator (M2).
@@ -776,8 +798,9 @@ object GlyphRegistry {
 
   // ── TECHNICAL — list generators ─────────────────────────────────────────────
   // Produce a LIST_* value fed into an iterable effect slot (the effect maps over each element). A
-  // generator is one structural node; its world cost scales with the list's static cardinality, priced
-  // by ξ_load (stability-system subtask F), not by per-instance μ — so mana stays the default flat 0.
+  // generator is one structural node and itself free; the *consuming effect* pays per element on both
+  // axes — μ × static cardinality (energy, never time-discounted) and ξ_load (peak, windowed) — so
+  // mana here stays the default flat 0.
 
   // cube(corner_a, corner_b) → LIST_VEC3: every block-centre position in the box spanned by the two
   // corners. Feed an iterable VEC3 effect slot (break_block / place_water / remove_liquid).

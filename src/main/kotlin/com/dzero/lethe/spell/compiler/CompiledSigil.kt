@@ -39,6 +39,14 @@ sealed interface Step {
    * unconditional main path so a gambit can reuse it.
    */
   data class Hold(val value: Expr) : Step
+
+  /**
+   * Spreads one [body] effect's resolved targets over time: its target/condition set is snapshotted
+   * at this point in cast order, then one element is applied every [period] ticks (a NUMBER-typed
+   * expr). Execution is **blocking** — the steps after the stagger resume only once its last element
+   * has fired (the delay-window discount of §2). A non-list body collapses to a single emission.
+   */
+  data class Stagger(val body: CompiledEffect, val period: Expr) : Step
 }
 
 /**
@@ -51,9 +59,18 @@ data class CompiledSigil(
     /** Shared sub-expressions reused via [Expr.Gambit]; evaluated once per cast (memoized). */
     val bindings: Map<BindingId, Expr> = emptyMap(),
 ) {
-  /** Effects only, in order. Metrics/describe read this — delays are uncounted (free, v1). */
+  /** Effects only, in order — a stagger's wrapped body included, so μ/ξ price it like any effect.
+   * Metrics/describe read this — delays are uncounted (free, v1). */
   val effects: List<CompiledEffect>
-    get() = steps.mapNotNull { (it as? Step.Effect)?.effect }
+    get() =
+        steps.mapNotNull {
+          when (it) {
+            is Step.Effect -> it.effect
+            is Step.Stagger -> it.body
+            is Step.Delay,
+            is Step.Hold -> null
+          }
+        }
 
   fun describe(): String =
       buildString {
@@ -64,6 +81,14 @@ data class CompiledSigil(
             for (step in steps) when (step) {
               is Step.Delay -> appendLine("delay: ${step.ticks.describe()} ticks")
               is Step.Hold -> appendLine("hold: ${step.value.describe()}")
+              is Step.Stagger -> {
+                val e = step.body
+                append("stagger every ${step.period.describe()}: ${e.glyph.id} @ ${e.target.describe()}")
+                if (e.args.isNotEmpty()) append(" (${e.args.joinToString { it.describe() }})")
+                if (e.conditions.isNotEmpty())
+                    append(" | if: ${e.conditions.joinToString { it.glyph.id }}")
+                appendLine()
+              }
               is Step.Effect -> {
                 val e = step.effect
                 append("effect: ${e.glyph.id} @ ${e.target.describe()}")

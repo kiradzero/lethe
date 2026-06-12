@@ -93,4 +93,17 @@ sealed class CompileError {
   object EmbedTooManyActivations : CompileError() {
     override fun toString() = "embed accepts only one activation glyph"
   }
+
+  object StaggerNeedsEffect : CompileError() {
+    override fun toString() = "stagger must wrap exactly one effect (the body to spread over time)"
+  }
+
+  object StaggerTooManyEffects : CompileError() {
+    override fun toString() = "stagger accepts only one effect body"
+  }
+
+  object StaggerBadSlot : CompileError() {
+    override fun toString() =
+        "stagger only wraps an effect's list-capable argument (its target/position slot)"
+  }
 }

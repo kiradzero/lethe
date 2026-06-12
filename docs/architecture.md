@@ -27,7 +27,11 @@ inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. `/lethe fo
 
 ## spell/compiler — typed Expr IR
 
-`Expr` = typed runtime-evaluated value expr (`Num`/`Arith`/`Read`/`Targets`/`Compare`/`If`/`Skip`).
+`Expr` = typed runtime-evaluated value expr (`Num`/`Arith`/`Read`/`Targets`/`Compare`/`If`/`Skip`/
+`Cube`). **Lists (stability-system §7):** `ValueType.LIST_ENTITY`/`LIST_VEC3` (one level deep, no
+nesting; helpers `isList`/`element`/`asList`), `InputSlot.iterable` slots also accept
+`type.asList` and the effect maps over the elements; `area` returns LIST_ENTITY, `cube(a,b)` →
+LIST_VEC3 (`Expr.Cube`).
 Type-2: `Compare`(BOOL, two NUMBER operands) + `If`(cond,then,else; polymorphic, branch-inferred).
 **`Skip` = the `continue` glyph** = bottom type (`ValueType.NEVER`): coerces to any expected slot
 type (`compileExpr`/`ifElse` absorb it), and at cast its evaluator **throws `SkipEffect`** (caught
@@ -35,21 +39,32 @@ in `SigilRuntime.applyStep`) to abandon the enclosing effect — **mana not refu
 way to "no value" a position/target slot, e.g. `if_else(cond, ray_block, continue)`).
 
 IR (1.1): root is a synthetic `lethe:spell` head over an ordered list; `CompiledSigil(steps,
-conditions)` where `Step = Effect(CompiledEffect) | Delay(ticks:Expr)` — the inner-ring order is the
-cast order, so a `Delay` (the `timer` glyph) sits exactly between the effects it separates.
-`CompiledSigil.effects` is a computed getter (effects only) so metrics/describe/drift read it;
-**delays are uncounted in ξ/μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args, conditions)`
+conditions)` where `Step = Effect(CompiledEffect) | Delay(ticks:Expr) | Hold(value) |
+Stagger(body:CompiledEffect, period:Expr)` — the inner-ring order is the cast order, so a `Delay`
+(the `timer` glyph) sits exactly between the effects it separates. **Stagger surface form (G2
+lift):** the `stagger(values, period)` VALUE node drawn into an effect's *iterable* slot is lifted
+by `compileEffect` into `Step.Stagger` (its list child takes the slot); the `(stagger period
+(effect …))` text form also compiles (`compileStagger`); anywhere else → `StaggerBadSlot`.
+`CompiledSigil.effects` is a computed getter (effects only, **stagger bodies included**) so
+metrics/describe/drift read it; **delays are uncounted in ξ/μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args, conditions)`
 — each effect owns its target (set-valued ENTITY expr: `Expr.Targets` self/area, or `Expr.RayEntity`). `Num`
 literals are folded from a `number(val_…)` digit sequence (3.0). Arithmetic polymorphic (vec3
 inferred). `SigilRuntime` evals per cast.
 
 ## spell/metrics — ξ/μ/φ/P(drift)
 
-Pure functions over the tree. **ξ = tree complexity** = `(b·w + a·Σdepth) / Π(1+sel_c)` (w=node
-count, Σdepth=path-length sum over effects+expr subtrees; conditions are NOT counted, they only
-*discount* — limiting gates narrow scope). **μ = pure per-glyph sum**: each `GlyphDef.mana` (a
-`ManaCost`: Const/Power/Linear) evaluated at that glyph's magnitude estimate; AoE is just the `area`
-glyph's own r² cost (additive, no breadth multiplier); dynamic scalars use nominal estimates
+Pure functions over the tree. **ξ = ξ_struct + ξ_load** (`Metrics(xiStruct, xiLoad, mana)`, `xi`
+computed). **ξ_struct = tree complexity** = `(b·w + a·Σdepth) / Π(1+sel_c)` (w=node count,
+Σdepth=path-length sum over effects+expr subtrees; conditions are NOT counted, they only *discount*
+— limiting gates narrow scope). **ξ_load (stability-system F) = windowed peak world impact**: per
+effect `glyph.xi × targetWeight(self 0.2/entity 1.0/block 0.3) × cardinality` (cube exact via
+const-fold else the 25³ cap, area = radius×density capped 32), bucketed into 20-tick windows by a
+virtual clock (`Delay` advances by its estimate, `Stagger` spreads one element per period,
+blocking); `xiLoad = max(peak, 0.3·total)`. Unknowns read pessimistically (unsized cube → cap;
+unsized delay/period → no discount). **μ = per-glyph sum × cardinality**: each `GlyphDef.mana` (a
+`ManaCost`: Const/Power/Linear) evaluated at that glyph's magnitude estimate, an effect's own cost
+**× its target cardinality** (energy is never time-discounted — μ=sum/kWh, ξ_load=peak/kW); AoE is
+the `area` glyph's own r² cost + the per-element effect cost; dynamic scalars use nominal estimates
 (health 14 / maxHP 20), vec3 destinations deferred (teleport flat). No structural-mana term.
 **φ=θ/ξ**, `P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13);
 `Drift` tier bands keyed to φ. Constants in `Tuning` + on glyphs are first-pass (verify with
@@ -68,7 +83,13 @@ conditions are **not** re-checked on resume. `SpellScheduler` = in-memory pendin
 `ServerTickEvents.END_SERVER_TICK` (registered in `Lethe.onInitialize`), keyed to
 `server.tickCount`; **transient** (a restart drops pending delays, like `ManaPool`) and **aborts** a
 parked segment if the caster died/despawned/changed dimension (mana was spent up front). `Drift`
-scales magnitudes only, leaving `Delay` steps untouched.
+scales magnitudes only (stagger bodies included), leaving `Delay` steps and periods untouched.
+
+**Stagger execution:** `runFrom` snapshots the body's resolved targets+conditions into one thunk
+per element (`staggerThunks`; magnitudes stay live), fires element 0 inline, parks the rest
+one-per-`period` via `SpellScheduler`, and resumes the spell after the last element (**blocking**).
+**List budget:** `SpellContext.listBudget` (1-elem IntArray holder, survives `copy()`/delays) caps
+*total* generated list elements per cast at `MAX_LIST_ELEMENTS = 25³`; only `cube` draws from it.
 
 ## spell/attribute, spell/lexicon, spell/sound
 

@@ -94,9 +94,17 @@ object SigilCompiler {
         compileNoEffect(child, cd, diag)?.let { steps += it } ?: run { ok = false }
         return@at
       }
+      // stagger wraps a child effect plus a period value — a mixed child set neither the effect nor
+      // value dispatch handles, so (like timer) it is special-cased ahead of the type dispatch.
+      if (cd.id == nid("stagger")) {
+        compileStagger(child, cd, diag)?.let { steps += it } ?: run { ok = false }
+        return@at
+      }
       when (cd.type) {
         GlyphType.EFFECT ->
-            compileEffect(child, cd, diag)?.let { steps += Step.Effect(it) } ?: run { ok = false }
+            compileEffect(child, cd, diag)?.let { (effect, period) ->
+              steps += if (period != null) Step.Stagger(effect, period) else Step.Effect(effect)
+            } ?: run { ok = false }
         GlyphType.CONDITION ->
             compileCondition(child, cd, diag)?.let { conditions += it } ?: run { ok = false }
         GlyphType.TECHNICAL -> {
@@ -106,8 +114,9 @@ object SigilCompiler {
       }
     }
 
-    // A spell needs at least one real effect; a body of only delays (or empty) is meaningless.
-    if (steps.none { it is Step.Effect }) {
+    // A spell needs at least one real effect; a body of only delays (or empty) is meaningless. A
+    // stagger carries an effect body, so it counts.
+    if (steps.none { it is Step.Effect || it is Step.Stagger }) {
       diag.report(CompileError.NoEffect)
       ok = false
     }
@@ -131,6 +140,66 @@ object SigilCompiler {
     val inputs = compileInputs(def, node.args, diag) ?: return null
     val value = inputs.firstOrNull() ?: return null
     return Step.Hold(value)
+  }
+
+  // ── Stagger (time-spreading wrapper) ─────────────────────────────────────────
+  // A mixed-child inner-ring step: exactly one EFFECT child is the body (compiled like any effect);
+  // the remaining value children fill the `period` NUMBER slot. CONDITION children are rejected —
+  // conditions belong on the body effect, not the wrapper. Mirrors compileEmbed's partition + count.
+  private fun compileStagger(node: SigilNode, def: GlyphDef, diag: Diag): Step.Stagger? {
+    var body: CompiledEffect? = null
+    var bodyCount = 0
+    val values = mutableListOf<SigilNode>()
+    var ok = true
+
+    for (child in node.args) {
+      // HOLE / GAMBIT are always value slots → the period (resolved in compileInputs/compileExpr).
+      if (child.glyph == SigilNode.HOLE || child.glyph == SigilNode.GAMBIT) {
+        values += child
+        continue
+      }
+      val cd = diag.at(child) { lookup(child.glyph, diag) }
+      if (cd == null) {
+        ok = false
+        continue
+      }
+      when (cd.type) {
+        GlyphType.EFFECT -> {
+          bodyCount++
+          diag.at(child) { compileEffect(child, cd, diag, allowStagger = false) }?.let {
+            if (body == null) body = it.effect
+          } ?: run { ok = false }
+        }
+        GlyphType.CONDITION -> {
+          diag.at(child) {
+            diag.report(CompileError.UnexpectedChildType(node.glyph, child.glyph, cd.type))
+          }
+          ok = false
+        }
+        // A value child (number/accessor/…) for the period slot; a misplaced technical step gets a
+        // "not a value expression" error downstream in compileInputs.
+        GlyphType.TECHNICAL -> values += child
+      }
+    }
+
+    // The wrapper text form carries exactly one value child — the period. (def.inputs describes the
+    // nested editor form `stagger(values, period)`, so it is not consulted here.) The period is
+    // validated even when the body is missing, so both badge.
+    if (values.size != 1) {
+      diag.report(CompileError.WrongArity(def.id, 1, values.size))
+      ok = false
+    }
+    val period = values.firstOrNull()?.let { compileExpr(it, ValueType.NUMBER, diag) }
+    if (bodyCount == 0) {
+      diag.report(CompileError.StaggerNeedsEffect)
+      ok = false
+    }
+    if (bodyCount > 1) {
+      diag.report(CompileError.StaggerTooManyEffects)
+      ok = false
+    }
+    if (!ok || body == null || period == null) return null
+    return Step.Stagger(body, period)
   }
 
   // ── Embed (meta root) ──────────────────────────────────────────────────────
@@ -197,7 +266,16 @@ object SigilCompiler {
   // Input slot 0 is the ENTITY target; the rest are the effect's value args. CONDITION children
   // are per-effect gates.
 
-  private fun compileEffect(node: SigilNode, def: GlyphDef, diag: Diag): CompiledEffect? {
+  /** One compiled effect child plus, when its iterable slot held a `stagger(values, period)` node,
+   * the lifted period — the nested surface form of [Step.Stagger] (stability-system G2). */
+  private data class EffectStep(val effect: CompiledEffect, val staggerPeriod: Expr? = null)
+
+  private fun compileEffect(
+      node: SigilNode,
+      def: GlyphDef,
+      diag: Diag,
+      allowStagger: Boolean = true,
+  ): EffectStep? {
     val conditions = mutableListOf<CompiledCondition>()
     val values = mutableListOf<SigilNode>()
     var ok = true
@@ -222,10 +300,34 @@ object SigilCompiler {
       else values += child
     }
 
+    // The nested stagger form (G2 lift): `stagger(values, period)` drawn into an *iterable* slot
+    // lifts out — its list child takes the slot (typed there by compileInputs) and the period turns
+    // the whole step into a Step.Stagger. Anywhere else — a non-iterable slot, a wrapper-form body
+    // (allowStagger = false), or deep in a value tree (inferExpr) — stagger is an error.
+    var period: Expr? = null
+    for (i in values.indices) {
+      val v = values[i]
+      if (fullId(v.glyph) != nid("stagger")) continue
+      diag.at(v) {
+        val slot = def.inputs.getOrNull(i)
+        if (!allowStagger || slot?.iterable != true || period != null) {
+          diag.report(CompileError.StaggerBadSlot)
+          ok = false
+        } else if (v.args.size != 2) {
+          diag.report(CompileError.WrongArity(v.glyph, 2, v.args.size))
+          ok = false
+        } else {
+          period = compileExpr(v.args[1], ValueType.NUMBER, diag) ?: run { ok = false; null }
+          values[i] = v.args[0] // the list child takes the slot
+        }
+      }
+    }
+
     val inputs = compileInputs(def, values, diag)
     if (inputs == null) return null
     val target = inputs.firstOrNull() ?: return null // slot 0 is always the target by metadata
-    return if (ok) CompiledEffect(def, target, inputs.drop(1), conditions) else null
+    return if (ok) EffectStep(CompiledEffect(def, target, inputs.drop(1), conditions), period)
+    else null
   }
 
   // ── Condition ────────────────────────────────────────────────────────────
@@ -323,6 +425,12 @@ object SigilCompiler {
       nid("vec_one") -> constVec(node, 1.0, 1.0, 1.0, diag)
       nid("self") -> targets(node, Expr.TargetKind.SELF, diag)
       nid("area") -> area(node, diag)
+      // A stagger reached as a plain value (deep in an expr tree) is misplaced — it only lifts from
+      // an effect's iterable slot (compileEffect) or wraps a body in the (stagger period effect) form.
+      nid("stagger") -> {
+        diag.report(CompileError.StaggerBadSlot)
+        null
+      }
       else ->
           when {
             isAccessor(def.id) -> accessor(node, def, diag)
