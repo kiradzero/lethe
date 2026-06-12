@@ -42,7 +42,7 @@ object GlyphRegistry {
               id = id("area"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
-              returns = ValueType.ENTITY,
+              returns = ValueType.LIST_ENTITY,
               xi = 3.0,
               inputs =
                   listOf(
@@ -69,7 +69,7 @@ object GlyphRegistry {
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
-                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.ENTITY, "target", iterable = true),
                       InputSlot(ValueType.NUMBER, "magnitude"),
                   ),
               mana = ManaCost.Power(1.0, 1.2),
@@ -87,7 +87,7 @@ object GlyphRegistry {
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
-                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.ENTITY, "target", iterable = true),
                       InputSlot(ValueType.NUMBER, "magnitude"),
                   ),
               mana = ManaCost.Power(1.5, 1.2),
@@ -105,7 +105,7 @@ object GlyphRegistry {
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
-                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.ENTITY, "target", iterable = true),
                       InputSlot(ValueType.NUMBER, "seconds"),
                   ),
               mana = ManaCost.Power(0.8, 1.2),
@@ -123,7 +123,7 @@ object GlyphRegistry {
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
-                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.ENTITY, "target", iterable = true),
                       InputSlot(ValueType.NUMBER, "duration"),
                   ),
               mana = ManaCost.Power(0.8, 1.2),
@@ -141,7 +141,7 @@ object GlyphRegistry {
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
-                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.ENTITY, "target", iterable = true),
                       InputSlot(ValueType.NUMBER, "duration"),
                   ),
               mana = ManaCost.Power(1.0, 1.2),
@@ -160,7 +160,7 @@ object GlyphRegistry {
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
-                      InputSlot(ValueType.ENTITY, "target"),
+                      InputSlot(ValueType.ENTITY, "target", iterable = true),
                       InputSlot(ValueType.VEC3, "destination"),
                   ),
               // Flat placeholder: teleport's real cost should scale with distance from the caster,
@@ -181,7 +181,7 @@ object GlyphRegistry {
               returns = ValueType.NONE,
               xi = 2.0,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.VEC3, "position")),
+              inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               // No scalar magnitude (slot 0 is a position), so price flat like teleport.
               mana = ManaCost.Const(3.0),
               description = "Breaks the block at a position",
@@ -219,7 +219,7 @@ object GlyphRegistry {
               returns = ValueType.NONE,
               xi = 1.5,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.VEC3, "position")),
+              inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               // No scalar magnitude (slot 0 is a position), so price flat like break_block.
               mana = ManaCost.Const(2.0),
               description = "Places a water source at a position",
@@ -234,7 +234,7 @@ object GlyphRegistry {
               returns = ValueType.NONE,
               xi = 1.5,
               returnKind = GlyphReturnKind.VOID,
-              inputs = listOf(InputSlot(ValueType.VEC3, "position")),
+              inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               mana = ManaCost.Const(2.0),
               description = "Removes a liquid (water/lava) block at a position",
           )
@@ -771,6 +771,30 @@ object GlyphRegistry {
                       InputSlot(ValueType.VEC3, "direction"),
                   ),
               description = "The facing normal of the block hit by a ray from origin along direction",
+          )
+      )
+
+  // ── TECHNICAL — list generators ─────────────────────────────────────────────
+  // Produce a LIST_* value fed into an iterable effect slot (the effect maps over each element). A
+  // generator is one structural node; its world cost scales with the list's static cardinality, priced
+  // by ξ_load (stability-system subtask F), not by per-instance μ — so mana stays the default flat 0.
+
+  // cube(corner_a, corner_b) → LIST_VEC3: every block-centre position in the box spanned by the two
+  // corners. Feed an iterable VEC3 effect slot (break_block / place_water / remove_liquid).
+  val CUBE =
+      register(
+          GlyphDef(
+              id = id("cube"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.LIST_VEC3,
+              xi = 0.0,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.VEC3, "corner_a"),
+                      InputSlot(ValueType.VEC3, "corner_b"),
+                  ),
+              description = "Every block position in the box between two corners",
           )
       )
 

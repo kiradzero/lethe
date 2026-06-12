@@ -118,13 +118,29 @@ sealed class Expr {
   }
 
   /**
-   * An entity selector — the target an effect acts on. Always [ValueType.ENTITY] and evaluated
-   * set-valued (`self`/`single` → 0..1 entities, `area` → the entities within [radius]).
+   * Enumerates every block-centre position in the axis-aligned box spanned by [cornerA] and
+   * [cornerB] (inclusive). Always [ValueType.LIST_VEC3] — fed to an iterable VEC3 effect slot, which
+   * then maps the effect over each position. Cardinality is bounded later by the max-length cap
+   * (stability-system subtask D).
+   */
+  data class Cube(val cornerA: Expr, val cornerB: Expr) : Expr() {
+    override val type
+      get() = ValueType.LIST_VEC3
+  }
+
+  /**
+   * An entity selector — the target an effect acts on. `self` is a single [ValueType.ENTITY]
+   * (0..1, also usable as an accessor subject); `area` is a [ValueType.LIST_ENTITY] (the entities
+   * within [radius]), consumed by an effect's iterable target slot.
    */
   data class Targets(val kind: TargetKind, val radius: Expr? = null, val center: Expr? = null) :
       Expr() {
     override val type
-      get() = ValueType.ENTITY
+      get() =
+          when (kind) {
+            TargetKind.SELF -> ValueType.ENTITY
+            TargetKind.AREA -> ValueType.LIST_ENTITY
+          }
   }
 
   enum class TargetKind {
@@ -151,6 +167,7 @@ sealed class Expr {
         is RayBlock -> null
         is RayFacing -> null
         is RayEntity -> null
+        is Cube -> null
         is MakeVec3 -> null
         is Targets -> null
         is Compare -> null
@@ -184,6 +201,7 @@ sealed class Expr {
         is RayBlock -> "ray_block(${origin.describe()}, ${direction.describe()})"
         is RayFacing -> "ray_facing(${origin.describe()}, ${direction.describe()})"
         is RayEntity -> "ray_entity(${origin.describe()}, ${direction.describe()})"
+        is Cube -> "cube(${cornerA.describe()}, ${cornerB.describe()})"
         is MakeVec3 -> "vec3(${x.describe()}, ${y.describe()}, ${z.describe()})"
         is Targets -> {
           val args = listOfNotNull(radius, center).joinToString(", ") { it.describe() }

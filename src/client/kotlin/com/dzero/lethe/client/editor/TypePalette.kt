@@ -21,7 +21,8 @@ object TypePalette {
         ValueType.ENTITY -> EditorTheme.ENTITY_ACCENT // amber — link (matches the entity triangle accent)
         ValueType.INVENTORY -> EditorTheme.TYPE_INVENTORY // copper — item container
         ValueType.BOOL -> EditorTheme.TYPE_BOOL // near-white — gate/event
-        ValueType.LIST -> EditorTheme.TYPE_LIST // magenta — collection
+        ValueType.LIST_ENTITY,
+        ValueType.LIST_VEC3 -> EditorTheme.TYPE_LIST // magenta — collection
         ValueType.NONE -> EditorTheme.INK // neutral ink — untyped (effects)
         ValueType.ANY -> EditorTheme.INK // neutral ink — ⊤ (polymorphic no_effect slot)
         ValueType.NEVER -> EditorTheme.INK // neutral ink — ⊥ (continue sentinel)

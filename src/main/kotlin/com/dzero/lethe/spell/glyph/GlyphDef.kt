@@ -34,5 +34,10 @@ data class GlyphDef(
     val description: String = "",
 )
 
-/** One auto-sprouted child slot. [role] is the hover label (e.g. "minuend", "radius"). */
-data class InputSlot(val type: ValueType, val role: String)
+/**
+ * One auto-sprouted child slot. [role] is the hover label (e.g. "minuend", "radius").
+ *
+ * [iterable] opts this slot into list-mapping: it then accepts either [type] or its list form
+ * (`type.asList`), and the glyph runs once per element. At most one slot per glyph is iterable.
+ */
+data class InputSlot(val type: ValueType, val role: String, val iterable: Boolean = false)

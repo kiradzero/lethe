@@ -6,6 +6,7 @@ import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
 import com.dzero.lethe.spell.glyph.GlyphType
 import com.dzero.lethe.spell.glyph.ValueType
+import com.dzero.lethe.spell.glyph.asList
 import com.dzero.lethe.spell.ir.Activation
 import com.dzero.lethe.spell.ir.SigilNode
 import java.util.IdentityHashMap
@@ -244,15 +245,22 @@ object SigilCompiler {
     }
     var ok = true
     val out = mutableListOf<Expr>()
-    for ((i, slot) in def.inputs.withIndex()) compileExpr(values[i], slot.type, diag)?.let {
-      out += it
-    } ?: run { ok = false }
+    for ((i, slot) in def.inputs.withIndex()) compileExpr(
+            values[i], slot.type, diag, iterable = slot.iterable)
+        ?.let { out += it } ?: run { ok = false }
     return if (ok) out else null
   }
 
   // ── Value expressions (live-typed) ─────────────────────────────────────────
 
-  private fun compileExpr(node: SigilNode, expected: ValueType, diag: Diag): Expr? =
+  // [iterable] slots additionally accept the list form of [expected] (`expected.asList`); the glyph
+  // then maps over the list's elements (handled downstream by the runtime).
+  private fun compileExpr(
+      node: SigilNode,
+      expected: ValueType,
+      diag: Diag,
+      iterable: Boolean = false
+  ): Expr? =
       diag.at(node) {
         if (node.glyph == SigilNode.HOLE) {
           diag.report(CompileError.MissingValue(expected))
@@ -260,7 +268,12 @@ object SigilCompiler {
         }
         val expr = inferExpr(node, diag) ?: return@at null
         // ⊥ (continue) coerces to any expected type; ⊤ (an ANY slot, e.g. no_effect) accepts any type.
-        if (expr.type != ValueType.NEVER && expected != ValueType.ANY && expr.type != expected) {
+        val matches =
+            expr.type == ValueType.NEVER ||
+                expected == ValueType.ANY ||
+                expr.type == expected ||
+                (iterable && expr.type == expected.asList)
+        if (!matches) {
           diag.report(CompileError.TypeMismatch(node.glyph, expected, expr.type))
           return@at null
         }
@@ -302,6 +315,7 @@ object SigilCompiler {
       nid("get_ray_block") -> rayBlock(node, diag)
       nid("get_ray_facing") -> rayFacing(node, diag)
       nid("get_raycast_entity") -> rayEntity(node, diag)
+      nid("cube") -> cube(node, diag)
       nid("make_vec3") -> makeVec3(node, diag)
       nid("vec_x") -> constVec(node, 1.0, 0.0, 0.0, diag)
       nid("vec_y") -> constVec(node, 0.0, 1.0, 0.0, diag)
@@ -548,6 +562,19 @@ object SigilCompiler {
     val direction = compileExpr(node.args[1], ValueType.VEC3, diag)
     if (origin == null || direction == null) return null
     return Expr.RayEntity(origin, direction)
+  }
+
+  // cube(corner_a: VEC3, corner_b: VEC3) → LIST_VEC3 (every block position in the box). Mirrors
+  // rayBlock; both corners compile before bailing so empty slots badge independently.
+  private fun cube(node: SigilNode, diag: Diag): Expr? {
+    if (node.args.size != 2) {
+      diag.report(CompileError.WrongArity(node.glyph, 2, node.args.size))
+      return null
+    }
+    val cornerA = compileExpr(node.args[0], ValueType.VEC3, diag)
+    val cornerB = compileExpr(node.args[1], ValueType.VEC3, diag)
+    if (cornerA == null || cornerB == null) return null
+    return Expr.Cube(cornerA, cornerB)
   }
 
   // ray_facing(origin: VEC3, direction: VEC3) → VEC3 (hit block's face normal). Mirrors rayBlock.

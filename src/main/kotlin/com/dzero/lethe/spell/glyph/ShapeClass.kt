@@ -28,7 +28,8 @@ fun ValueType.shapeClass(): ShapeClass? =
       ValueType.ENTITY,
       ValueType.INVENTORY -> ShapeClass.SHAPE3
       ValueType.BOOL -> ShapeClass.SHAPE4
-      ValueType.LIST -> ShapeClass.SHAPE5
+      ValueType.LIST_ENTITY,
+      ValueType.LIST_VEC3 -> ShapeClass.SHAPE5
       ValueType.NONE,
       ValueType.ANY,
       ValueType.NEVER -> null

@@ -77,11 +77,13 @@ object SigilRuntime {
   }
 
   // Applies one effect to its resolved target(s); returns true if it acted on at least one. Entity
-  // effects loop over the resolved set (per-target conditions gate each); position effects evaluate
-  // the VEC3 once (conditions resolve against the caster; a ZERO position is the ray-miss sentinel).
+  // effects loop over the resolved set (per-target conditions gate each); an iterable target slot may
+  // carry a single ENTITY (self) or a LIST_ENTITY (area) — both resolve through evalEntities. Position
+  // effects evaluate the VEC3 once (conditions resolve against the caster; ZERO is the ray-miss sentinel).
   private fun applyStep(effect: CompiledEffect, ctx: SpellContext): Boolean =
       try {
-        if (effect.target.type == ValueType.ENTITY) {
+        val t = effect.target.type
+        if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY) {
           val entities = evalEntities(effect.target, ctx)
           if (entities.isEmpty()) false
           else {
@@ -90,14 +92,21 @@ object SigilRuntime {
             true
           }
         } else {
+          // Position-targeted effect: slot 0 is a single VEC3, or a LIST_VEC3 (a `cube` generator)
+          // mapped over each block position. Conditions resolve once against the caster; a ZERO
+          // position is the ray-miss sentinel and is skipped (so a list acts on its valid elements).
           if (!checkAll(effect.conditions, ctx.caster, ctx)) false
           else {
-            val pos = evalVec3(effect.target, ctx)
-            if (pos == Vec3.ZERO) false
-            else {
+            val positions =
+                if (effect.target.type == ValueType.LIST_VEC3) evalVec3List(effect.target, ctx)
+                else listOf(evalVec3(effect.target, ctx))
+            var acted = false
+            for (pos in positions) {
+              if (pos == Vec3.ZERO) continue
               applyBlockEffect(effect, pos, ctx)
-              true
+              acted = true
             }
+            acted
           }
         }
       } catch (_: SkipEffect) {
@@ -112,7 +121,9 @@ object SigilRuntime {
       when (value.type) {
         ValueType.NUMBER -> evalNumber(value, ctx)
         ValueType.VEC3 -> evalVec3(value, ctx)
-        ValueType.ENTITY -> evalEntities(value, ctx)
+        ValueType.LIST_VEC3 -> evalVec3List(value, ctx)
+        ValueType.ENTITY,
+        ValueType.LIST_ENTITY -> evalEntities(value, ctx)
         ValueType.BOOL -> evalBoolean(value, ctx)
         else -> {} // NONE / ANY / NEVER: nothing meaningful to compute
       }
@@ -158,6 +169,33 @@ object SigilRuntime {
           it !== ctx.caster && it is LivingEntity
         }, 0.0f)
     return hit?.entity as? LivingEntity
+  }
+
+  // Vec3-list exprs are the position generators: cube → every block centre in its box. Mirrors
+  // evalEntities (If/Gambit/Skip threaded through), so it composes inside branches and gambits.
+  private fun evalVec3List(expr: Expr, ctx: SpellContext): List<Vec3> =
+      when (expr) {
+        is Expr.Cube -> cubePositions(expr.cornerA, expr.cornerB, ctx)
+        is Expr.If ->
+            if (evalBoolean(expr.cond, ctx)) evalVec3List(expr.then, ctx)
+            else evalVec3List(expr.otherwise, ctx)
+        is Expr.Gambit -> gambit(expr, ctx) { evalVec3List(it, ctx) }
+        is Expr.Skip -> throw SkipEffect
+        else -> emptyList()
+      }
+
+  // Every block-centre position in the inclusive box spanned by the two corner vec3s, drawn from the
+  // cast's shared list budget (so several cubes in one spell can't exceed the whole-IR ceiling). Each
+  // cube takes at most what remains and decrements it; once spent, later generators yield nothing.
+  private fun cubePositions(cornerA: Expr, cornerB: Expr, ctx: SpellContext): List<Vec3> {
+    val remaining = ctx.listBudget[0]
+    if (remaining <= 0) return emptyList()
+    val a = BlockPos.containing(evalVec3(cornerA, ctx))
+    val b = BlockPos.containing(evalVec3(cornerB, ctx))
+    // betweenClosed reuses a mutable cursor; take(remaining) bounds it before .center materializes Vec3s.
+    val out = BlockPos.betweenClosed(a, b).asSequence().take(remaining).map { it.center }.toList()
+    ctx.listBudget[0] = remaining - out.size
+    return out
   }
 
   // ── Conditions ───────────────────────────────────────────────────────────
@@ -294,6 +332,7 @@ object SigilRuntime {
         is Expr.MakeVec3 -> 0.0 // unreachable: compiler types these as VEC3
         is Expr.Targets,
         is Expr.RayEntity -> 0.0 // unreachable: compiler types these as ENTITY
+        is Expr.Cube -> 0.0 // unreachable: compiler types this as LIST_VEC3
         is Expr.Compare -> 0.0 // unreachable: compiler types these as BOOL
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalNumber(expr.then, ctx)
@@ -330,7 +369,8 @@ object SigilRuntime {
         is Expr.RayEntity,
         is Expr.MakeVec3,
         is Expr.Length,
-        is Expr.Targets -> false // unreachable: compiler types these as non-BOOL
+        is Expr.Targets,
+        is Expr.Cube -> false // unreachable: compiler types these as non-BOOL
       }
 
   private fun evalVec3(expr: Expr, ctx: SpellContext): Vec3 =
@@ -371,6 +411,7 @@ object SigilRuntime {
         is Expr.Length -> Vec3.ZERO // unreachable: compiler types this as NUMBER
         is Expr.Targets,
         is Expr.RayEntity -> Vec3.ZERO // unreachable: compiler types these as ENTITY
+        is Expr.Cube -> Vec3.ZERO // unreachable: compiler types this as LIST_VEC3
         is Expr.Compare -> Vec3.ZERO // unreachable: compiler types these as BOOL
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalVec3(expr.then, ctx)

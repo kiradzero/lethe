@@ -23,8 +23,10 @@ enum class ValueType {
   INVENTORY,
   /** A boolean gate (spell-level conditions). */
   BOOL,
-  /** An ordered collection of values. */
-  LIST,
+  /** An ordered collection of entities (e.g. the `area` selector). One level deep — never nested. */
+  LIST_ENTITY,
+  /** An ordered collection of vec3s (e.g. the `cube` generator's coordinates). One level deep. */
+  LIST_VEC3,
   /** No value: effects and meta glyphs. */
   NONE,
   /** Top type (⊤): a polymorphic slot that accepts any value — the `no_effect` anchor's input. As an
@@ -34,3 +36,29 @@ enum class ValueType {
    *  never produced as a real value — evaluating it aborts the enclosing effect. */
   NEVER,
 }
+
+/** True for the `LIST_*` family — a one-level-deep ordered collection. */
+val ValueType.isList: Boolean
+  get() = this == ValueType.LIST_ENTITY || this == ValueType.LIST_VEC3
+
+/** The element type of a `LIST_*`, or null for non-list types. */
+val ValueType.element: ValueType?
+  get() =
+      when (this) {
+        ValueType.LIST_ENTITY -> ValueType.ENTITY
+        ValueType.LIST_VEC3 -> ValueType.VEC3
+        else -> null
+      }
+
+/**
+ * The list form of an element type, or null if it has none. The single source of truth for which
+ * types are iterable — add a `LIST_*` member and one branch here to make a new element type listable
+ * (the no-nesting rule falls out: list types map to null).
+ */
+val ValueType.asList: ValueType?
+  get() =
+      when (this) {
+        ValueType.ENTITY -> ValueType.LIST_ENTITY
+        ValueType.VEC3 -> ValueType.LIST_VEC3
+        else -> null
+      }

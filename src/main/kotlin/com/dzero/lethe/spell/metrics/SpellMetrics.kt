@@ -77,6 +77,10 @@ object SpellMetrics {
           visit(e.origin, depth + 1)
           visit(e.direction, depth + 1)
         }
+        is Expr.Cube -> {
+          visit(e.cornerA, depth + 1)
+          visit(e.cornerB, depth + 1)
+        }
         is Expr.MakeVec3 -> {
           visit(e.x, depth + 1)
           visit(e.y, depth + 1)
@@ -147,6 +151,10 @@ object SpellMetrics {
           walk(e.origin)
           walk(e.direction)
         }
+        is Expr.Cube -> {
+          walk(e.cornerA)
+          walk(e.cornerB)
+        }
         is Expr.MakeVec3 -> {
           walk(e.x)
           walk(e.y)
@@ -204,6 +212,7 @@ object SpellMetrics {
         is Expr.RayBlock -> GlyphRegistry.GET_RAY_BLOCK.mana.eval(null)
         is Expr.RayFacing -> GlyphRegistry.GET_RAY_FACING.mana.eval(null)
         is Expr.RayEntity -> GlyphRegistry.GET_RAYCAST_ENTITY.mana.eval(null)
+        is Expr.Cube -> GlyphRegistry.CUBE.mana.eval(null)
         is Expr.MakeVec3 -> GlyphRegistry.MAKE_VEC3.mana.eval(null)
         is Expr.Length -> GlyphRegistry.LENGTH.mana.eval(null)
         is Expr.Num,
@@ -238,6 +247,7 @@ object SpellMetrics {
         is Expr.RayBlock -> null // a vec3 position, not a scalar magnitude
         is Expr.RayFacing -> null // a vec3 normal, not a scalar magnitude
         is Expr.RayEntity -> null // an entity, not a scalar magnitude
+        is Expr.Cube -> null // a vec3 list, not a scalar magnitude
         is Expr.MakeVec3 -> null // a vec3, not a scalar magnitude
         is Expr.Length -> null // derived from a runtime vec3; no static nominal
         is Expr.Targets -> null
