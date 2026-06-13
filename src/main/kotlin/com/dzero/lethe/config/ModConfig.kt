@@ -10,5 +10,5 @@ object ModConfig {
   var explosionGriefing: Boolean = true
 
   /** Debug: print the interruption roll (frac / P / outcome) to the casting player on each resume. */
-  var interruptionDebug: Boolean = true
+  var interruptionDebug: Boolean = false
 }

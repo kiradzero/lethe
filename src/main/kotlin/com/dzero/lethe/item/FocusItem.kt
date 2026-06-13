@@ -57,7 +57,6 @@ class FocusItem(properties: Properties) : Item(properties) {
 
     val msg =
         when (val report = SpellCaster.cast(compiled, SpellContext(player, level))) {
-          is SpellCaster.Report.NotEnoughMana -> CastFeedback.notEnoughMana(report)
           is SpellCaster.Report.Done -> CastFeedback.report(report)
         }
     player.sendSystemMessage(Component.literal(msg))

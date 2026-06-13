@@ -75,7 +75,6 @@ fun SubmitResult.feedback(): Pair<String, Boolean> =
               .format(activation, metrics.xi, metrics.mana.nominal())) to true
       is SubmitResult.Cast ->
           when (val r = report) {
-            is SpellCaster.Report.NotEnoughMana -> CastFeedback.notEnoughMana(r) to false
             is SpellCaster.Report.Done -> CastFeedback.report(r) to true
           }
     }

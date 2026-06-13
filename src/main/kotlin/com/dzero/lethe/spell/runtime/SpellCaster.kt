@@ -11,8 +11,6 @@ import net.minecraft.world.effect.MobEffects
 object SpellCaster {
 
   sealed class Report {
-    data class NotEnoughMana(val have: Double, val need: Double) : Report()
-
     data class Done(
         val metrics: SpellMetrics.Metrics,
         val phi: Double,
@@ -22,14 +20,15 @@ object SpellCaster {
         val runtime: SigilRuntime.CastResult,
         val manaSpent: Double,
         val manaLeft: Double,
+        // Peak μ/tick rate reached during the cast (amortised over each burst's span) and the caster's
+        // μ/tick cap; peakRate > manaCap means an overdraw strain (OverdrawDebuff) fired.
+        val peakRate: Double,
+        val manaCap: Double,
     ) : Report()
   }
 
   fun cast(sigil: CompiledSigil, ctx: SpellContext): Report {
     val metrics = SpellMetrics.compute(sigil)
-    // rev 2: world-impact μ is metered at runtime against the μ/s cap (subtask 3); until that exists the
-    // cast charges one iteration, so a multi-target spell is undercharged here by design.
-    val manaCost = metrics.mana.nominal()
     val theta = ctx.caster.getAttributeValue(ModAttributes.THETA)
     val maxMana = ctx.caster.getAttributeValue(ModAttributes.MANA_MAX)
     val tick = ctx.level.server.tickCount
@@ -37,8 +36,16 @@ object SpellCaster {
     val phi = metrics.harmony(theta)
     val pDrift = SpellMetrics.driftProbability(phi)
 
-    if (!ManaPool.spend(ctx.caster, manaCost, maxMana, tick))
-        return Report.NotEnoughMana(ManaPool.current(ctx.caster, maxMana, tick), manaCost)
+    // rev 2 step 3: structural μ (perCast) is charged once up front; world-impact μ (perTarget) is
+    // metered at fire time inside the runtime. No up-front affordability gate — a shortfall is blood-
+    // paid, and an unaffordable charge kills the caster (the only refusal). Fold perCast into the same
+    // tick meter so it counts toward this tick's μ/s strain alongside the runtime charges.
+    val perCast = ManaPool.charge(ctx.caster, metrics.mana.perCast, maxMana, tick)
+    if (perCast.lethal)
+        return done(metrics, phi, pDrift, Drift.Tier.NONE, false,
+            SigilRuntime.CastResult.Suppressed("blood cost exceeded life"), ctx, maxMana, tick)
+    ctx.meter.spend += metrics.mana.perCast
+    ctx.meter.total += metrics.mana.perCast
 
     val rng = ctx.caster.random
     var tier = Drift.Tier.NONE
@@ -56,17 +63,34 @@ object SpellCaster {
         if (misfired) SigilRuntime.CastResult.Suppressed("misfire (drift)")
         else SigilRuntime.execute(toCast, ctx)
 
-    return Report.Done(
-        metrics = metrics,
-        phi = phi,
-        driftProbability = pDrift,
-        driftTier = tier,
-        misfired = misfired,
-        runtime = runtime,
-        manaSpent = manaCost,
-        manaLeft = ManaPool.current(ctx.caster, maxMana, tick),
-    )
+    return done(metrics, phi, pDrift, tier, misfired, runtime, ctx, maxMana, tick)
   }
+
+  private fun done(
+      metrics: SpellMetrics.Metrics,
+      phi: Double,
+      pDrift: Double,
+      tier: Drift.Tier,
+      misfired: Boolean,
+      runtime: SigilRuntime.CastResult,
+      ctx: SpellContext,
+      maxMana: Double,
+      tick: Int,
+  ) =
+      Report.Done(
+          metrics = metrics,
+          phi = phi,
+          driftProbability = pDrift,
+          driftTier = tier,
+          misfired = misfired,
+          runtime = runtime,
+          // Total μ charged in the synchronous portion (a staggered tail meters further charges on
+          // later ticks, after this snapshot). manaLeft is the reserve now; blood paid is not shown.
+          manaSpent = ctx.meter.total,
+          manaLeft = ManaPool.current(ctx.caster, maxMana, tick),
+          peakRate = ctx.meter.peakRate,
+          manaCap = ctx.caster.getAttributeValue(ModAttributes.MANA_RATE),
+      )
 
   private fun applyCasterDebuff(ctx: SpellContext) {
     ctx.caster.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 200, 0))

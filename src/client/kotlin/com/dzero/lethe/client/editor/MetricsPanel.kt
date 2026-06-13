@@ -40,6 +40,7 @@ object MetricsPanel {
       metrics: SpellMetrics.Metrics?,
       theta: Double,
       maxMana: Double,
+      maxRate: Double,
       manaDynamic: Boolean,
       pending: Boolean,
   ) {
@@ -59,7 +60,7 @@ object MetricsPanel {
     line(g, x, row, "ξ", fmt(metrics?.xi), xiColor(metrics?.xi), pending); row += ROW
     line(g, x, row, "φ", fmtPhi(phi), tierColor(tier), pending); row += ROW
     line(g, x, row, "drift", driftText(pDrift, band), tierColor(tier), pending); row += ROW
-    val (mt, mc) = manaText(metrics?.mana, maxMana, manaDynamic)
+    val (mt, mc) = manaText(metrics?.mana, maxMana, maxRate, manaDynamic)
     line(g, x, row, "mana", mt, mc, pending)
   }
 
@@ -94,19 +95,30 @@ object MetricsPanel {
   }
 
   // SELF spell → a single total against the pool ("12 / 100", affordability-tinted). PER_TARGET → the
-  // per-cast base plus a per-target rate ("8 +4/t"), neutral: the real total is a cast-time fact.
-  private fun manaText(cost: ManaProfile?, maxMana: Double, dynamic: Boolean): Pair<String, Int> {
+  // per-cast base plus a per-target rate ("8 +4/t"). Tinted BAD on a statically-certain overdraw: a
+  // single-tick (instant) burst — SELF total, or one PER_TARGET charge — already exceeds the μ/tick cap.
+  // A stagger amortises over its period (gentler) and multi-target totals are a cast-time fact, so only
+  // the certain instant case warns here.
+  private fun manaText(
+      cost: ManaProfile?,
+      maxMana: Double,
+      maxRate: Double,
+      dynamic: Boolean,
+  ): Pair<String, Int> {
     if (cost == null) return "—" to DASH
     val prefix = if (dynamic) "~" else "" // "~": some magnitude is a cast-time estimate, not exact
     return when (cost.scope) {
       ManaProfile.Scope.SELF -> {
         val total = cost.nominal()
+        val strained = total > maxMana || total > maxRate
         "$prefix${fmt0(total)} / ${fmt0(maxMana)}" to
-            if (total > maxMana) EditorTheme.METRIC_BAD else EditorTheme.METRIC_GOOD
+            if (strained) EditorTheme.METRIC_BAD else EditorTheme.METRIC_GOOD
       }
       ManaProfile.Scope.PER_TARGET -> {
         val base = if (cost.perCast > 0.0) "$prefix${fmt0(cost.perCast)} " else ""
-        "$base+${fmtRate(cost.perTarget)}/t" to EditorTheme.METRIC_VALUE
+        val strained = (cost.perCast + cost.perTarget) > maxRate
+        "$base+${fmtRate(cost.perTarget)}/t" to
+            if (strained) EditorTheme.METRIC_BAD else EditorTheme.METRIC_VALUE
       }
     }
   }

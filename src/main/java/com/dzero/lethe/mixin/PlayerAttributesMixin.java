@@ -17,6 +17,7 @@ public class PlayerAttributesMixin {
   private static void lethe$addAttributes(CallbackInfoReturnable<AttributeSupplier.Builder> cir) {
     cir.getReturnValue()
         .add(ModAttributes.INSTANCE.getTHETA())
-        .add(ModAttributes.INSTANCE.getMANA_MAX());
+        .add(ModAttributes.INSTANCE.getMANA_MAX())
+        .add(ModAttributes.INSTANCE.getMANA_RATE());
   }
 }

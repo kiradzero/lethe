@@ -5,9 +5,6 @@ package com.dzero.lethe.spell.runtime
 // success vs failure as they see fit.
 object CastFeedback {
 
-  fun notEnoughMana(r: SpellCaster.Report.NotEnoughMana): String =
-      "Not enough mana: have %.1f, need %.1f".format(r.have, r.need)
-
   fun report(r: SpellCaster.Report.Done): String = buildString {
     val phiStr = if (r.phi.isInfinite()) "∞" else "%.3f".format(r.phi)
     when (val rt = r.runtime) {
@@ -18,8 +15,15 @@ object CastFeedback {
         "μ: %.1f spent, %.1f left   ξ: %.3f   φ: %s"
             .format(r.manaSpent, r.manaLeft, r.metrics.xi, phiStr)
     )
+    appendLine(rateLine(r))
     append("drift: %.1f%% → %s".format(r.driftProbability * 100.0, driftLabel(r)))
   }
+
+  // Peak μ/tick vs the cap; a peak above the cap means an overdraw strain (debuff) fired this cast.
+  private fun rateLine(r: SpellCaster.Report.Done): String =
+      if (r.peakRate > r.manaCap)
+          "rate: %.2f/t > %.2f (strained)".format(r.peakRate, r.manaCap)
+      else "rate: %.2f/t / %.2f cap".format(r.peakRate, r.manaCap)
 
   private fun driftLabel(r: SpellCaster.Report.Done): String =
       when (r.driftTier) {

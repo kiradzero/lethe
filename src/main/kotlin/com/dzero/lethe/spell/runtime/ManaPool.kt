@@ -2,6 +2,8 @@ package com.dzero.lethe.spell.runtime
 
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.min
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.LivingEntity
 
 // Server-side current-mana store. Max mana comes from the MANA_MAX attribute; this only
@@ -11,6 +13,11 @@ object ManaPool {
 
   // Fraction of max mana regenerated per tick → full pool in REGEN_TICKS ticks (here ~60 s).
   private const val REGEN_TICKS = 1200.0
+
+  // Blood payment (rev 2 step 3): once the reserve is dry, a charge's shortfall is paid from HP at
+  // this rate (1 HP = MANA_PER_HP μ). A charge that would cost more HP than the caster has is lethal
+  // and does not complete. Placeholder, tuned in playtest.
+  const val MANA_PER_HP = 5.0
 
   private class Entry(var mana: Double, var lastTick: Int)
 
@@ -22,14 +29,32 @@ object ManaPool {
     return e.mana
   }
 
-  // Spends [amount] if available; returns true on success. Assumes the caller already
-  // confirmed sufficiency via current(), but re-checks under the same entry.
-  fun spend(entity: LivingEntity, amount: Double, max: Double, nowTick: Int): Boolean {
+  // Outcome of a metered charge. [manaPaid] came from the reserve, [bloodPaid] from HP (at
+  // MANA_PER_HP). [lethal] means the charge needed more HP than the caster had: the caster is killed
+  // and the charge is NOT applied — the effect that requested it must not fire.
+  data class Charged(val manaPaid: Double, val bloodPaid: Double, val lethal: Boolean)
+
+  // Charges [amount] μ: drains the reserve first, then pays any shortfall in HP (blood magic). HP is
+  // reduced via setHealth — NOT hurt — so several charges in one tick don't get eaten by invulnerability
+  // frames. A shortfall the caster can't survive kills them ([lethal]); the caller aborts the cast.
+  fun charge(entity: LivingEntity, amount: Double, max: Double, nowTick: Int): Charged {
+    if (amount <= 1e-9) return Charged(0.0, 0.0, false)
     val e = pool.getOrPut(entity.uuid) { Entry(max, nowTick) }
     regen(e, max, nowTick)
-    if (e.mana + 1e-9 < amount) return false
-    e.mana = (e.mana - amount).coerceAtLeast(0.0)
-    return true
+
+    val fromMana = min(e.mana, amount)
+    e.mana -= fromMana
+    val shortfall = amount - fromMana
+    if (shortfall <= 1e-9) return Charged(fromMana, 0.0, false)
+
+    val hpCost = shortfall / MANA_PER_HP
+    val hp = entity.health.toDouble()
+    if (hpCost >= hp) {
+      (entity.level() as? ServerLevel)?.let { entity.kill(it) } ?: entity.setHealth(0f)
+      return Charged(fromMana, hp, true)
+    }
+    entity.health = (hp - hpCost).toFloat()
+    return Charged(fromMana, hpCost, false)
   }
 
   private fun regen(e: Entry, max: Double, nowTick: Int) {

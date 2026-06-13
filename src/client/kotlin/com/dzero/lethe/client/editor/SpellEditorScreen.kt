@@ -97,6 +97,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   private var metrics: SpellMetrics.Metrics? = null
   private var theta = 0.0
   private var maxMana = 0.0
+  private var maxRate = 0.0
   // True when some effect arg's value is only known at cast time (e.g. health from an accessor):
   // SpellMetrics prices it from a nominal estimate, so the reported mana is approximate (shown "~N").
   private var manaDynamic = false
@@ -177,6 +178,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     val player = Minecraft.getInstance().player
     theta = player?.getAttributeValue(ModAttributes.THETA) ?: 0.0
     maxMana = player?.getAttributeValue(ModAttributes.MANA_MAX) ?: 0.0
+    maxRate = player?.getAttributeValue(ModAttributes.MANA_RATE) ?: 0.0
     metrics = diag.sigil?.let { SpellMetrics.compute(it) }
     manaDynamic =
         diag.sigil?.effects?.any { e -> e.args.any { it.constValue() == null } } ?: false
@@ -288,6 +290,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         metrics ?: lastMetrics,
         theta,
         maxMana,
+        maxRate,
         if (pending) lastManaDynamic else manaDynamic,
         pending)
     errorOverlay.draw(g, dt, selectedTreeTarget)

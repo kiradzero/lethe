@@ -27,6 +27,16 @@ object ModAttributes {
           RangedAttribute("attribute.${Lethe.MOD_ID}.mana_max", 100.0, 0.0, 1.0e9),
       )
 
+  // μ/tick cap — mana the caster can spend per tick without strain. A burst's amortised rate above
+  // this (instant = spend/1 tick; a staggered element = cost/period) triggers OverdrawDebuff; the
+  // effect still fires (no throttle). Default a placeholder that lets a 1-tick stagger of cheap blocks
+  // pass but punishes instant area dumps. Tuned in playtest.
+  val MANA_RATE: Holder<Attribute> =
+      register(
+          "mana_rate",
+          RangedAttribute("attribute.${Lethe.MOD_ID}.mana_rate", 10.0, 0.0, 1.0e9),
+      )
+
   fun initialize() {
     /* accessing this object triggers registration */
   }

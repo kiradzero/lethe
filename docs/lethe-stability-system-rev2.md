@@ -219,7 +219,7 @@ metered mana" (needs step 3) and "lower own magic resistance" (needs step 4).
 1. **ξ_struct evaluator** — IR tree walk, weighted node count. Trivial vs. the old
    two-component version; no interval analysis, no windows. ✅
 2. φ formula + continuous drift roll + interruption hook. ✅
-3. Mana system: reserve, μ/s cap, exponential range cost, runtime metering.
+3. Mana system: reserve, μ/s cap, runtime metering, blood payment. ✅ (range cost dropped — see below)
 4. Magic-resistance attribute on entities/blocks (blocks ← hardness); direct-effect cost
    = base × resist; player ceiling.
 5. Stable UUID node IDs (prereq for VFX).
@@ -228,44 +228,82 @@ metered mana" (needs step 3) and "lower own magic resistance" (needs step 4).
 8. Boss phase resistance modulation + immunity feedback.
 9. Tier display + progression surfacing.
 
-## Step 3 — μ/s mana system: draft breakdown (next session, NOT yet approved)
+## Step 3 — μ/s mana system: AS-BUILT (2026-06-13, DONE & green)
 
-Goal: stop charging `mana.nominal()` (one iteration) up front; charge mana **as effects actually fire**,
-throttled by a per-second cap so powerful/wide spells self-phase over time. Closes the undercharge and
-lights the interruption "forfeit remaining metered mana" rung.
+Goal achieved: stop charging `mana.nominal()` up front; charge mana **as effects actually fire**, with a
+per-second cap that **punishes** (not throttles) overreach. The decisions D1–D3 were *reframed during
+design* away from the draft below — record the reframe, not the draft.
 
-**Current state:** `ManaPool` (transient, lazy regen, `MANA_MAX` attribute) + `ManaProfile(perCast,
-perTarget, scope)`. `SpellCaster.cast` spends `nominal() = perCast + perTarget` once, then runs. Multi-
-target/cube/stagger undercharged.
+**Decisions as settled (override the draft):**
+- **D1 — cap is a strain threshold, NOT a throttle.** The effect always fires in full. Each burst's spend
+  is converted to a **μ/tick** rate by amortising over its span — an instant burst over 1 tick, a
+  **staggered element over its period** (cost C every P ticks ⇒ C/P μ/tick) — and compared to the μ/tick
+  cap (`MANA_RATE`). A rate over the cap applies **deterministic** debuffs (`OverdrawDebuff`:
+  weakness/slowness/poison, amplifier ∝ overage Δ, no RNG). Self-phasing is a *player choice*: a longer
+  `stagger` period lowers the amortised rate → genuinely gentler (less strain), not merely slower — and a
+  period-0 stagger is instant (no spreading, no laundering past the cap). No auto-spread, no
+  element-dropping; `applyStep` stays synchronous. **Rate is μ/tick throughout** (display + cap), NOT μ/s.
+- **D2 — blood payment, not abort.** Mana and HP are one resource at **1 HP = `MANA_PER_HP` (5) μ**
+  (placeholder). A charge drains the reserve, then pays any shortfall from HP via **direct `setHealth`**
+  (NOT `hurt` — so multiple charges in one tick aren't eaten by invulnerability frames). A charge needing
+  more HP than the caster has is **lethal**: the caster is killed and that charge does NOT fire (death
+  before the effect), and the remainder fizzles. There is no `NotEnoughMana` refusal anymore — death is
+  the only refusal.
+- **D3 — no separate range term.** Distance is just a magnitude fed to each glyph's own
+  `ManaCost.eval(magnitude)`. **Subtask 3c dropped entirely.**
+- **D4 — defaults (placeholder):** `MANA_MAX` 100, `MANA_RATE` 10 μ/tick.
 
-**Key decisions to settle FIRST (before any 3a code):**
-- **D1 — auto-phasing.** When an *instant* effect (e.g. a 1000-block `cube`, no `stagger`) would exceed
-  the μ/s cap, does it (a) **auto-spread** across ticks against the cap (the rev2 "self-phases for free"
-  intent — but makes every position/area effect potentially time-spread, a real runtime change), or
-  (b) **hard-cap**: act on as many elements as this tick's budget allows, drop the rest? (a) is the
-  design's spirit; (b) is far simpler. *Recommend deciding (a) but prototyping (b) first.*
-- **D2 — dry reserve mid-cast.** A long auto-phased cast that drains the reserve: **stall** and resume as
-  regen drips in (channel), or **abort** the remainder? (Stall fits self-phasing; abort is simpler/safer.)
-- **D3 — range cost basis.** Exponential range cost priced on **runtime** distance (raycast/target dist)
-  vs a static estimate in `SpellMetrics`. Runtime is honest but the editor HUD then shows only an
-  estimate. Curve + base are untuned placeholders.
-- **D4 — defaults.** Starting `MANA_MAX` (reserve) and the new μ/s cap value — untuned, just need
-  non-zero starting numbers to feel it.
+**As-built code:**
+- `ModAttributes.MANA_RATE` (μ/tick cap) alongside `MANA_MAX`; both on the player via `PlayerAttributesMixin`.
+- `ManaPool.charge(entity, amount, max, tick): Charged(manaPaid, bloodPaid, lethal)` — reserve→blood,
+  death on lethal. `spend()` deleted.
+- `OverdrawDebuff.apply(caster, overflowPerTick)` — deterministic strain ladder (own file).
+- `SpellContext.meter: MeterState(spend, total, peakRate)` — per-cast, shared across `copy()`/delays like
+  `interrupt`. `spend` = current burst (reset on flush), `total` = cumulative (→ `manaSpent`),
+  `peakRate` = max μ/tick rate (→ feedback).
+- `SigilRuntime`: `chargeMetered` (charge + fold into meter, false on lethal) at every fire site —
+  entity loop, block loop, and each stagger element (`meteredFire`); `flushMeter(ctx, spanTicks)` at every
+  burst end converts spend→μ/tick (instant span 1; staggered element span = period) and compares to cap →
+  `OverdrawDebuff`. The stagger step flushes the instant burst at span 1, then meters its elements at the
+  period. Death propagation reads `caster.isDeadOrDying`; loops `break`, stagger tail stops scheduling.
+- `SpellCaster`: charges `perCast` once (folded into the tick meter), lethal → `Suppressed("blood cost
+  exceeded life")`; `Report.NotEnoughMana` removed; `Report.Done` gains `peakRate`/`manaCap` (μ/tick).
+- Feedback (3e): `CastFeedback` shows a `rate: N/t / cap` line (`> cap (strained)` when a debuff fired);
+  `MetricsPanel` tints the mana value BAD on a *statically-certain* instant (1-tick) overdraw (SELF total,
+  or one PER_TARGET charge, over the μ/tick cap) — a stagger amortises (gentler) and multi-target totals
+  stay a cast-time fact it can't know.
 
-**Proposed subtasks (each its own approval gate):**
-- **3a — runtime metering core.** Charge `perCast` once at cast; charge `perTarget` per resolved
-  entity/block **at fire time** in `applyStep`/`applyBlockEffect`/stagger thunks. Add per-tick spent
-  tracking + μ/s cap to `ManaPool`. Implements the D1 throttle. This is the meat.
-- **3b — μ/s cap attribute + reserve.** `ModAttributes.MANA_RATE` alongside `MANA_MAX`; `ManaPool`
-  enforces it. Defaults from D4.
-- **3c — exponential range cost.** Range term in μ (per D3); add to runtime metering and a static
-  estimate for the HUD.
-- **3d — interruption "forfeit metered mana".** On TERMINATE, drop the remaining metered budget. Tiny;
-  depends on 3a.
-- **3e — feedback.** `MetricsPanel`/`CastFeedback` show a μ/s rate + total estimate instead of a single
-  `nominal()` number. Depends on 3a's shape.
-- **DEFERRED (step 6):** physical **storage** blocks (extend reserve + peak μ/s) — needs the altar
-  multiblock; out of scope here. The μ/s cap is built reserve-only for now, storage as a future adder.
+**3d (interruption "forfeit metered mana") — DISSOLVED, no code.** It presupposed a pre-reserved budget.
+Under fire-time metering nothing is reserved: `TERMINATE` already stops firing → the remainder is never
+charged. Nothing to forfeit. (A *punitive* mana/HP forfeit on interruption would be a new mechanic, not 3d.)
 
-**Open risk (doc §"Open" #1):** with ξ_load gone, combat spells may cluster in a narrow ξ band — check
-the editor battery before deep tier-ladder work; orthogonal to step 3 but worth a glance while here.
+**DEFERRED (step 6):** physical **storage** blocks (extend reserve + peak μ/tick) — needs the altar
+multiblock. The cap is reserve-only for now.
+
+**Stagger period 0 = instant (not 1-tick).** A `stagger` whose period evaluates to ≤ 0 now fires every
+element in the same tick (was `coerceAtLeast(1L)` → a free 1-tick trickle that also laundered an instant
+AoE past the cap). A positive period spreads one element per period AND amortises each element's cost over
+that period (C/P μ/tick), so a longer period reads as a lower rate / less strain — the self-phase tradeoff
+(it pays in wall-clock time, and in reserve/blood as the reserve drains between firings). NOTE on the
+metric: the rate is amortised per-burst, not a sliding window — uniform elements all read C/P, so
+`peakRate` is accurate even though the `Report` snapshots only the synchronous portion.
+
+**Block magic-resistance not yet priced** (step 4): per-block μ is the flat glyph cost; vanilla hardness
+(dirt cheap / obsidian dear) is not folded in yet.
+
+**v1 limitations / caveats:**
+- `Report.manaSpent` (= `meter.total`) only covers the **synchronous** portion; a staggered tail meters
+  further charges on later ticks, after the Report snapshot. Blood paid is not surfaced in the report.
+- Two simultaneous casts by one entity share the reserve (correct) but have separate `meter`s (correct) —
+  no cross-cast rate mixing, since the meter lives on `SpellContext`.
+- `/lethe manatest` proves the **pure** metering: rate amortisation (spend ÷ span μ/tick) + the
+  `OverdrawDebuff.levelFor` ladder. The `ManaPool.charge` blood split mutates entity HP → verified
+  in-game (like the interruption accumulator), not headless.
+
+**Open risk (doc §"Open" #1) — CHECKED 2026-06-13, ξ does NOT collapse.** Hand-calc of the `metricstest`
+battery (ξ = `w + 0.5·Σdepth`): trivial self-heal ≈ 5.5, area/targeted combat ≈ 13–16, raycast-damage
+≈ 16.5, 10³ cube ≈ 26.5, staggered cube ≈ 29.5. The depth term already does the "nesting dearer" job the
+doc proposed as the fix, spreading spells across the `xiColor` tiers (blue<6 / ink<15 / amber<30 / red≥30).
+Entity-combat spells bunch ~13–16, but geometry/raycast widen the range to ~5–30, so the bare/circle/altar
+ladder is viable. Thresholds still need calibration against θ progression (step 9), but **no structural ξ
+fix is needed** before step 4.
