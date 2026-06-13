@@ -1,29 +1,34 @@
 package com.dzero.lethe.spell.runtime
 
-// Plain-text formatting of a cast outcome, shared by /cast and the focus item.
-// Presentation-neutral (returns String); callers wrap it in a Component and route
-// success vs failure as they see fit.
+import com.dzero.lethe.spell.metrics.SpellMetrics
+
+// Plain-text formatting of a cast outcome, shared by /cast and the focus item. Built when the WHOLE
+// cast finishes (SpellCaster.onComplete), so μ/blood/peak-rate cover delayed and staggered tails too.
+// Presentation-neutral (returns String); callers wrap it in a Component.
 object CastFeedback {
 
   fun report(r: SpellCaster.Report.Done): String = buildString {
-    val phiStr = if (r.phi.isInfinite()) "∞" else "%.3f".format(r.phi)
     when (val rt = r.runtime) {
       is SigilRuntime.CastResult.Cast -> appendLine("Cast.")
       is SigilRuntime.CastResult.Suppressed -> appendLine("Suppressed: ${rt.reason}")
     }
+    val phiStr = if (r.phi.isInfinite()) "∞" else "%.2f".format(r.phi)
+    val band = SpellMetrics.bandFor(r.phi).name.lowercase()
     appendLine(
-        "μ: %.1f spent, %.1f left   ξ: %.3f   φ: %s"
-            .format(r.manaSpent, r.manaLeft, r.metrics.xi, phiStr)
+        "ξ %.3f   φ %s (%s)   drift %.1f%% → %s"
+            .format(r.metrics.xi, phiStr, band, r.driftProbability * 100.0, driftLabel(r))
     )
-    appendLine(rateLine(r))
-    append("drift: %.1f%% → %s".format(r.driftProbability * 100.0, driftLabel(r)))
+    val blood = if (r.blood > 0.0) " · %.1f blood".format(r.blood) else ""
+    appendLine("μ %.1f spent%s · %.1f left".format(r.manaSpent, blood, r.manaLeft))
+    append(rateLine(r))
   }
 
-  // Peak μ/tick vs the cap; a peak above the cap means an overdraw strain (debuff) fired this cast.
+  // Whole-cast peak μ/tick vs the cap; a peak above the cap means overdraw strains fired (one per
+  // over-cap burst). This is the honest peak — an instant effect after a delay is its own 1-tick burst.
   private fun rateLine(r: SpellCaster.Report.Done): String =
       if (r.peakRate > r.manaCap)
-          "rate: %.2f/t > %.2f (strained)".format(r.peakRate, r.manaCap)
-      else "rate: %.2f/t / %.2f cap".format(r.peakRate, r.manaCap)
+          "rate peak %.2f/t > %.2f cap — strained ×%d".format(r.peakRate, r.manaCap, r.strains)
+      else "rate peak %.2f/t / %.2f cap".format(r.peakRate, r.manaCap)
 
   private fun driftLabel(r: SpellCaster.Report.Done): String =
       when (r.driftTier) {

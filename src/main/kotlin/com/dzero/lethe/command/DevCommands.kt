@@ -4,6 +4,7 @@ import com.dzero.lethe.spell.compiler.CompileError
 import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.SigilCompiler
 import com.dzero.lethe.spell.compiler.Step
+import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.editor.EditorFixtures
 import com.dzero.lethe.spell.editor.EditorOrigin
 import com.dzero.lethe.spell.editor.NumberNode
@@ -22,6 +23,7 @@ import com.dzero.lethe.spell.metrics.SpellMetrics
 import com.dzero.lethe.spell.parser.SigilParser
 import com.dzero.lethe.spell.runtime.Drift
 import com.dzero.lethe.spell.runtime.Interruption
+import com.dzero.lethe.spell.runtime.MagicResist
 import com.dzero.lethe.spell.runtime.OverdrawDebuff
 import com.dzero.lethe.spell.runtime.SigilRuntime
 import com.dzero.lethe.spell.runtime.SpellContext
@@ -53,6 +55,7 @@ object DevCommands {
       literal("staggertest") { runs { staggerTest(source) } }
       literal("interruptiontest") { runs { interruptionTest(source) } }
       literal("manatest") { runs { manaTest(source) } }
+      literal("resisttest") { runs { resistTest(source) } }
     }
   }
 
@@ -233,6 +236,55 @@ object DevCommands {
     val msg =
         literalText("") {
           text("Mana μ/tick metering (stability rev 2 step 3)") { color = GOLD }
+          newLine()
+          for ((label, pass) in checks) {
+            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
+            text(label)
+            newLine()
+          }
+          val passed = checks.count { it.second }
+          text("$passed/${checks.size} passed") { color = if (passed == checks.size) GREEN else RED }
+        }
+    source.sendSuccess({ msg }, false)
+  }
+
+  // Magic-resistance proof (stability rev 2 step 4). Pure: asserts the two formulas + their ordering.
+  // entity()/block() themselves read live game-state (maxHealth / MAGIC_RESIST attribute / block
+  // hardness) and are exercised in-game; the math behind them is the testable seam here.
+  private fun resistTest(source: CommandSourceStack) {
+    val checks = mutableListOf<Pair<String, Boolean>>()
+
+    // Mob gradient = maxHealth / REF (rabbit 3 < zombie 20 < iron golem 100).
+    val rabbit = MagicResist.fromMaxHealth(3.0)
+    val zombie = MagicResist.fromMaxHealth(20.0)
+    val golem = MagicResist.fromMaxHealth(100.0)
+    checks += "mob gradient rabbit<zombie<golem" to (rabbit < zombie && zombie < golem)
+    checks += "zombie (20 HP) = 1.0" to (abs(zombie - 1.0) < 1e-9)
+
+    // Self is its own (cheap) rung, below any mob.
+    checks += "self < zombie" to (MagicResist.SELF_RESIST < zombie)
+
+    // Player ceiling: the MAGIC_RESIST attribute default equals an iron golem (newbie calibration),
+    // so a fresh player sits above the common mobs.
+    val playerDefault = ModAttributes.MAGIC_RESIST.value().defaultValue
+    checks += "player default = golem (100 HP)" to (abs(playerDefault - golem) < 1e-9)
+    checks += "player default > zombie" to (playerDefault > zombie)
+
+    // Block hardness mapping: floor on free blocks, monotonic in hardness (dirt<stone<obsidian),
+    // unbreakable (-1) clamps to the floor.
+    val free = MagicResist.fromHardness(0.0)
+    val dirt = MagicResist.fromHardness(0.5)
+    val stone = MagicResist.fromHardness(1.5)
+    val obsidian = MagicResist.fromHardness(50.0)
+    checks += "free block = floor" to (abs(free - MagicResist.BLOCK_FLOOR) < 1e-9)
+    checks += "hardness-1 block = 1.0 (unit anchor)" to (abs(MagicResist.fromHardness(1.0) - 1.0) < 1e-9)
+    checks += "dirt<stone<obsidian" to (dirt < stone && stone < obsidian)
+    checks += "unbreakable (-1) = floor" to (abs(MagicResist.fromHardness(-1.0) - MagicResist.BLOCK_FLOOR) < 1e-9)
+    checks += "obsidian > self" to (obsidian > MagicResist.SELF_RESIST)
+
+    val msg =
+        literalText("") {
+          text("Magic resistance (stability rev 2 step 4)") { color = GOLD }
           newLine()
           for ((label, pass) in checks) {
             text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }

@@ -18,6 +18,7 @@ public class PlayerAttributesMixin {
     cir.getReturnValue()
         .add(ModAttributes.INSTANCE.getTHETA())
         .add(ModAttributes.INSTANCE.getMANA_MAX())
-        .add(ModAttributes.INSTANCE.getMANA_RATE());
+        .add(ModAttributes.INSTANCE.getMANA_RATE())
+        .add(ModAttributes.INSTANCE.getMAGIC_RESIST());
   }
 }

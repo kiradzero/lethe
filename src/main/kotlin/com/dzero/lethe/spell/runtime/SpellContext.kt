@@ -30,12 +30,28 @@ data class SpellContext(
     // each burst. Shared across copy()/delays like [interrupt] so a staggered cast meters each tick's
     // element separately under one holder.
     val meter: MeterState = MeterState(),
+    // Debug feedback delivery. [feedback] is the caller's sink (e.g. send a chat line); [onComplete] is
+    // set by SpellCaster to build+push the final readout. Both fire once, when the WHOLE cast finishes
+    // (synchronous casts fire immediately; a delayed/staggered cast fires from the scheduler when no
+    // parked segment remains for this context). Constructor `var`s so copy() carries them onto the
+    // bindings-context the cast actually runs on.
+    var feedback: ((String) -> Unit)? = null,
+    var onComplete: ((SpellContext) -> Unit)? = null,
 )
 
 // spend = mana charged in the current burst (reset on flush); total = cumulative mana charged across
 // the whole cast (never reset) — reported as manaSpent. peakRate = the highest μ/tick rate seen at any
 // flush (burst spend amortised over its span: 1 tick instant, the period for a staggered element).
-class MeterState(var spend: Double = 0.0, var total: Double = 0.0, var peakRate: Double = 0.0)
+// blood = HP-paid μ across the whole cast (reserve ran dry); strains = number of over-cap bursts (each
+// fired an OverdrawDebuff). done guards the one-shot completion signal.
+class MeterState(
+    var spend: Double = 0.0,
+    var total: Double = 0.0,
+    var peakRate: Double = 0.0,
+    var blood: Double = 0.0,
+    var strains: Int = 0,
+    var done: Boolean = false,
+)
 
 // pressure = accumulated disruption (0..1); lastHealth = caster health at the previous sample (NaN
 // until first set). Damage adds to pressure, an undamaged span decays it; healing/absolute HP are

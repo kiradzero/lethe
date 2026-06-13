@@ -95,9 +95,12 @@ object LethePackets {
       // The receiver runs in a coroutine; hop to the server thread before touching world state.
       ctx.server.execute {
         val (msg, ok) = SpellSubmission.submit(player, player.level(), node).feedback()
-        player.sendSystemMessage(
-            Component.literal(msg).withStyle(if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
-        )
+        // A successful cast's readout is delivered asynchronously via the context sink (it may be a
+        // delayed cast), so its synchronous message is empty — don't send a blank line for it.
+        if (msg.isNotEmpty())
+            player.sendSystemMessage(
+                Component.literal(msg).withStyle(if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
+            )
       }
     }
 

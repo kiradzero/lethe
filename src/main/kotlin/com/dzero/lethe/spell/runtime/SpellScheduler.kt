@@ -33,7 +33,20 @@ object SpellScheduler {
     val due = pending.filter { it.fireAtTick <= now }
     if (due.isEmpty()) return
     pending.removeAll(due.toSet())
-    for (p in due) if (casterValid(p.ctx)) p.resume()
+    for (p in due) {
+      if (casterValid(p.ctx)) p.resume()
+      // The cast is complete once a resumed segment leaves nothing parked for this context (it didn't
+      // schedule a follow-up): fire the deferred feedback. Also fires when the caster was invalidated
+      // (resume skipped) — the cast is over either way.
+      signalIfIdle(p.ctx)
+    }
+  }
+
+  /** Fire [SpellContext.onComplete] once, when no parked segment remains for [ctx]. */
+  fun signalIfIdle(ctx: SpellContext) {
+    if (ctx.meter.done || pending.any { it.ctx === ctx }) return
+    ctx.meter.done = true
+    ctx.onComplete?.invoke(ctx)
   }
 
   // Abort-on-interruption: a parked segment is dropped if the caster died, despawned, or left the

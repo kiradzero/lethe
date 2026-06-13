@@ -291,9 +291,20 @@ metric: the rate is amortised per-burst, not a sliding window — uniform elemen
 **Block magic-resistance not yet priced** (step 4): per-block μ is the flat glyph cost; vanilla hardness
 (dirt cheap / obsidian dear) is not folded in yet.
 
-**v1 limitations / caveats:**
-- `Report.manaSpent` (= `meter.total`) only covers the **synchronous** portion; a staggered tail meters
-  further charges on later ticks, after the Report snapshot. Blood paid is not surfaced in the report.
+**Whole-cast deferred feedback (2026-06-13, supersedes the synchronous-snapshot limitation).** The cast
+readout used to be built the instant the cast *returned* — which for a delayed/staggered spell is when it
+*parks*, so a post-delay overdraw (e.g. an `explosion` firing after a `timer`) applied max strain while the
+feedback still showed only the pre-delay rate (the "2/t lie"). Now the readout is **deferred to true
+whole-cast completion**: `SpellContext` carries a `feedback` sink + `onComplete`; `SpellScheduler.
+signalIfIdle(ctx)` fires `onComplete` once, when no parked segment remains for that ctx (immediately for a
+synchronous cast, from the scheduler tick otherwise). `MeterState` gained `blood` (HP-paid μ) and `strains`
+(over-cap burst count); the readout now shows whole-cast `μ spent · blood · left`, the honest **peak μ/tick
+(per-burst, so an instant effect after a delay is still its own 1-tick spike — no delay-laundering)** with
+the strain count, and ξ/φ+band/drift. Plumbing: `SpellCaster.cast` runs on the bindings-context `rc` and
+sets `rc.onComplete`; `execute` no longer re-copies (completion must key off the scheduling ctx); the focus
+item / `/cast` / editor-commit set the sink to player chat and emit no synchronous Cast message. Still
+debug-only. Per-burst metering model unchanged (confirmed correct: a delay refills the reserve, it does not
+amortise an instant effect's rate).
 - Two simultaneous casts by one entity share the reserve (correct) but have separate `meter`s (correct) —
   no cross-cast rate mixing, since the meter lives on `SpellContext`.
 - `/lethe manatest` proves the **pure** metering: rate amortisation (spend ÷ span μ/tick) + the
@@ -307,3 +318,58 @@ doc proposed as the fix, spreading spells across the `xiColor` tiers (blue<6 / i
 Entity-combat spells bunch ~13–16, but geometry/raycast widen the range to ~5–30, so the bare/circle/altar
 ladder is viable. Thresholds still need calibration against θ progression (step 9), but **no structural ξ
 fix is needed** before step 4.
+
+## Step 4 — magic resistance: AS-BUILT (2026-06-13, DONE & green)
+
+Per-target multiplier on the **μ** cost of *direct magical* effects (Change 6). `perTargetCost =
+glyph.mana.eval(magnitude) × resist(target)`. Reframed from the draft "new attribute on every entity":
+mobs derive resistance from **max health** (already game-state, already MAX_HEALTH-modifier-driven), so
+no per-mob attribute or all-entity mixin. Only **players** carry the resistance as a real attribute (it's
+progression — buffable by gear/leveling/debuffs).
+
+**Decisions as settled:**
+- **Entity resist (`MagicResist.entity`)**: `target === caster` ⇒ `SELF_RESIST` (0.2, self is its own
+  cheap rung — a self-buff must not pay the player ceiling); `target is Player` ⇒ the `MAGIC_RESIST`
+  attribute; else ⇒ `maxHealth / REF_HP` (REF 20 ⇒ zombie 1.0, iron golem 5.0, rabbit 0.15).
+- **Player ceiling** = the `MAGIC_RESIST` attribute, **default 5.0** = iron-golem-equiv (100 HP / 20).
+  Newbie calibration is the golem, **not the wither** (a boss, excluded). Being an attribute, it rises
+  with progression and a debuff can lower it — the "reduce the target's resistance" support spell is
+  free once that glyph exists (it modifies the attribute / max-HP).
+- **Block resist (`MagicResist.block`)** = `max(BLOCK_FLOOR, hardness × BLOCK_K)` over vanilla
+  `getDestroySpeed`; **K = 1.0 is the unit anchor** — a hardness-1 block costs 1.0, the same nominal as
+  a 20-HP mob ("1 talant = break one hardness-1 block / hit one baseline mob"). Floor 0.05 (free blocks
+  aren't free). Dirt 0.5, stone 1.5, obsidian 50. Unbreakable (hardness −1) clamps to the floor.
+  - **Applies to `break_block` ONLY** (the one effect whose target *is* the block — you overcome its
+    hardness). Special-cased by glyph identity in `SigilRuntime.blockResist`, not a `GlyphDef` flag
+    (only one effect needs it; opt-in machinery was overdesign). AoE/placement effects anchored on a
+    position — `explosion`, `place_water`, `remove_liquid` — stay **flat** (resist 1.0). *Why this
+    matters:* they're priced on the anchor block they happen to sit on, not a target they overcome; an
+    `explosion(ray_block, power)` resting on stone/obsidian would otherwise be taxed ×hardness, and
+    `remove_liquid` ×(water `getDestroySpeed` 100) — both blew a caster's reserve to a lethal blood
+    cost in testing (the bug that surfaced this). The HUD prices flat, so a `break_block` on a hard
+    block still costs more at cast than the estimate — accepted (blood-magic surprise is in-genre).
+- **Indirect damage bypasses** (Change 7) falls out for free — fall/physical damage never routes through
+  `MagicResist`, so dropping a block on a tough mob is unscaled.
+- **FUTURE — split the self rung.** Today every caster-targeted effect shares `SELF_RESIST` (0.2). Self
+  *status effects* (buffs) and self *movement* (dash/teleport) should later be separated into distinct
+  cost rungs — movement likely dearer than a passive buff. Not built; the single self multiplier is v1.
+- **FUTURE — `place_water` shouldn't replace solid blocks.** It currently sets the target position
+  regardless of what's there; it should only fill air/replaceable. Noted, deferred.
+
+**As-built code:**
+- `ModAttributes.MAGIC_RESIST` (default 5.0, syncable) added to players only in `PlayerAttributesMixin`.
+- `spell/runtime/MagicResist.kt` — pure seams `fromMaxHealth`/`fromHardness` + the `entity`/`block`
+  game-state adapters.
+- `SigilRuntime`: the per-target `cost` moved **inside** each loop — entity loop multiplies by
+  `MagicResist.entity(entity, caster)`, block loop by `blockResist(effect, ctx, pos)` (break_block →
+  `MagicResist.block`, else 1.0), and the stagger thunk snapshots its element's resist at build time
+  (`meteredFire(effect, ctx, resist)`).
+- Proof `/lethe resisttest` — fully headless (resist only *reads* state): mob gradient, self<mob,
+  player-default = golem, block hardness floor + monotonicity, unbreakable = floor.
+
+**Metrics/editor HUD stays nominal (resist = 1).** Static analysis can't know the runtime target, same
+pessimism pattern as cube cardinality — the cast charges the real resist; the HUD shows the base μ.
+
+**Placeholder tension (note for tuning):** only blocks with hardness < 0.2 (grass, snow layer) read
+cheaper than a self-effect (`SELF_RESIST` 0.2), a trivial bottom-end inversion of the spec's "self <
+blocks" rung. Harmless; raise `BLOCK_FLOOR` to ≥ `SELF_RESIST` if the strict ordering is wanted.

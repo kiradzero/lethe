@@ -68,9 +68,12 @@ multiply**, the real target count is a runtime fact. `scope` is `SELF` when ever
 caster (one known target, a single total), else `PER_TARGET` (a per-target rate; a future `RANGED`
 min/max lands with the magic-resistance attribute). `nominal() = perCast + perTarget` is the
 representative single-target total. Dynamic scalars use nominal estimates (health 14 / maxHP 20), vec3
-destinations deferred (teleport flat). **Cast charge (interim)** — `SpellCaster` charges
-`mana.nominal()` (one iteration); correct multi-target charging returns as **runtime μ/s metering**
-(rev-2 subtask 3), so a multi-target spell is undercharged at cast until then. **φ=θ/ξ**,
+destinations deferred (teleport flat). **Cast charge (rev-2 steps 3–4, DONE)** — `perCast` is charged
+up front; `perTarget` is metered **at fire time** per resolved target, **× the target's magic
+resistance** (`MagicResist`: entity = self 0.2 / mob maxHP÷20 / player `MAGIC_RESIST` attr; block
+hardness only on `break_block`). The μ/tick rate per burst (instant=spend/1, staggered element=cost/
+period) is compared to the `MANA_RATE` cap; over-cap fires deterministic `OverdrawDebuff` (the editor HUD
+still prices nominal, resist=1, since the target is a runtime fact). **φ=θ/ξ**,
 `P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13); `Drift` tier bands
 keyed to φ, plus `DriftBand`/`bandFor(φ)` for the §6 musical readout (unison/consonance/tension/
 tritone/dissonance) the HUD names. Constants in `Tuning` + on glyphs are first-pass (verify with
@@ -97,6 +100,19 @@ per element (`staggerThunks`; magnitudes stay live), fires element 0 inline, par
 one-per-`period` via `SpellScheduler`, and resumes the spell after the last element (**blocking**).
 **List budget:** `SpellContext.listBudget` (1-elem IntArray holder, survives `copy()`/delays) caps
 *total* generated list elements per cast at `MAX_LIST_ELEMENTS = 25³`; only `cube` draws from it.
+
+**μ metering + blood (rev-2 step 3):** `ManaPool.charge` drains the reserve then pays any shortfall
+from HP (`MANA_PER_HP`, via `setHealth` not `hurt`); an unaffordable charge is **lethal** (caster
+killed, charge doesn't fire). `chargeMetered`/`flushMeter` fold each charge into `SpellContext.meter`
+(`MeterState`: spend/total/peakRate/**blood**/**strains**, shared across `copy()`/delays like
+`listBudget`); a burst's amortised μ/tick over the `MANA_RATE` cap fires `OverdrawDebuff`.
+**Cast-lifecycle hook (feedback rework):** `SpellCaster.cast` runs on the bindings-context (the copy
+moved here from `execute`, so completion keys off the scheduling ctx) and sets `ctx.onComplete`;
+`SpellScheduler.signalIfIdle(ctx)` fires it **once**, when no parked segment remains — immediately for
+a synchronous cast, from the scheduler tick for a delayed/staggered one. The cast readout
+(`CastFeedback`, debug-only) is built there from the *whole-cast* meter and pushed to the `ctx.feedback`
+sink (player chat), so a post-delay overdraw is reported honestly. This hook + per-cast accounting is
+**reusable** (VFX `on_cast_end`, single-use circle burn, θ award, boss saturation) — see the rev-2 doc.
 
 ## spell/attribute, spell/lexicon, spell/sound
 

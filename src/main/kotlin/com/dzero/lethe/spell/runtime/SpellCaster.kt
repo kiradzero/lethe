@@ -24,6 +24,10 @@ object SpellCaster {
         // μ/tick cap; peakRate > manaCap means an overdraw strain (OverdrawDebuff) fired.
         val peakRate: Double,
         val manaCap: Double,
+        // HP-paid μ (reserve ran dry) and the number of over-cap bursts (each fired an OverdrawDebuff)
+        // across the WHOLE cast — populated at completion, so a delayed/staggered tail is included.
+        val blood: Double,
+        val strains: Int,
     ) : Report()
   }
 
@@ -36,34 +40,55 @@ object SpellCaster {
     val phi = metrics.harmony(theta)
     val pDrift = SpellMetrics.driftProbability(phi)
 
-    // rev 2 step 3: structural μ (perCast) is charged once up front; world-impact μ (perTarget) is
-    // metered at fire time inside the runtime. No up-front affordability gate — a shortfall is blood-
-    // paid, and an unaffordable charge kills the caster (the only refusal). Fold perCast into the same
-    // tick meter so it counts toward this tick's μ/s strain alongside the runtime charges.
-    val perCast = ManaPool.charge(ctx.caster, metrics.mana.perCast, maxMana, tick)
-    if (perCast.lethal)
-        return done(metrics, phi, pDrift, Drift.Tier.NONE, false,
-            SigilRuntime.CastResult.Suppressed("blood cost exceeded life"), ctx, maxMana, tick)
-    ctx.meter.spend += metrics.mana.perCast
-    ctx.meter.total += metrics.mana.perCast
+    // Run on a context carrying the spell's gambit bindings — completion/feedback must key off THIS
+    // object, since it (not the caller's) is what schedules parked segments. copy() shares the meter and
+    // the feedback sink by reference; SigilRuntime.execute no longer re-copies.
+    val rc = if (sigil.bindings.isEmpty()) ctx else ctx.copy(bindings = sigil.bindings)
 
-    val rng = ctx.caster.random
     var tier = Drift.Tier.NONE
     var misfired = false
+    var outcome: SigilRuntime.CastResult = SigilRuntime.CastResult.Cast
+
+    // Deferred debug feedback: built from the LIVE meter when the whole cast finishes — immediately for a
+    // synchronous cast (signalIfIdle below), or from the scheduler once the last delayed/staggered
+    // segment drains. tier/misfired/outcome are captured by reference and read at fire time.
+    rc.onComplete = { c ->
+      c.feedback?.invoke(
+          CastFeedback.report(
+              done(metrics, phi, pDrift, tier, misfired, outcome, c, maxMana, c.level.server.tickCount)
+          )
+      )
+    }
+
+    // rev 2 step 3: structural μ (perCast) is charged once up front; world-impact μ is metered at fire
+    // time inside the runtime. No affordability gate — a shortfall is blood-paid, and an unaffordable
+    // charge kills the caster (the only refusal).
+    val perCast = ManaPool.charge(rc.caster, metrics.mana.perCast, maxMana, tick)
+    rc.meter.blood += perCast.bloodPaid
+    if (perCast.lethal) {
+      outcome = SigilRuntime.CastResult.Suppressed("blood cost exceeded life")
+      SpellScheduler.signalIfIdle(rc)
+      return done(metrics, phi, pDrift, tier, misfired, outcome, rc, maxMana, tick)
+    }
+    rc.meter.spend += metrics.mana.perCast
+    rc.meter.total += metrics.mana.perCast
+
+    val rng = rc.caster.random
     var toCast = sigil
     if (rng.nextDouble() < pDrift) {
       tier = Drift.tierFor(phi)
       val drift = Drift.apply(sigil, tier, rng)
       misfired = drift.misfired
       toCast = drift.sigil
-      if (drift.casterDebuff) applyCasterDebuff(ctx)
+      if (drift.casterDebuff) applyCasterDebuff(rc)
     }
 
-    val runtime =
+    outcome =
         if (misfired) SigilRuntime.CastResult.Suppressed("misfire (drift)")
-        else SigilRuntime.execute(toCast, ctx)
-
-    return done(metrics, phi, pDrift, tier, misfired, runtime, ctx, maxMana, tick)
+        else SigilRuntime.execute(toCast, rc)
+    // Fires onComplete now if nothing parked; a delayed/staggered cast defers it to the scheduler.
+    SpellScheduler.signalIfIdle(rc)
+    return done(metrics, phi, pDrift, tier, misfired, outcome, rc, maxMana, tick)
   }
 
   private fun done(
@@ -84,12 +109,12 @@ object SpellCaster {
           driftTier = tier,
           misfired = misfired,
           runtime = runtime,
-          // Total μ charged in the synchronous portion (a staggered tail meters further charges on
-          // later ticks, after this snapshot). manaLeft is the reserve now; blood paid is not shown.
           manaSpent = ctx.meter.total,
           manaLeft = ManaPool.current(ctx.caster, maxMana, tick),
           peakRate = ctx.meter.peakRate,
           manaCap = ctx.caster.getAttributeValue(ModAttributes.MANA_RATE),
+          blood = ctx.meter.blood,
+          strains = ctx.meter.strains,
       )
 
   private fun applyCasterDebuff(ctx: SpellContext) {

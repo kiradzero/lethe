@@ -52,8 +52,9 @@ object SigilRuntime {
   private object SkipEffect : RuntimeException(null, null, false, false)
 
   fun execute(sigil: CompiledSigil, ctx: SpellContext): CastResult {
-    // Carry the spell's Gambit bindings into the cast context (sharing its per-cast memo cache).
-    val c = if (sigil.bindings.isEmpty()) ctx else ctx.copy(bindings = sigil.bindings)
+    // [ctx] already carries the spell's Gambit bindings (SpellCaster prepared it) — completion/feedback
+    // must key off this same object, so we do NOT re-copy here.
+    val c = ctx
     // Baseline for the interruption accumulator: damage taken from now on (e.g. during a timer delay)
     // is captured by the first parked sample.
     c.interrupt.lastHealth = c.caster.health
@@ -136,6 +137,7 @@ object SigilRuntime {
     if (amount <= 0.0) return true
     val max = ctx.caster.getAttributeValue(ModAttributes.MANA_MAX)
     val r = ManaPool.charge(ctx.caster, amount, max, ctx.level.server.tickCount)
+    ctx.meter.blood += r.bloodPaid
     if (r.lethal) return false
     ctx.meter.spend += amount
     ctx.meter.total += amount
@@ -151,7 +153,10 @@ object SigilRuntime {
     val cap = ctx.caster.getAttributeValue(ModAttributes.MANA_RATE)
     val perTick = m.spend / spanTicks.coerceAtLeast(1L)
     if (perTick > m.peakRate) m.peakRate = perTick
-    if (perTick > cap) OverdrawDebuff.apply(ctx.caster, perTick - cap)
+    if (perTick > cap) {
+      m.strains++
+      OverdrawDebuff.apply(ctx.caster, perTick - cap)
+    }
     m.spend = 0.0
   }
 
@@ -163,11 +168,27 @@ object SigilRuntime {
           effect.args.firstOrNull { it.type == ValueType.NUMBER }?.let { evalNumber(it, ctx) }
       )
 
-  // Charges a single staggered element's live perTarget mana, then fires it (unless lethal / already
-  // dead). A `continue` in the live magnitude propagates to fireThunk, abandoning just this element.
-  private inline fun meteredFire(effect: CompiledEffect, ctx: SpellContext, action: () -> Unit) {
+  // Block magic-resistance (rev 2 step 4) applies only to break_block — the one effect whose target IS
+  // the block, so it pays the block's hardness (dirt cheap, obsidian dear). Other position effects (the
+  // explosion AoE, place_water, remove_liquid) stay flat: pricing them by an unrelated anchor block's
+  // hardness would tax an explosion-on-bedrock a fortune. The editor HUD prices this flat (resist=1) —
+  // it can't know the runtime block, so a hard target costs more at cast than the estimate.
+  private fun blockResist(effect: CompiledEffect, ctx: SpellContext, pos: Vec3): Double =
+      if (effect.glyph === GlyphRegistry.EFFECT_BREAK_BLOCK)
+          MagicResist.block(ctx.level, BlockPos.containing(pos))
+      else 1.0
+
+  // Charges a single staggered element's live perTarget mana (× this target's magic resistance, frozen
+  // at thunk-build time), then fires it (unless lethal / already dead). A `continue` in the live
+  // magnitude propagates to fireThunk, abandoning just this element.
+  private inline fun meteredFire(
+      effect: CompiledEffect,
+      ctx: SpellContext,
+      resist: Double,
+      action: () -> Unit,
+  ) {
     if (ctx.caster.isDeadOrDying) return
-    if (chargeMetered(manaPerTarget(effect, ctx), ctx)) action()
+    if (chargeMetered(manaPerTarget(effect, ctx) * resist, ctx)) action()
   }
 
   // Applies one effect to its resolved target(s); returns true if it acted on at least one. Entity
@@ -181,13 +202,14 @@ object SigilRuntime {
           val entities = evalEntities(effect.target, ctx)
           if (entities.isEmpty()) false
           else {
-            // perTarget mana is charged at fire time, once per affected entity (rev 2 step 3); a
-            // lethal blood cost kills the caster and stops the loop (remaining targets unaffected).
-            val cost = manaPerTarget(effect, ctx)
+            // perTarget mana is charged at fire time, once per affected entity (rev 2 step 3), scaled
+            // by that entity's magic resistance (step 4); a lethal blood cost kills the caster and
+            // stops the loop (remaining targets unaffected).
+            val base = manaPerTarget(effect, ctx)
             for (entity in entities) {
               if (ctx.caster.isDeadOrDying) break
               if (checkAll(effect.conditions, entity, ctx)) {
-                if (!chargeMetered(cost, ctx)) break
+                if (!chargeMetered(base * MagicResist.entity(entity, ctx.caster), ctx)) break
                 applyEffect(effect, entity, ctx)
               }
             }
@@ -200,10 +222,10 @@ object SigilRuntime {
           if (!checkAll(effect.conditions, ctx.caster, ctx)) false
           else {
             val positions = resolvePositions(effect.target, ctx)
-            val cost = manaPerTarget(effect, ctx)
+            val base = manaPerTarget(effect, ctx)
             for (pos in positions) {
               if (ctx.caster.isDeadOrDying) break
-              if (!chargeMetered(cost, ctx)) break
+              if (!chargeMetered(base * blockResist(effect, ctx, pos), ctx)) break
               applyBlockEffect(effect, pos, ctx)
             }
             positions.isNotEmpty()
@@ -232,10 +254,20 @@ object SigilRuntime {
         if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY)
             evalEntities(effect.target, ctx)
                 .filter { checkAll(effect.conditions, it, ctx) }
-                .map { entity -> { meteredFire(effect, ctx) { applyEffect(effect, entity, ctx) } } }
+                .map { entity ->
+                  val resist = MagicResist.entity(entity, ctx.caster)
+                  val thunk: () -> Unit = {
+                    meteredFire(effect, ctx, resist) { applyEffect(effect, entity, ctx) }
+                  }
+                  thunk
+                }
         else if (checkAll(effect.conditions, ctx.caster, ctx))
             resolvePositions(effect.target, ctx).map { pos ->
-              { meteredFire(effect, ctx) { applyBlockEffect(effect, pos, ctx) } }
+              val resist = blockResist(effect, ctx, pos)
+              val thunk: () -> Unit = {
+                meteredFire(effect, ctx, resist) { applyBlockEffect(effect, pos, ctx) }
+              }
+              thunk
             }
         else emptyList()
       } catch (_: SkipEffect) {

@@ -10,6 +10,7 @@ import com.dzero.lethe.spell.ir.Sigil
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
 import com.dzero.lethe.spell.metrics.SpellMetrics
+import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 
@@ -50,8 +51,15 @@ object SpellSubmission {
     }
 
     val embed = compiled.embed
-    return if (embed != null) inscribe(player, compiled.sigil, embed)
-    else SubmitResult.Cast(SpellCaster.cast(compiled.sigil, SpellContext(player, level)))
+    if (embed != null) return inscribe(player, compiled.sigil, embed)
+    // The cast's own readout is debug feedback, delivered to the player via the sink when the WHOLE cast
+    // finishes (immediately for a synchronous cast, later for a delayed/staggered one). The SubmitResult
+    // only carries success — so .feedback() returns no message for a Cast.
+    val ctx =
+        SpellContext(player, level).apply {
+          feedback = { msg -> player.sendSystemMessage(Component.literal(msg)) }
+        }
+    return SubmitResult.Cast(SpellCaster.cast(compiled.sigil, ctx))
   }
 
   // Write the spell onto the focus in hand (embed glyph present). Overwrites silently.
@@ -73,8 +81,7 @@ fun SubmitResult.feedback(): Pair<String, Boolean> =
       is SubmitResult.Inscribed ->
           ("Inscribed onto focus (fires on %s)\nξ: %.3f   μ: %.1f"
               .format(activation, metrics.xi, metrics.mana.nominal())) to true
-      is SubmitResult.Cast ->
-          when (val r = report) {
-            is SpellCaster.Report.Done -> CastFeedback.report(r) to true
-          }
+      // Cast feedback is delivered asynchronously via the context's sink (it may be a delayed cast), so
+      // the synchronous outcome carries no message — only success.
+      is SubmitResult.Cast -> "" to true
     }

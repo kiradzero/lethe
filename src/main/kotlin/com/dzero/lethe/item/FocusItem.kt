@@ -6,7 +6,6 @@ import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphType
 import com.dzero.lethe.spell.ir.Activation
 import com.dzero.lethe.spell.lexicon.Lexicon
-import com.dzero.lethe.spell.runtime.CastFeedback
 import com.dzero.lethe.spell.runtime.SpellCaster
 import com.dzero.lethe.spell.runtime.SpellContext
 import java.util.function.Consumer
@@ -55,11 +54,11 @@ class FocusItem(properties: Properties) : Item(properties) {
       return InteractionResult.FAIL
     }
 
-    val msg =
-        when (val report = SpellCaster.cast(compiled, SpellContext(player, level))) {
-          is SpellCaster.Report.Done -> CastFeedback.report(report)
+    val ctx =
+        SpellContext(player, level).apply {
+          feedback = { msg -> player.sendSystemMessage(Component.literal(msg)) }
         }
-    player.sendSystemMessage(Component.literal(msg))
+    SpellCaster.cast(compiled, ctx)
     return InteractionResult.SUCCESS
   }
 

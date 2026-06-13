@@ -86,6 +86,9 @@ object SpellCommands {
   // Route a shared submit outcome into the command channel (success vs failure).
   private fun report(source: CommandSourceStack, result: SubmitResult) {
     val (msg, ok) = result.feedback()
+    // A successful cast carries no synchronous message — its readout arrives via the player chat sink
+    // when the whole cast finishes (it may be delayed). Don't print a blank success line.
+    if (msg.isEmpty()) return
     if (ok) source.sendSuccess({ literalText(msg) }, false)
     else source.sendFailure(literalText(msg))
   }

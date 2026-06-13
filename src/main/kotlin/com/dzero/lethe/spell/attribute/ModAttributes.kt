@@ -37,6 +37,17 @@ object ModAttributes {
           RangedAttribute("attribute.${Lethe.MOD_ID}.mana_rate", 10.0, 0.0, 1.0e9),
       )
 
+  // Magic resistance (rev 2 step 4) — multiplies the μ cost of direct magical effects on this target.
+  // Only players carry it as an attribute (so gear/leveling/debuffs drive it, like any progression
+  // stat); mobs derive their resistance from max health (MagicResist.entity), no attribute needed.
+  // Default 5.0 calibrates a fresh player to an iron golem (100 HP / REF 20) — above common mobs,
+  // below bosses. Tuned in playtest.
+  val MAGIC_RESIST: Holder<Attribute> =
+      register(
+          "magic_resist",
+          RangedAttribute("attribute.${Lethe.MOD_ID}.magic_resist", 5.0, 0.0, 1.0e9),
+      )
+
   fun initialize() {
     /* accessing this object triggers registration */
   }
