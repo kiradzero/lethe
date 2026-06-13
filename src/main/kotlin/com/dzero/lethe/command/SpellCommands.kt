@@ -93,7 +93,7 @@ object SpellCommands {
   private fun formatMetrics(sigil: CompiledSigil, theta: Double?): String {
     val m = SpellMetrics.compute(sigil)
     return buildString {
-      appendLine("ξ: %.3f   μ: %.1f".format(m.xi, m.totalMana))
+      appendLine("ξ: %.3f   μ: %.1f".format(m.xi, m.mana.nominal()))
       if (theta == null) {
         append("φ: — (run as a living entity for harmony/drift)")
       } else {

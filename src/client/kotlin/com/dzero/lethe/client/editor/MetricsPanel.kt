@@ -2,8 +2,8 @@ package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.metrics.SpellMetrics
 import com.dzero.lethe.spell.metrics.SpellMetrics.DriftBand
+import com.dzero.lethe.spell.metrics.SpellMetrics.ManaProfile
 import com.dzero.lethe.spell.runtime.Drift
-import com.dzero.lethe.spell.runtime.MAX_LIST_ELEMENTS
 import java.util.Locale
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
@@ -11,14 +11,14 @@ import net.minecraft.network.chat.Component
 
 /**
  * Live spell-metrics readout (editor subtask 2): a compact bottom-right list of ξ / φ / drift / mana,
- * each value tinted by what it means (φ and drift by the drift-severity band, mana by affordability,
- * ξ by a soft complexity grade).
+ * each value tinted by what it means (φ and drift by the consonance band, mana by affordability, ξ by a
+ * soft complexity grade). The drift row carries the §6 musical band name (unison…dissonance).
  *
  * Pure draw over a metrics snapshot the screen owns and recomputes on each tree edit
  * ([SpellEditorScreen.revalidate]). [metrics] is null while the spell is incomplete/invalid → dashes.
  * [manaDynamic] flags that some magnitude is only known at cast time (SpellMetrics prices it from a
- * nominal estimate), so the mana is approximate, rendered "~N / max". φ and P(drift) are derived here
- * so the display formulas live in one place.
+ * nominal estimate), so the mana is approximate, rendered "~N". A PER_TARGET spell shows its per-target
+ * μ rate ("8 +4/t") since the real target count is only known at cast (rev 2: metered at runtime).
  */
 object MetricsPanel {
 
@@ -38,109 +38,43 @@ object MetricsPanel {
       screenW: Int,
       screenH: Int,
       metrics: SpellMetrics.Metrics?,
-      headroom: Map<DriftBand, Int>?,
       theta: Double,
       maxMana: Double,
       manaDynamic: Boolean,
-      manaRatePerIt: Double,
       pending: Boolean,
   ) {
-    // A runtime-sized spell has no single ξ/φ — show the per-band iteration ladder; otherwise the
-    // ordinary four-number readout. Height follows the row count (ladder = header + bands + μ).
-    val rows = if (headroom != null) SHOWN_BANDS.size + 2 else 4
-    val panelH = PAD * 2 + ROW * rows
+    val panelH = PAD * 2 + ROW * 4
     val x = screenW - W - PAD
     val y = screenH - panelH - PAD
 
     g.fill(x, y, x + W, y + panelH, BG)
     g.outline(x, y, W, panelH, BORDER) // outline is (x,y,width,height), fill is (x1,y1,x2,y2)
 
-    if (headroom != null) drawHeadroom(g, x, y, headroom, manaRatePerIt, pending)
-    else drawStatic(g, x, y, metrics, theta, maxMana, manaDynamic, pending)
-  }
-
-  // Fixed-load spell: ξ / φ / drift% / mana, each tinted by meaning.
-  private fun drawStatic(
-      g: GuiGraphicsExtractor,
-      x: Int,
-      y: Int,
-      metrics: SpellMetrics.Metrics?,
-      theta: Double,
-      maxMana: Double,
-      manaDynamic: Boolean,
-      pending: Boolean,
-  ) {
     val phi = metrics?.harmony(theta)
+    val band = phi?.let { SpellMetrics.bandFor(it) }
     val pDrift = phi?.let { SpellMetrics.driftProbability(it) }
     val tier = phi?.let { Drift.tierFor(it) }
-    val mana = metrics?.totalMana
 
     var row = y + PAD
     line(g, x, row, "ξ", fmt(metrics?.xi), xiColor(metrics?.xi), pending); row += ROW
     line(g, x, row, "φ", fmtPhi(phi), tierColor(tier), pending); row += ROW
-    line(g, x, row, "drift", if (pDrift == null) "—" else "${(pDrift * 100.0).toInt()}%", tierColor(tier), pending); row += ROW
-    line(g, x, row, "mana", manaText(mana, maxMana, manaDynamic), manaColor(mana, maxMana), pending)
+    line(g, x, row, "drift", driftText(pDrift, band), tierColor(tier), pending); row += ROW
+    val (mt, mc) = manaText(metrics?.mana, maxMana, manaDynamic)
+    line(g, x, row, "mana", mt, mc, pending)
   }
 
-  // Runtime-sized spell: for each harmony band, the largest iteration count still inside it (its upper
-  // edge), then the per-iteration μ rate. Bands tint blue→red by severity.
-  private fun drawHeadroom(
-      g: GuiGraphicsExtractor,
-      x: Int,
-      y: Int,
-      headroom: Map<DriftBand, Int>,
-      manaRatePerIt: Double,
-      pending: Boolean,
-  ) {
-    var row = y + PAD
-    line(g, x, row, "φ headroom", "(its)", LABEL, pending); row += ROW
-    for (band in SHOWN_BANDS) {
-      line(g, x, row, label(band), edge(band, headroom), bandColor(band), pending)
-      row += ROW
-    }
-    line(g, x, row, "μ", "${fmtRate(manaRatePerIt)} /it", EditorTheme.METRIC_VALUE, pending)
-  }
+  // Drift probability with the musical band name appended (the §6 consonance readout): "12% consonance".
+  private fun driftText(pDrift: Double?, band: DriftBand?): String =
+      if (pDrift == null || band == null) "—" else "${(pDrift * 100.0).toInt()}% ${bandName(band)}"
 
-  // The four bands with a finite upper edge; the open-topped worst band is implied beyond the last
-  // row, so it isn't drawn. Display labels read better in English than the musical enum names.
-  private val SHOWN_BANDS =
-      listOf(DriftBand.UNISON, DriftBand.CONSONANCE, DriftBand.THIRD, DriftBand.TRITONE)
-
-  private fun label(band: DriftBand): String =
+  private fun bandName(band: DriftBand): String =
       when (band) {
         DriftBand.UNISON -> "unison"
         DriftBand.CONSONANCE -> "consonance"
         DriftBand.THIRD -> "tension"
-        DriftBand.TRITONE -> "dissonance"
-        DriftBand.DISSONANCE -> "dissonance" // not shown — open-topped, implied past the last row
+        DriftBand.TRITONE -> "tritone"
+        DriftBand.DISSONANCE -> "dissonance"
       }
-
-  // Largest iteration count still inside the band: a number, "—" when out of reach even at one
-  // iteration, "≥cap" when the band is never left within the safety budget.
-  private fun edge(band: DriftBand, h: Map<DriftBand, Int>): String =
-      when (val v = h[band]) {
-        null -> "—"
-        else ->
-            when {
-              v <= 0 -> "—"
-              v >= MAX_LIST_ELEMENTS -> "≥cap"
-              else -> v.toString()
-            }
-      }
-
-  // Blue → jade → amber → red across the four shown bands.
-  private fun bandColor(band: DriftBand): Int =
-      when (band) {
-        DriftBand.UNISON -> EditorTheme.METRIC_CALM // blue — spam-safe
-        DriftBand.CONSONANCE -> EditorTheme.METRIC_GOOD // jade
-        DriftBand.THIRD -> EditorTheme.METRIC_CAUTION // amber — nearing θ=ξ
-        DriftBand.TRITONE -> EditorTheme.METRIC_BAD // red — over your head (φ < 1)
-        DriftBand.DISSONANCE -> EditorTheme.METRIC_BAD
-      }
-
-  // μ rate with trailing zeros trimmed: 3 not 3.00, 1.5 not 1.50.
-  private fun fmtRate(v: Double): String =
-      String.format(Locale.ROOT, "%.2f", v).trimEnd('0').trimEnd('.')
 
   // Label flush-left, value flush-right within the panel. While [pending] the value keeps its number
   // but greys out, signalling it's the last valid reading awaiting a clean compile.
@@ -159,11 +93,27 @@ object MetricsPanel {
         .accept(TextAlignment.RIGHT, x + W - LABEL_X, y, Component.literal(value).withColor(vcol))
   }
 
-  private fun manaText(mana: Double?, maxMana: Double, dynamic: Boolean): String {
-    if (mana == null) return "—"
+  // SELF spell → a single total against the pool ("12 / 100", affordability-tinted). PER_TARGET → the
+  // per-cast base plus a per-target rate ("8 +4/t"), neutral: the real total is a cast-time fact.
+  private fun manaText(cost: ManaProfile?, maxMana: Double, dynamic: Boolean): Pair<String, Int> {
+    if (cost == null) return "—" to DASH
     val prefix = if (dynamic) "~" else "" // "~": some magnitude is a cast-time estimate, not exact
-    return "$prefix${fmt0(mana)} / ${fmt0(maxMana)}"
+    return when (cost.scope) {
+      ManaProfile.Scope.SELF -> {
+        val total = cost.nominal()
+        "$prefix${fmt0(total)} / ${fmt0(maxMana)}" to
+            if (total > maxMana) EditorTheme.METRIC_BAD else EditorTheme.METRIC_GOOD
+      }
+      ManaProfile.Scope.PER_TARGET -> {
+        val base = if (cost.perCast > 0.0) "$prefix${fmt0(cost.perCast)} " else ""
+        "$base+${fmtRate(cost.perTarget)}/t" to EditorTheme.METRIC_VALUE
+      }
+    }
   }
+
+  // μ rate with trailing zeros trimmed: 3 not 3.00, 1.5 not 1.50.
+  private fun fmtRate(v: Double): String =
+      String.format(Locale.ROOT, "%.2f", v).trimEnd('0').trimEnd('.')
 
   // ROOT locale so decimals use a dot regardless of the client's system locale.
   private fun fmt(v: Double?): String = if (v == null) "—" else String.format(Locale.ROOT, "%.2f", v)
@@ -186,14 +136,6 @@ object MetricsPanel {
         Drift.Tier.MINOR -> EditorTheme.METRIC_GOOD // jade
         Drift.Tier.MODERATE -> EditorTheme.METRIC_CAUTION // amber
         Drift.Tier.SEVERE -> EditorTheme.METRIC_BAD // red
-      }
-
-  // Affordable (lower bound within the pool) reads green; exceeding it reads red.
-  private fun manaColor(mana: Double?, maxMana: Double): Int =
-      when {
-        mana == null -> DASH
-        mana > maxMana -> EditorTheme.METRIC_BAD // red — over the pool
-        else -> EditorTheme.METRIC_GOOD // jade — affordable
       }
 
   // Soft complexity grade — cool when trivial, warming as structure piles up. Thresholds are

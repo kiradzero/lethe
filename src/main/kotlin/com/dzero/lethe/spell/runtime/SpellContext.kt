@@ -21,4 +21,13 @@ data class SpellContext(
     // Remaining list elements this cast may still generate, shared across every effect and delayed
     // segment (a 1-element array so copy() keeps the same holder, like [cache]).
     val listBudget: IntArray = intArrayOf(MAX_LIST_ELEMENTS),
+    // Interruption pressure for a multi-tick cast (rev 2 §2): accumulates with damage taken, decays
+    // while undamaged. Shared across copy()/delays like [cache]/[listBudget] so the whole cast uses one
+    // accumulator (a mutable holder, since copy() keeps the same reference).
+    val interrupt: InterruptState = InterruptState(),
 )
+
+// pressure = accumulated disruption (0..1); lastHealth = caster health at the previous sample (NaN
+// until first set). Damage adds to pressure, an undamaged span decays it; healing/absolute HP are
+// irrelevant — only damage taken and time-without-damage move it.
+class InterruptState(var pressure: Double = 0.0, var lastHealth: Float = Float.NaN)

@@ -72,7 +72,7 @@ fun SubmitResult.feedback(): Pair<String, Boolean> =
       is SubmitResult.NoFocus -> "Hold a focus in your main hand to inscribe a sigil" to false
       is SubmitResult.Inscribed ->
           ("Inscribed onto focus (fires on %s)\nξ: %.3f   μ: %.1f"
-              .format(activation, metrics.xi, metrics.totalMana)) to true
+              .format(activation, metrics.xi, metrics.mana.nominal())) to true
       is SubmitResult.Cast ->
           when (val r = report) {
             is SpellCaster.Report.NotEnoughMana -> CastFeedback.notEnoughMana(r) to false

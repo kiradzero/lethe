@@ -26,11 +26,10 @@ object SpellCaster {
   }
 
   fun cast(sigil: CompiledSigil, ctx: SpellContext): Report {
-    // Charge the real cube size, not the editor's pessimistic cap: dry-run the value layer to resolve
-    // runtime-sized generators, then price at that count (null → no such generator, static is exact).
-    val resolvedN = SigilRuntime.resolveListCardinality(sigil, ctx)
-    val metrics =
-        resolvedN?.let { SpellMetrics.computeAt(sigil, it.toDouble()) } ?: SpellMetrics.compute(sigil)
+    val metrics = SpellMetrics.compute(sigil)
+    // rev 2: world-impact μ is metered at runtime against the μ/s cap (subtask 3); until that exists the
+    // cast charges one iteration, so a multi-target spell is undercharged here by design.
+    val manaCost = metrics.mana.nominal()
     val theta = ctx.caster.getAttributeValue(ModAttributes.THETA)
     val maxMana = ctx.caster.getAttributeValue(ModAttributes.MANA_MAX)
     val tick = ctx.level.server.tickCount
@@ -38,8 +37,8 @@ object SpellCaster {
     val phi = metrics.harmony(theta)
     val pDrift = SpellMetrics.driftProbability(phi)
 
-    if (!ManaPool.spend(ctx.caster, metrics.totalMana, maxMana, tick))
-        return Report.NotEnoughMana(ManaPool.current(ctx.caster, maxMana, tick), metrics.totalMana)
+    if (!ManaPool.spend(ctx.caster, manaCost, maxMana, tick))
+        return Report.NotEnoughMana(ManaPool.current(ctx.caster, maxMana, tick), manaCost)
 
     val rng = ctx.caster.random
     var tier = Drift.Tier.NONE
@@ -64,7 +63,7 @@ object SpellCaster {
         driftTier = tier,
         misfired = misfired,
         runtime = runtime,
-        manaSpent = metrics.totalMana,
+        manaSpent = manaCost,
         manaLeft = ManaPool.current(ctx.caster, maxMana, tick),
     )
   }

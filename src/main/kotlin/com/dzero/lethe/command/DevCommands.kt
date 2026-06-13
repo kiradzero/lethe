@@ -19,12 +19,13 @@ import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.metrics.SpellMetrics
-import com.dzero.lethe.spell.metrics.SpellMetrics.DriftBand
 import com.dzero.lethe.spell.parser.SigilParser
-import com.dzero.lethe.spell.runtime.MAX_LIST_ELEMENTS
+import com.dzero.lethe.spell.runtime.Drift
+import com.dzero.lethe.spell.runtime.Interruption
 import com.dzero.lethe.spell.runtime.SigilRuntime
 import com.dzero.lethe.spell.runtime.SpellContext
 import kotlin.math.abs
+import net.minecraft.util.RandomSource
 import com.dzero.lethe.spell.sound.GlyphTone
 import net.minecraft.commands.CommandSourceStack
 import net.silkmc.silk.commands.LiteralCommandBuilder
@@ -49,6 +50,7 @@ object DevCommands {
       literal("metricstest") { runs { metricsTest(source) } }
       literal("gambittest") { runs { gambitTest(source) } }
       literal("staggertest") { runs { staggerTest(source) } }
+      literal("interruptiontest") { runs { interruptionTest(source) } }
     }
   }
 
@@ -138,6 +140,67 @@ object DevCommands {
             newLine()
             text("  " + SigilRuntime.staggerProof(SpellContext(it, source.level)).replace("\n", "\n  "))
           }
+        }
+    source.sendSuccess({ msg }, false)
+  }
+
+  // Interruption proof (stability rev 2 step 2). Pure over (pressure, rng): pressure is the fire
+  // probability and the damage-keyed drift/debuff/terminate severity selector, plus Drift.scaled (the
+  // magnitude-only reuse). The accumulate/decay of pressure is runtime state, verified in-game.
+  private fun interruptionTest(source: CommandSourceStack) {
+    val checks = mutableListOf<Pair<String, Boolean>>()
+
+    // Which kinds appear across many rolls at a fixed pressure (fresh seed so the run is deterministic).
+    fun kindsAt(pressure: Double): Set<Interruption.Kind> {
+      val rng = RandomSource.create(42L)
+      return (0 until 4000).map { Interruption.roll(pressure, rng).kind }.toSet()
+    }
+    checks += "pressure 0 -> never fires" to (kindsAt(0.0) == setOf(Interruption.Kind.NONE))
+    val k01 = kindsAt(0.1)
+    checks += "pressure 0.1 fires DRIFT only" to
+        (Interruption.Kind.DRIFT in k01 &&
+            Interruption.Kind.DEBUFF !in k01 &&
+            Interruption.Kind.TERMINATE !in k01)
+    val k035 = kindsAt(0.35)
+    checks += "pressure 0.35 fires DEBUFF only" to
+        (Interruption.Kind.DEBUFF in k035 &&
+            Interruption.Kind.DRIFT !in k035 &&
+            Interruption.Kind.TERMINATE !in k035)
+    val k08 = kindsAt(0.8)
+    checks += "pressure 0.8 fires TERMINATE only" to
+        (Interruption.Kind.TERMINATE in k08 &&
+            Interruption.Kind.DRIFT !in k08 &&
+            Interruption.Kind.DEBUFF !in k08)
+
+    // Fire rate over a large sample tracks the pressure directly (pressure = P, within tolerance).
+    val rng = RandomSource.create(7L)
+    val n = 20000
+    val fired = (0 until n).count { Interruption.roll(0.5, rng).kind != Interruption.Kind.NONE }
+    checks += "fire rate at pressure 0.5 ≈ 0.5" to (abs(fired / n.toDouble() - 0.5) < 0.02)
+
+    // Drift.scaled wraps each NUMBER magnitude in `factor · arg` and leaves the step list aligned.
+    val healSrc = "(spell (effect_heal self (number val_4)))"
+    val sigil =
+        (SigilCompiler.compile((SigilParser.parse(healSrc) as SigilParser.Result.Ok).node)
+                as SigilCompiler.Result.Ok)
+            .sigil
+    val scaledArg = (Drift.scaled(sigil, 0.5).steps[0] as Step.Effect).effect.args[0]
+    checks += "Drift.scaled wraps magnitude in 0.5·arg" to
+        (scaledArg is Expr.Arith &&
+            scaledArg.op == Expr.Op.MUL &&
+            (scaledArg.lhs as? Expr.Num)?.value == 0.5)
+
+    val msg =
+        literalText("") {
+          text("Interruption (stability rev 2 §2)") { color = GOLD }
+          newLine()
+          for ((label, pass) in checks) {
+            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
+            text(label)
+            newLine()
+          }
+          val passed = checks.count { it.second }
+          text("$passed/${checks.size} passed") { color = if (passed == checks.size) GREEN else RED }
         }
     source.sendSuccess({ msg }, false)
   }
@@ -629,7 +692,6 @@ object DevCommands {
                 "(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))",
         )
     val checks = loadChecks()
-    val hChecks = headroomChecks()
 
     val msg =
         literalText("") {
@@ -655,24 +717,16 @@ object DevCommands {
                       val m = SpellMetrics.compute(c.sigil)
                       val drifts =
                           thetas.joinToString(" ") { "%3.0f".format(m.driftProbability(it) * 100.0) }
-                      text("  %-22s %6.1f %6.1f   %s".format(label, m.xi, m.totalMana, drifts))
+                      text("  %-22s %6.1f %6.1f   %s".format(label, m.xi, m.mana.nominal(), drifts))
                       newLine()
                     }
                   }
             }
           }
           emptyLine()
-          text("ξ_load / μ proofs (stability-system F)") { color = GOLD }
+          text("ξ (structural) / μ proofs (stability-system rev 2)") { color = GOLD }
           newLine()
           for ((label, pass) in checks) {
-            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
-            text(label)
-            newLine()
-          }
-          emptyLine()
-          text("headroom band ladder (P(drift) edges)") { color = GOLD }
-          newLine()
-          for ((label, pass) in hChecks) {
             text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
             text(label)
             newLine()
@@ -686,8 +740,9 @@ object DevCommands {
   private const val VEC2 = "(make_vec3 (number val_2) (number val_2) (number val_2))"
   private const val VEC9 = "(make_vec3 (number val_9) (number val_9) (number val_9))"
 
-  // Task-F proof: relational assertions over the public Metrics fields, phrased against the Tuning
-  // constants so retuning weights/k never breaks them — only a structural regression does.
+  // rev-2 proofs: ξ is structural only (cube span never inflates it) and μ carries no cardinality
+  // multiply (world impact is a runtime fact, not a static cap). Phrased relationally so retuning the
+  // weights never breaks them — only a structural regression does.
   private fun loadChecks(): List<Pair<String, Boolean>> {
     fun metricsOf(src: String): SpellMetrics.Metrics? {
       val p = SigilParser.parse(src) as? SigilParser.Result.Ok ?: return null
@@ -697,107 +752,27 @@ object DevCommands {
     fun eq(a: Double?, b: Double?) = a != null && b != null && abs(a - b) < 1e-6
 
     val single = metricsOf("(spell (effect_break_block $VEC0))")
+    val cube27 = metricsOf("(spell (effect_break_block (cube $VEC0 $VEC2)))")
     val cube1000 = metricsOf("(spell (effect_break_block (cube $VEC0 $VEC9)))")
-    val staggered =
-        metricsOf("(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))")
-    val together = metricsOf("(spell (effect_break_block $VEC0) (effect_break_block $VEC0))")
-    val apart =
-        metricsOf(
-            "(spell (effect_break_block $VEC0) (timer (number val_2 val_0)) (effect_break_block $VEC0))")
-    val igniteSelf = metricsOf("(spell (effect_ignite self (number val_1)))")
+    val healSelf = metricsOf("(spell (effect_heal self (number val_5)))")
     val igniteArea =
         metricsOf("(spell (effect_ignite (area (number val_1) (get_entity_feet self)) (number val_1)))")
-    val cube27 = metricsOf("(spell (effect_break_block (cube $VEC0 $VEC2)))")
-    val dynCube =
-        metricsOf(
-            "(spell (effect_break_block (cube (get_ray_block (get_entity_eyes self) (get_entity_view_direction self)) $VEC9)))")
-
-    val k = SpellMetrics.Tuning.XI_LOAD_FLOOR_K
-    val weightRatio = SpellMetrics.Tuning.LOAD_WEIGHT_ENTITY / SpellMetrics.Tuning.LOAD_WEIGHT_SELF
-    return listOf(
-        "cube 10³ load = 1000× single block" to
-            eq(cube1000?.xiLoad, single?.xiLoad?.times(1000.0)),
-        "stagger p20 discounts to the k·total floor" to
-            (eq(staggered?.xiLoad, cube1000?.xiLoad?.times(k)) &&
-                (staggered?.xiLoad ?: 0.0) < (cube1000?.xiLoad ?: 0.0)),
-        "20-tick delay halves a 2-effect peak" to
-            eq(apart?.xiLoad, together?.xiLoad?.div(2.0)),
-        "entity target outweighs self ×${weightRatio.toInt()}" to
-            eq(igniteArea?.xiLoad, igniteSelf?.xiLoad?.times(weightRatio)),
-        "μ scales with cardinality (3³ cube = 27×)" to
-            eq(cube27?.mana, single?.mana?.times(27.0)),
-        "μ ignores stagger (energy is conserved)" to eq(staggered?.mana, cube1000?.mana),
-        "runtime-sized cube reads as the cap" to
-            eq(dynCube?.xiLoad, single?.xiLoad?.times(MAX_LIST_ELEMENTS.toDouble())),
-        "ξ = ξ_struct + ξ_load" to
-            eq(cube1000?.xi, cube1000?.let { it.xiStruct + it.xiLoad }),
-    )
-  }
-
-  // Headroom proof: a runtime-sized cube exposes a band ladder (a folded one doesn't); the bands
-  // ascend; the THIRD|TRITONE seam lands exactly on θ=ξ (φ=1 ⇔ 50% drift); and staggering widens the
-  // ladder (peak load flat → the floor governs → ~1/k more iterations).
-  private fun headroomChecks(): List<Pair<String, Boolean>> {
-    fun sigilOf(src: String) =
-        (SigilParser.parse(src) as? SigilParser.Result.Ok)
-            ?.node
-            ?.let { SigilCompiler.compile(it) as? SigilCompiler.Result.Ok }
-            ?.sigil
-    val theta = 100.0
-    val ray = "(get_ray_block (get_entity_eyes self) (get_entity_view_direction self))"
-    val dyn = sigilOf("(spell (effect_break_block (cube $ray $VEC9)))")
     val staggered =
-        sigilOf("(spell (stagger (number val_2 val_0) (effect_break_block (cube $ray $VEC9))))")
-    val folded = sigilOf("(spell (effect_break_block (cube $VEC0 $VEC9)))")
-    val folded27 = sigilOf("(spell (effect_break_block (cube $VEC0 $VEC2)))") // 3³ = 27 blocks
-    val vec4 = "(make_vec3 (number val_4) (number val_4) (number val_4))"
-    // Fixed box around a runtime anchor: corners share feet(self), extent (4,4,4) → 5³ = 125 blocks.
-    val anchored =
-        sigilOf(
-            "(spell (effect_break_block (cube (get_entity_feet self) (plus (get_entity_feet self) $vec4))))")
-    val folded125 = sigilOf("(spell (effect_break_block (cube $VEC0 $vec4)))") // 0..4 = 5³ = 125
-    val h = dyn?.let { SpellMetrics.headroom(it, theta) }
-    val hs = staggered?.let { SpellMetrics.headroom(it, theta) }
-    fun eqd(a: Double, b: Double) = abs(a - b) < 1e-6
-
-    val ascending =
-        h != null &&
-            listOf(DriftBand.UNISON, DriftBand.CONSONANCE, DriftBand.THIRD, DriftBand.TRITONE)
-                .map { h.getValue(it) }
-                .zipWithNext()
-                .all { (a, b) -> a <= b }
-    val third = h?.getValue(DriftBand.THIRD) ?: 0
-    val seam =
-        dyn != null &&
-            third in 1 until MAX_LIST_ELEMENTS &&
-            SpellMetrics.harmonyAt(dyn, theta, third.toDouble()) > 1.0 &&
-            SpellMetrics.harmonyAt(dyn, theta, (third + 1).toDouble()) <= 1.0
+        metricsOf("(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))")
 
     return listOf(
-        "runtime cube shows a band ladder" to (h != null),
-        "folded cube has no ladder (fixed φ)" to
-            (folded != null && SpellMetrics.headroom(folded, theta) == null),
-        "bands ascend unison ≤ … ≤ tritone" to ascending,
-        "third|tritone seam falls on θ=ξ (φ=1)" to seam,
-        "stagger widens the ladder" to
-            (h != null && hs != null && hs.getValue(DriftBand.TRITONE) > h.getValue(DriftBand.TRITONE)),
-        // Cast-time resolution: a runtime cube priced at its real count loads exactly like the folded
-        // cube of that size (ξ_load is cardinality-driven; ξ_struct legitimately differs by corners).
-        "cast-resolved cube load = folded 27-cube" to
-            (dyn != null &&
-                folded27 != null &&
-                eqd(SpellMetrics.computeAt(dyn, 27.0).xiLoad, SpellMetrics.compute(folded27).xiLoad)),
-        "resolution undercuts the cap charge" to
-            (dyn != null &&
-                SpellMetrics.computeAt(dyn, 27.0).xiLoad < SpellMetrics.compute(dyn).xiLoad),
-        // Δ-fold: a fixed box around a runtime anchor reads as static (no ladder) and prices like the
-        // folded cube of that size — the shared feet(self) anchor cancels, leaving a known 5³ extent.
-        "anchored cube folds to a fixed size" to
-            (anchored != null && SpellMetrics.headroom(anchored, theta) == null),
-        "anchored cube prices like the folded 125-cube" to
-            (anchored != null &&
-                folded125 != null &&
-                eqd(SpellMetrics.compute(anchored).xiLoad, SpellMetrics.compute(folded125).xiLoad)),
+        // 3³ and 10³ cubes share node structure → identical ξ_struct: span no longer touches stability.
+        "ξ is structural only (cube 10³ ξ = cube 3³ ξ, not 1000×)" to eq(cube1000?.xi, cube27?.xi),
+        "μ has no cardinality multiply (cube 10³ μ = cube 3³ μ)" to
+            eq(cube1000?.mana?.nominal(), cube27?.mana?.nominal()),
+        "self target → scope SELF" to
+            (healSelf?.mana?.scope == SpellMetrics.ManaProfile.Scope.SELF),
+        "block/area target → scope PER_TARGET" to
+            (cube1000?.mana?.scope == SpellMetrics.ManaProfile.Scope.PER_TARGET &&
+                igniteArea?.mana?.scope == SpellMetrics.ManaProfile.Scope.PER_TARGET),
+        "effect cost lands in perTarget" to ((single?.mana?.perTarget ?: 0.0) > 0.0),
+        "stagger leaves the per-target cost unchanged" to
+            eq(staggered?.mana?.perTarget, cube1000?.mana?.perTarget),
     )
   }
 

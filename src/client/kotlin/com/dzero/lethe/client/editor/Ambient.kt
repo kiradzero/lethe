@@ -19,7 +19,10 @@ data class Ambient(val brightness: Float, val warmth: Float, val motion: Float) 
 
     fun from(m: SpellMetrics.Metrics?, theta: Double, maxMana: Double): Ambient {
       if (m == null) return CALM
-      val brightness = if (maxMana > 0.0) (m.mana / maxMana).coerceIn(0.0, 1.0).toFloat() else 0f
+      // Representative single-target μ: a per-target spell's true draw is a runtime fact, so mood reads
+      // its one-target floor rather than a guessed crowd size.
+      val brightness =
+          if (maxMana > 0.0) (m.mana.nominal() / maxMana).coerceIn(0.0, 1.0).toFloat() else 0f
       val phi = m.harmony(theta)
       val warmth = if (phi.isInfinite()) 0f else (1.0 - (phi / PHI_CALM).coerceIn(0.0, 1.0)).toFloat()
       val motion = m.driftProbability(theta).toFloat()

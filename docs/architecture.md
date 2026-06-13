@@ -53,35 +53,34 @@ inferred). `SigilRuntime` evals per cast.
 
 ## spell/metrics — ξ/μ/φ/P(drift)
 
-Pure functions over the tree. **ξ = ξ_struct + ξ_load** (`Metrics(xiStruct, xiLoad, mana)`, `xi`
-computed). **ξ_struct = tree complexity** = `(b·w + a·Σdepth) / Π(1+sel_c)` (w=node count,
-Σdepth=path-length sum over effects+expr subtrees; conditions are NOT counted, they only *discount*
-— limiting gates narrow scope). **ξ_load (stability-system F) = windowed peak world impact**: per
-effect `glyph.xi × targetWeight(self 0.2/entity 1.0/block 0.05) × cardinality`, bucketed into 20-tick
-windows by a virtual clock (`Delay` advances by its estimate, `Stagger` spreads one element per
-period, blocking); `xiLoad = max(peak, 0.3·total)`. **Cardinality is symbolic** (`Cardinality.
-Fixed|Variable`): `self`/single = 1, `area` = radius×density capped 32, `cube` = exact when its
-corners — or their **Δ-fold** (shared runtime anchor + constant extent; gambits identified by id, so
-`cube(G+a, G+b)` and chains fold) — resolve, else `Variable`. The `…At(sigil, n)` family
-(`loadProfileAt`/`manaAt`/`harmonyAt`/`computeAt`) prices every `Variable` at a trial `n`; `compute()`
-passes the 25³ cap. **Editor headroom** — `headroom(sigil, θ)` binary-searches, per `DriftBand`
-(unison/consonance/third/tritone, P(drift) edges 5/25/50/75%), the largest `n` still in that band: the
-ladder the HUD shows for a runtime-sized spell (null ⇒ fixed-size ⇒ the single ξ/φ readout). **Cast
-resolution** — `SpellCaster` dry-runs the value layer (`SigilRuntime.resolveListCardinality`,
-read-only clone) for the real element count and charges `computeAt` at it, so a runtime cube costs its
-actual size, not the cap (static analysis only drives the *display*; the cast is always exact). **μ = per-glyph sum × cardinality**: each `GlyphDef.mana` (a
-`ManaCost`: Const/Power/Linear) evaluated at that glyph's magnitude estimate, an effect's own cost
-**× its target cardinality** (energy is never time-discounted — μ=sum/kWh, ξ_load=peak/kW); AoE is
-the `area` glyph's own r² cost + the per-element effect cost; dynamic scalars use nominal estimates
-(health 14 / maxHP 20), vec3 destinations deferred (teleport flat). No structural-mana term.
-**φ=θ/ξ**, `P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13);
-`Drift` tier bands keyed to φ. Constants in `Tuning` + on glyphs are first-pass (verify with
+**Stability-system rev 2** (`docs/lethe-stability-system-rev2.md`): ξ is **structural only**, world
+impact priced in μ. The old two-component ξ (ξ_load, window bucketing, cardinality, cube Δ-fold,
+headroom ladder, cast-time `resolveListCardinality`/`computeAt`) is **deleted** — runtime-sized lists
+no longer perturb ξ, so it's always statically decidable.
+
+Pure functions over the tree. **ξ = ξ_struct = tree complexity** (`Metrics(xi, mana)`) =
+`(b·w + a·Σdepth) / Π(1+sel_c)` (w=node count, Σdepth=path-length sum over effects+expr subtrees;
+conditions are NOT counted, they only *discount* — limiting gates narrow scope). **μ = `ManaProfile`**
+`(perCast, perTarget, scope)`: structural glyphs (selectors/accessors/numbers/operators, baked into
+exprs, + conditions) sum once into `perCast`; each effect's own `GlyphDef.mana` (a `ManaCost`:
+Const/Power/Linear, evaluated at its magnitude estimate) sums once into `perTarget` — **no cardinality
+multiply**, the real target count is a runtime fact. `scope` is `SELF` when every effect targets the
+caster (one known target, a single total), else `PER_TARGET` (a per-target rate; a future `RANGED`
+min/max lands with the magic-resistance attribute). `nominal() = perCast + perTarget` is the
+representative single-target total. Dynamic scalars use nominal estimates (health 14 / maxHP 20), vec3
+destinations deferred (teleport flat). **Cast charge (interim)** — `SpellCaster` charges
+`mana.nominal()` (one iteration); correct multi-target charging returns as **runtime μ/s metering**
+(rev-2 subtask 3), so a multi-target spell is undercharged at cast until then. **φ=θ/ξ**,
+`P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13); `Drift` tier bands
+keyed to φ, plus `DriftBand`/`bandFor(φ)` for the §6 musical readout (unison/consonance/tension/
+tritone/dissonance) the HUD names. Constants in `Tuning` + on glyphs are first-pass (verify with
 `/lethe metricstest`).
 
 ## spell/runtime
 
-`ManaPool` (transient, lazy tick regen), `Drift` (pure over tree + RandomSource), `SpellCaster`
-(orchestration), `SigilRuntime` (executor + `Expr` evaluator), `SpellContext`, `SpellScheduler`.
+`ManaPool` (transient, lazy tick regen), `Drift` (pure over tree + RandomSource), `Interruption`
+(pure over (frac, rng)), `SpellCaster` (orchestration), `SigilRuntime` (executor + `Expr` evaluator),
+`SpellContext`, `SpellScheduler`.
 
 **Delayed execution (timer glyph):** `SigilRuntime.execute` checks root gates once then `runFrom`
 walks `steps` — effects apply inline; a `Delay` with steps after it evaluates `ticks`, parks the
@@ -203,11 +202,11 @@ and `font`/size are set by MC after construction:
   MMB=pan), `GridRenderer`, `DropTarget` (incl. `NumberCircle`), `shortId` (in `EditorText.kt`).
   **Placement is stroke-drawing only** (`StrokeCapture`); the legacy click-take/click-drop `Pane`
   palette was removed.
-- `MetricsPanel` (HUD, bottom-right) — a fixed-size spell shows ξ/φ/drift%/mana rows tinted by
-  meaning; a runtime-sized spell shows the φ-headroom **iteration ladder** (`unison/consonance/
-  tension/dissonance`, blue→red, 4 rows — the open-topped worst band is implied) + `μ rate/it`. Height
-  derives from the row count. `Ambient` (mood: μ→brightness, φ→warmth, P(drift)→motion) reads the
-  spell's **base (n=1)** metrics for a symbolic spell, so the editor isn't pinned at max danger.
+- `MetricsPanel` (HUD, bottom-right) — four rows ξ/φ/drift/mana tinted by meaning. The drift row
+  carries the §6 musical band name (`bandFor(φ)`: unison…dissonance); the mana row reads the
+  `ManaProfile` — `SELF` shows a single total vs. the pool (`12 / 100`), `PER_TARGET` a per-target
+  rate (`8 +4/t`, neutral, since the count is a cast-time fact). `Ambient` (mood: μ→brightness,
+  φ→warmth, P(drift)→motion) reads `mana.nominal()` (single-target floor).
 
 ## client/book — the Lethe book UI
 

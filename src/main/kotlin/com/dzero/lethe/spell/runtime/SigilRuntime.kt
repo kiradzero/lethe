@@ -10,6 +10,8 @@ import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.ValueType
 import net.minecraft.core.BlockPos
+import net.minecraft.network.chat.Component
+import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.entity.LivingEntity
@@ -32,6 +34,11 @@ object SigilRuntime {
   // Tolerance for == / != on floating-point operands.
   private const val EPSILON = 1e-9
 
+  // Interruption-pressure decay per undamaged tick (rev 2 §2, placeholder): pressure falls toward 0 at
+  // this rate while the caster takes no damage, so a recovered cast can resume. Full pressure clears in
+  // ~1/this ticks.
+  private const val PRESSURE_DECAY_PER_TICK = 0.003
+
   sealed class CastResult {
     object Cast : CastResult()
 
@@ -46,46 +53,13 @@ object SigilRuntime {
   fun execute(sigil: CompiledSigil, ctx: SpellContext): CastResult {
     // Carry the spell's Gambit bindings into the cast context (sharing its per-cast memo cache).
     val c = if (sigil.bindings.isEmpty()) ctx else ctx.copy(bindings = sigil.bindings)
+    // Baseline for the interruption accumulator: damage taken from now on (e.g. during a timer delay)
+    // is captured by the first parked sample.
+    c.interrupt.lastHealth = c.caster.health
     // Root (Type-1) gates are checked once, at cast — not re-checked when a delayed segment resumes.
     if (!checkAll(sigil.conditions, c.caster, c))
         return CastResult.Suppressed("spell conditions not met")
     return runFrom(sigil, 0, c)
-  }
-
-  // Cast-time exact sizing: dry-runs the value layer (no effects) on a throwaway context to total the
-  // real element count of every list-position (cube) generator, so metrics charge the actual cube size
-  // instead of the pessimistic cap. Read-only — Expr evaluation reads the world, never writes; the
-  // clone's fresh cache/budget are discarded. Returns null when the spell has no such generator (the
-  // static metrics are then already exact). Several generators are summed: a single one — the common
-  // case — resolves exactly; multiple cubes price at their combined size.
-  fun resolveListCardinality(sigil: CompiledSigil, ctx: SpellContext): Int? {
-    fun isList(e: CompiledEffect) = e.target.type == ValueType.LIST_VEC3
-    val hasList =
-        sigil.steps.any {
-          (it is Step.Effect && isList(it.effect)) || (it is Step.Stagger && isList(it.body))
-        }
-    if (!hasList) return null
-    val probe =
-        ctx.copy(
-            bindings = sigil.bindings.ifEmpty { ctx.bindings },
-            cache = mutableMapOf(),
-            listBudget = intArrayOf(MAX_LIST_ELEMENTS))
-    var total = 0
-    fun countList(effect: CompiledEffect) {
-      if (!isList(effect)) return
-      total +=
-          try {
-            resolvePositions(effect.target, probe).size
-          } catch (_: SkipEffect) {
-            0
-          }
-    }
-    for (step in sigil.steps) when (step) {
-      is Step.Effect -> countList(step.effect)
-      is Step.Stagger -> countList(step.body)
-      else -> {}
-    }
-    return total
   }
 
   // Runs steps from [start] until the list ends or a delay parks the remainder. A timer with steps
@@ -123,7 +97,7 @@ object SigilRuntime {
           // A trailing delay (nothing after it) is a no-op; only park when there is work to resume.
           if (next < sigil.steps.size) {
             val ticks = evalNumber(step.ticks, ctx).toLong().coerceAtLeast(0L)
-            SpellScheduler.schedule(ctx, ticks) { runFrom(sigil, next, ctx) }
+            SpellScheduler.schedule(ctx, ticks) { resumeAfterPark(sigil, next, ctx, ticks) }
             return CastResult.Cast
           }
         }
@@ -199,6 +173,9 @@ object SigilRuntime {
 
   // Parks the stagger's remaining elements one per `period`, then resumes the spell at [resumeAt] once
   // the last element has fired — so the steps after the stagger block until it drains (§2 windowing).
+  // Each period is an interruption sample (elapsed = period): TERMINATE stops the spread (and the rest
+  // of the spell); DEBUFF weakens the caster but the spread continues; DRIFT can't rescale an already-
+  // snapshotted thunk in v1, so it too just continues.
   private fun scheduleStaggerTail(
       sigil: CompiledSigil,
       resumeAt: Int,
@@ -208,10 +185,71 @@ object SigilRuntime {
       ctx: SpellContext,
   ) {
     SpellScheduler.schedule(ctx, period) {
+      val r = rollInterruption(ctx, period)
+      if (r.kind == Interruption.Kind.TERMINATE) return@schedule // stop the spread, drop the rest
+      if (r.kind == Interruption.Kind.DEBUFF) applyInterruptDebuff(ctx)
       fireThunk(thunks[idx])
-      if (idx + 1 < thunks.size) scheduleStaggerTail(sigil, resumeAt, thunks, idx + 1, period, ctx)
-      else runFrom(sigil, resumeAt, ctx)
+      if (idx + 1 < thunks.size)
+          scheduleStaggerTail(sigil, resumeAt, thunks, idx + 1, period, ctx)
+      else resumeAfterPark(sigil, resumeAt, ctx, period)
     }
+  }
+
+  // Re-enters a parked spell at [resumeAt], first sampling the interruption accumulator ([elapsedTicks]
+  // = ticks the segment waited). Ladder (Interruption): a wobble rescales the remaining magnitudes, a
+  // debuff also weakens the caster, a terminate drops the rest. With nothing left after [resumeAt]
+  // there is no work to disrupt, so the sample is skipped.
+  private fun resumeAfterPark(
+      sigil: CompiledSigil,
+      resumeAt: Int,
+      ctx: SpellContext,
+      elapsedTicks: Long,
+  ): CastResult {
+    if (resumeAt >= sigil.steps.size) return runFrom(sigil, resumeAt, ctx)
+    val r = rollInterruption(ctx, elapsedTicks)
+    return when (r.kind) {
+      Interruption.Kind.NONE -> runFrom(sigil, resumeAt, ctx)
+      Interruption.Kind.DRIFT -> runFrom(Drift.scaled(sigil, r.magnitudeFactor), resumeAt, ctx)
+      Interruption.Kind.DEBUFF -> {
+        applyInterruptDebuff(ctx)
+        runFrom(Drift.scaled(sigil, r.magnitudeFactor), resumeAt, ctx)
+      }
+      Interruption.Kind.TERMINATE -> CastResult.Suppressed("cast interrupted (damage)")
+    }
+  }
+
+  // Disruption-pressure accumulator (rev 2 §2): damage taken since the previous sample adds
+  // damage/maxHealth (healing and absolute HP ignored — only damage and time matter); an undamaged
+  // span decays the pressure toward 0, proportional to [elapsedTicks]. The pressure is both the chance
+  // the cast is interrupted now and the severity selector. Echoed to the debug HUD.
+  private fun rollInterruption(ctx: SpellContext, elapsedTicks: Long): Interruption.Result {
+    val s = ctx.interrupt
+    val cur = ctx.caster.health
+    val maxH = ctx.caster.maxHealth.toDouble()
+    val dropped = if (s.lastHealth.isNaN()) 0f else (s.lastHealth - cur).coerceAtLeast(0f)
+    s.lastHealth = cur
+    s.pressure =
+        if (dropped > 0f && maxH > 0.0) (s.pressure + dropped / maxH).coerceAtMost(1.0)
+        else (s.pressure - PRESSURE_DECAY_PER_TICK * elapsedTicks).coerceAtLeast(0.0)
+    val r = Interruption.roll(s.pressure, ctx.caster.random)
+    debugInterruption(ctx, s.pressure, r)
+    return r
+  }
+
+  // A mid-cast hit weakens the caster — WEAKNESS only, distinct from SEVERE drift's weakness+nausea
+  // (SpellCaster), so the two feedbacks read apart.
+  private fun applyInterruptDebuff(ctx: SpellContext) {
+    ctx.caster.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 100, 0))
+  }
+
+  // Debug (ModConfig.interruptionDebug): echo the roll to the casting player on every parked resume,
+  // so the otherwise-silent interruption path is observable in-game. Removed/flagged off for release.
+  private fun debugInterruption(ctx: SpellContext, pressure: Double, r: Interruption.Result) {
+    if (!ModConfig.interruptionDebug) return
+    val player = ctx.caster as? ServerPlayer ?: return
+    player.sendSystemMessage(
+        Component.literal("[interrupt] pressure=%.0f%%  -> %s".format(pressure * 100.0, r.kind))
+    )
   }
 
   // Forces a held value to evaluate (so a Gambit snapshots at this step), discarding the result. A

@@ -65,6 +65,10 @@ object Drift {
         Tier.SEVERE -> Profile(0.3, 0.1, 0.5, true)
       }
 
+  // Magnitude-only rescale, exposed for the interruption ladder: it owns its own consequence policy
+  // (drift/debuff/terminate) and so must not pick up apply()'s φ-keyed misfire/debuff roll.
+  fun scaled(sigil: CompiledSigil, factor: Double): CompiledSigil = scaleMagnitudes(sigil, factor)
+
   // Wrap each NUMBER-typed effect arg in `factor · arg`; vec3 args (teleport destination) are
   // left unscaled in v1.
   private fun scaleMagnitudes(sigil: CompiledSigil, factor: Double): CompiledSigil =

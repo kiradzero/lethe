@@ -104,16 +104,6 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   // instead of blanking the panel.
   private var lastMetrics: SpellMetrics.Metrics? = null
   private var lastManaDynamic = false
-  // Per-band iteration headroom (null for fixed-load spells → the panel shows the single ξ/φ instead)
-  // and the per-iteration μ rate, recomputed with [metrics]; their "last valid" twins back "pending".
-  private var headroom: Map<SpellMetrics.DriftBand, Int>? = null
-  private var manaRate = 0.0
-  private var lastHeadroom: Map<SpellMetrics.DriftBand, Int>? = null
-  private var lastManaRate = 0.0
-  // Ambient reads a representative φ/μ; for a runtime-sized spell that's its base (n=1, the floor), not
-  // the cap — otherwise the editor glows maximally dangerous for any cube. lastMoodMetrics backs pending.
-  private var moodMetrics: SpellMetrics.Metrics? = null
-  private var lastMoodMetrics: SpellMetrics.Metrics? = null
   // Metrics-driven ambient mood (subtask 5), recomputed with the snapshot; animation rides time.
   private var ambient = Ambient.CALM
 
@@ -188,23 +178,14 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     theta = player?.getAttributeValue(ModAttributes.THETA) ?: 0.0
     maxMana = player?.getAttributeValue(ModAttributes.MANA_MAX) ?: 0.0
     metrics = diag.sigil?.let { SpellMetrics.compute(it) }
-    headroom = diag.sigil?.let { SpellMetrics.headroom(it, theta) }
-    manaRate =
-        diag.sigil?.let { SpellMetrics.manaAt(it, 2.0) - SpellMetrics.manaAt(it, 1.0) } ?: 0.0
     manaDynamic =
         diag.sigil?.effects?.any { e -> e.args.any { it.constValue() == null } } ?: false
-    // Ambient uses a representative reading: a runtime-sized spell's base (n=1), not the cap, so the
-    // editor doesn't read as maximally dangerous for any cube; a fixed spell uses its own metrics.
-    moodMetrics = diag.sigil?.let { if (headroom != null) SpellMetrics.computeAt(it, 1.0) else metrics }
     metrics?.let {
       lastMetrics = it
       lastManaDynamic = manaDynamic
-      lastHeadroom = headroom
-      lastManaRate = manaRate
-      lastMoodMetrics = moodMetrics
     }
     // Mood follows the displayed metrics (live, or the last valid while mid-edit) so it stays steady.
-    ambient = Ambient.from(moodMetrics ?: lastMoodMetrics, theta, maxMana)
+    ambient = Ambient.from(metrics ?: lastMetrics, theta, maxMana)
   }
 
   // Metrics-driven canvas mood: base fill lightened by μ (brightness) and warmed by φ (warmth), plus a
@@ -305,11 +286,9 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
         width,
         height,
         metrics ?: lastMetrics,
-        if (pending) lastHeadroom else headroom,
         theta,
         maxMana,
         if (pending) lastManaDynamic else manaDynamic,
-        if (pending) lastManaRate else manaRate,
         pending)
     errorOverlay.draw(g, dt, selectedTreeTarget)
     drawShowAllButton(g) // after the panel BG so strip toggles aren't painted over (2c)
