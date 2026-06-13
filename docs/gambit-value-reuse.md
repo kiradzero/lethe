@@ -18,11 +18,17 @@ Reuse a computed value across the tree without duplicating its subtree.
   `length` (vec3→NUMBER, `Expr.Length`). `gambit` (returns ANY = editor metadata; real type from the
   bound source).
 - **Compiler** — `collectGambits` pre-pass indexes sources + flags in-branch (`if_else` arg0=cond is
-  *not* a branch, args 1/2 are). `resolveLabel` compiles each binding once (memoized), `inProgress`
-  flag = cycle detection. Five guards, each badged on its element: **`GambitUnbound`** (no source) +
-  `GambitDangling` (label with no source) on the gambit leaf; `GambitSourceInBranch` + `GambitDuplicate`
-  on the source. **Source-not-in-branch** is the invariant that makes every source unconditionally
-  evaluated, so untaken-branch sentinels are unnecessary.
+  *not* a branch, args 1/2 are). `assignExecOrder` then stamps a **pre-order execution index** per node
+  (step order; within a step target before args — design point 4) into `Diag.execOrder`. `resolveLabel`
+  compiles each binding once (memoized), `inProgress` flag = cycle detection. Six guards, each badged on
+  its element: **`GambitUnbound`** (no source) + `GambitDangling` (label with no source) +
+  **`GambitForwardReference`** (leaf reached at/before its source in exec order — would compute early,
+  breaking snapshot timing) on the gambit leaf; `GambitSourceInBranch` + `GambitDuplicate` on the source.
+  **Source-not-in-branch** makes every source unconditionally evaluated (no untaken-branch sentinels);
+  **source-before-reference** (the forward-ref guard) makes the source's tree position the snapshot
+  moment — the deferred "snapshot-intent" rule from the original design, now enforced. NOTE: the editor
+  does **not** restrict binding (`canBindTo` is order-agnostic) — live effect drag-reorder means a link's
+  legality changes per reorder, so it's bind-freely + compiler-flags-in-overlay, not a bind-time gate.
 - **Editor model** — `GambitNode : Node("gambit")` leaf with `var source: Node?` (bound by `===`).
   `RootNode.canBindTo(gambit, candidate)` = `producesValue` + not-self + `reachableUnconditionally`
   (never crosses an `if_else` branch slot). Serializer (`EditorSerializer`) assigns stable labels via a

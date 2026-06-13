@@ -22,6 +22,13 @@ class Diag(private val origins: IdentityHashMap<CompileError, SigilNode>? = null
   /** Gambit (value-reuse) resolution state for this compile; empty when the spell has no labels. */
   val gambits: GambitScope = GambitScope()
 
+  /**
+   * Execution-order index per node (pre-order: step order, and within a step target before args),
+   * set once before lowering. Used to reject a gambit referenced before its source runs
+   * ([CompileError.GambitForwardReference]). Empty until [SigilCompiler] populates it.
+   */
+  val execOrder: IdentityHashMap<SigilNode, Int> = IdentityHashMap()
+
   fun report(error: CompileError) {
     errors += error
     if (origins != null) stack.lastOrNull()?.let { origins[error] = it }

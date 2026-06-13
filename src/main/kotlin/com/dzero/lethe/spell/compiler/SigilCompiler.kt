@@ -37,6 +37,9 @@ object SigilCompiler {
       // Index all Gambit binding sources (and flag in-branch ones) before compiling, so a reference
       // can resolve regardless of whether it appears before or after its source in the tree.
       collectGambits(root, diag, underBranch = false)
+      // Materialise execution order (design point 4): a gambit referenced before its source runs is a
+      // forward reference (the value would compute early), checked in inferExpr's gambit-leaf branch.
+      assignExecOrder(root, diag.execOrder)
 
       if (def.returnKind == GlyphReturnKind.META) {
         val embedded = compileEmbed(root, diag)
@@ -389,6 +392,17 @@ object SigilCompiler {
       if (lbl == null) {
         diag.report(CompileError.GambitUnbound)
         return null
+      }
+      // Forward reference: this leaf executes at or before its source, so the runtime's first-touch
+      // memoization would compute the binding here instead of at the source. Reject (badge the leaf).
+      val source = diag.gambits.sources[lbl]
+      if (source != null) {
+        val ref = diag.execOrder[node]
+        val src = diag.execOrder[source]
+        if (ref != null && src != null && ref <= src) {
+          diag.report(CompileError.GambitForwardReference(lbl))
+          return null
+        }
       }
       return resolveLabel(lbl, diag)
     }
@@ -756,6 +770,16 @@ object SigilCompiler {
   }
 
   // ── Gambit (value reuse) ───────────────────────────────────────────────────
+
+  // Pre-order index = runtime evaluation order: a node is reached before everything in its subtree,
+  // and slot 0 (an effect's target) before later slots (its magnitude args) — matching how the runtime
+  // walks steps → target → args. A lower index means "computed earlier", so source < reference is the
+  // legal-ordering test. (Conditions are checked just before an effect's target; their fine-grained
+  // order is approximated by authored slot position — irrelevant unless a source lives in a condition.)
+  private fun assignExecOrder(node: SigilNode, out: IdentityHashMap<SigilNode, Int>) {
+    out[node] = out.size
+    node.args.forEach { assignExecOrder(it, out) }
+  }
 
   // Pre-pass: record every binding source (a labeled node that is not a reference leaf) and whether
   // it sits inside an if_else branch. References are not sources, so we don't descend into a leaf.

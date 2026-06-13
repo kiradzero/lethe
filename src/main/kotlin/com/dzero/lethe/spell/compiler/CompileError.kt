@@ -62,6 +62,16 @@ sealed class CompileError {
     override fun toString() = "gambit binding #$label is defined more than once"
   }
 
+  /**
+   * A `gambit` leaf is reached *before* its source in execution order, so the value would be computed
+   * early (at the reference, not the source) — breaking snapshot timing (e.g. a raycast meant to fire
+   * after a delay). The source must run first; reorder so it precedes the reference.
+   */
+  data class GambitForwardReference(val label: Int) : CompileError() {
+    override fun toString() =
+        "gambit #$label is used before its source runs — move the source earlier in the spell"
+  }
+
   object TechnicalAtRoot : CompileError() {
     override fun toString() = "a technical glyph cannot be the sigil root"
   }

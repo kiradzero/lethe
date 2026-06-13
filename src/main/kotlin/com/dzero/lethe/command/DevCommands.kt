@@ -22,6 +22,7 @@ import com.dzero.lethe.spell.metrics.SpellMetrics
 import com.dzero.lethe.spell.parser.SigilParser
 import com.dzero.lethe.spell.runtime.Drift
 import com.dzero.lethe.spell.runtime.Interruption
+import com.dzero.lethe.spell.runtime.OverdrawDebuff
 import com.dzero.lethe.spell.runtime.SigilRuntime
 import com.dzero.lethe.spell.runtime.SpellContext
 import kotlin.math.abs
@@ -51,6 +52,7 @@ object DevCommands {
       literal("gambittest") { runs { gambitTest(source) } }
       literal("staggertest") { runs { staggerTest(source) } }
       literal("interruptiontest") { runs { interruptionTest(source) } }
+      literal("manatest") { runs { manaTest(source) } }
     }
   }
 
@@ -205,6 +207,44 @@ object DevCommands {
     source.sendSuccess({ msg }, false)
   }
 
+  // Mana proof (stability rev 2 step 3): the pure parts of the μ/tick metering — rate amortisation
+  // (spend ÷ span) and the deterministic OverdrawDebuff ladder. The blood-payment / charge side mutates
+  // entity HP, so it's verified in-game (like the interruption accumulator), not here.
+  private fun manaTest(source: CommandSourceStack) {
+    val checks = mutableListOf<Pair<String, Boolean>>()
+
+    // Amortised rate = spend / span (μ/tick): a staggered element of cost C over period P reads C/P, so a
+    // longer period is genuinely gentler. (3 μ break_block: 1-tick = 3.0/t, 10-tick = 0.3/t.)
+    fun rate(spend: Double, span: Long) = spend / span.coerceAtLeast(1L)
+    checks += "3μ over 1 tick = 3.0 μ/t" to (rate(3.0, 1) == 3.0)
+    checks += "3μ over 10 ticks = 0.3 μ/t" to (abs(rate(3.0, 10) - 0.3) < 1e-9)
+    checks += "instant 512×3μ in 1 tick = 1536 μ/t" to (rate(512 * 3.0, 1) == 1536.0)
+
+    // Strain ladder: level = -1 below cap (no strain), +1 amplifier per μ/t over cap, capped at 9.
+    val cap = 10.0 // MANA_RATE default (μ/tick)
+    fun levelAt(perTick: Double) = OverdrawDebuff.levelFor(perTick - cap)
+    checks += "1-tick stagger (3/t) under cap → no strain" to (levelAt(rate(3.0, 1)) == -1)
+    checks += "10-tick stagger (0.3/t) under cap → no strain" to (levelAt(rate(3.0, 10)) == -1)
+    checks += "instant cube (1536/t) → max strain (lvl 9)" to (levelAt(rate(512 * 3.0, 1)) == 9)
+    checks += "Δ 0 (at cap) → no strain" to (OverdrawDebuff.levelFor(0.0) == -1)
+    checks += "Δ 4.5 over cap → amplifier 4" to (OverdrawDebuff.levelFor(4.5) == 4)
+    checks += "Δ 100 over cap → capped amplifier 9" to (OverdrawDebuff.levelFor(100.0) == 9)
+
+    val msg =
+        literalText("") {
+          text("Mana μ/tick metering (stability rev 2 step 3)") { color = GOLD }
+          newLine()
+          for ((label, pass) in checks) {
+            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
+            text(label)
+            newLine()
+          }
+          val passed = checks.count { it.second }
+          text("$passed/${checks.size} passed") { color = if (passed == checks.size) GREEN else RED }
+        }
+    source.sendSuccess({ msg }, false)
+  }
+
   // Gambit proof. Headless compiler checks (subtask 2: label resolution + the four guard errors)
   // always run; the runtime memoization/snapshot proof (subtask 1) appends when a player runs it.
   private fun gambitTest(source: CommandSourceStack) {
@@ -243,6 +283,11 @@ object DevCommands {
     checks += "duplicate label errors" to
         hasError<CompileError.GambitDuplicate>(
             compile(nd("spell", heal(health(4)), damage(health(4)))))
+    // Reference in an earlier effect than its source → forward reference (would compute early). The
+    // reverse order (source first) is check #1, which compiles — so this proves the order, not the wiring.
+    checks += "forward reference errors" to
+        hasError<CompileError.GambitForwardReference>(
+            compile(nd("spell", damage(gref(7)), heal(health(7)))))
 
     // 6. length(vec3) -> NUMBER lowers to Expr.Length.
     val lenRes = compile(nd("spell", heal(nd("length", nd("get_entity_view_direction", self)))))
