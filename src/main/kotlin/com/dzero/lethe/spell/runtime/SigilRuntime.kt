@@ -52,6 +52,42 @@ object SigilRuntime {
     return runFrom(sigil, 0, c)
   }
 
+  // Cast-time exact sizing: dry-runs the value layer (no effects) on a throwaway context to total the
+  // real element count of every list-position (cube) generator, so metrics charge the actual cube size
+  // instead of the pessimistic cap. Read-only — Expr evaluation reads the world, never writes; the
+  // clone's fresh cache/budget are discarded. Returns null when the spell has no such generator (the
+  // static metrics are then already exact). Several generators are summed: a single one — the common
+  // case — resolves exactly; multiple cubes price at their combined size.
+  fun resolveListCardinality(sigil: CompiledSigil, ctx: SpellContext): Int? {
+    fun isList(e: CompiledEffect) = e.target.type == ValueType.LIST_VEC3
+    val hasList =
+        sigil.steps.any {
+          (it is Step.Effect && isList(it.effect)) || (it is Step.Stagger && isList(it.body))
+        }
+    if (!hasList) return null
+    val probe =
+        ctx.copy(
+            bindings = sigil.bindings.ifEmpty { ctx.bindings },
+            cache = mutableMapOf(),
+            listBudget = intArrayOf(MAX_LIST_ELEMENTS))
+    var total = 0
+    fun countList(effect: CompiledEffect) {
+      if (!isList(effect)) return
+      total +=
+          try {
+            resolvePositions(effect.target, probe).size
+          } catch (_: SkipEffect) {
+            0
+          }
+    }
+    for (step in sigil.steps) when (step) {
+      is Step.Effect -> countList(step.effect)
+      is Step.Stagger -> countList(step.body)
+      else -> {}
+    }
+    return total
+  }
+
   // Runs steps from [start] until the list ends or a delay parks the remainder. A timer with steps
   // after it schedules the continuation (via SpellScheduler) and reports Cast — the spell is underway
   // even if this segment hit nothing. anyTarget only governs the report when the whole tail runs now.

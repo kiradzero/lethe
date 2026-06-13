@@ -19,6 +19,7 @@ import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.metrics.SpellMetrics
+import com.dzero.lethe.spell.metrics.SpellMetrics.DriftBand
 import com.dzero.lethe.spell.parser.SigilParser
 import com.dzero.lethe.spell.runtime.MAX_LIST_ELEMENTS
 import com.dzero.lethe.spell.runtime.SigilRuntime
@@ -628,6 +629,7 @@ object DevCommands {
                 "(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))",
         )
     val checks = loadChecks()
+    val hChecks = headroomChecks()
 
     val msg =
         literalText("") {
@@ -663,6 +665,14 @@ object DevCommands {
           text("ξ_load / μ proofs (stability-system F)") { color = GOLD }
           newLine()
           for ((label, pass) in checks) {
+            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
+            text(label)
+            newLine()
+          }
+          emptyLine()
+          text("headroom band ladder (P(drift) edges)") { color = GOLD }
+          newLine()
+          for ((label, pass) in hChecks) {
             text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
             text(label)
             newLine()
@@ -721,6 +731,73 @@ object DevCommands {
             eq(dynCube?.xiLoad, single?.xiLoad?.times(MAX_LIST_ELEMENTS.toDouble())),
         "ξ = ξ_struct + ξ_load" to
             eq(cube1000?.xi, cube1000?.let { it.xiStruct + it.xiLoad }),
+    )
+  }
+
+  // Headroom proof: a runtime-sized cube exposes a band ladder (a folded one doesn't); the bands
+  // ascend; the THIRD|TRITONE seam lands exactly on θ=ξ (φ=1 ⇔ 50% drift); and staggering widens the
+  // ladder (peak load flat → the floor governs → ~1/k more iterations).
+  private fun headroomChecks(): List<Pair<String, Boolean>> {
+    fun sigilOf(src: String) =
+        (SigilParser.parse(src) as? SigilParser.Result.Ok)
+            ?.node
+            ?.let { SigilCompiler.compile(it) as? SigilCompiler.Result.Ok }
+            ?.sigil
+    val theta = 100.0
+    val ray = "(get_ray_block (get_entity_eyes self) (get_entity_view_direction self))"
+    val dyn = sigilOf("(spell (effect_break_block (cube $ray $VEC9)))")
+    val staggered =
+        sigilOf("(spell (stagger (number val_2 val_0) (effect_break_block (cube $ray $VEC9))))")
+    val folded = sigilOf("(spell (effect_break_block (cube $VEC0 $VEC9)))")
+    val folded27 = sigilOf("(spell (effect_break_block (cube $VEC0 $VEC2)))") // 3³ = 27 blocks
+    val vec4 = "(make_vec3 (number val_4) (number val_4) (number val_4))"
+    // Fixed box around a runtime anchor: corners share feet(self), extent (4,4,4) → 5³ = 125 blocks.
+    val anchored =
+        sigilOf(
+            "(spell (effect_break_block (cube (get_entity_feet self) (plus (get_entity_feet self) $vec4))))")
+    val folded125 = sigilOf("(spell (effect_break_block (cube $VEC0 $vec4)))") // 0..4 = 5³ = 125
+    val h = dyn?.let { SpellMetrics.headroom(it, theta) }
+    val hs = staggered?.let { SpellMetrics.headroom(it, theta) }
+    fun eqd(a: Double, b: Double) = abs(a - b) < 1e-6
+
+    val ascending =
+        h != null &&
+            listOf(DriftBand.UNISON, DriftBand.CONSONANCE, DriftBand.THIRD, DriftBand.TRITONE)
+                .map { h.getValue(it) }
+                .zipWithNext()
+                .all { (a, b) -> a <= b }
+    val third = h?.getValue(DriftBand.THIRD) ?: 0
+    val seam =
+        dyn != null &&
+            third in 1 until MAX_LIST_ELEMENTS &&
+            SpellMetrics.harmonyAt(dyn, theta, third.toDouble()) > 1.0 &&
+            SpellMetrics.harmonyAt(dyn, theta, (third + 1).toDouble()) <= 1.0
+
+    return listOf(
+        "runtime cube shows a band ladder" to (h != null),
+        "folded cube has no ladder (fixed φ)" to
+            (folded != null && SpellMetrics.headroom(folded, theta) == null),
+        "bands ascend unison ≤ … ≤ tritone" to ascending,
+        "third|tritone seam falls on θ=ξ (φ=1)" to seam,
+        "stagger widens the ladder" to
+            (h != null && hs != null && hs.getValue(DriftBand.TRITONE) > h.getValue(DriftBand.TRITONE)),
+        // Cast-time resolution: a runtime cube priced at its real count loads exactly like the folded
+        // cube of that size (ξ_load is cardinality-driven; ξ_struct legitimately differs by corners).
+        "cast-resolved cube load = folded 27-cube" to
+            (dyn != null &&
+                folded27 != null &&
+                eqd(SpellMetrics.computeAt(dyn, 27.0).xiLoad, SpellMetrics.compute(folded27).xiLoad)),
+        "resolution undercuts the cap charge" to
+            (dyn != null &&
+                SpellMetrics.computeAt(dyn, 27.0).xiLoad < SpellMetrics.compute(dyn).xiLoad),
+        // Δ-fold: a fixed box around a runtime anchor reads as static (no ladder) and prices like the
+        // folded cube of that size — the shared feet(self) anchor cancels, leaving a known 5³ extent.
+        "anchored cube folds to a fixed size" to
+            (anchored != null && SpellMetrics.headroom(anchored, theta) == null),
+        "anchored cube prices like the folded 125-cube" to
+            (anchored != null &&
+                folded125 != null &&
+                eqd(SpellMetrics.compute(anchored).xiLoad, SpellMetrics.compute(folded125).xiLoad)),
     )
   }
 

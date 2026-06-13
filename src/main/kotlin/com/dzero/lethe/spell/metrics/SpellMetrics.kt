@@ -27,7 +27,7 @@ object SpellMetrics {
     // ξ_load target-type weights (§2: self low, others high, blocks between). Stubs for playtest.
     const val LOAD_WEIGHT_SELF = 0.2 // buffs/movement/light on yourself
     const val LOAD_WEIGHT_ENTITY = 1.0 // anything aimed at another entity (per entity)
-    const val LOAD_WEIGHT_BLOCK = 0.3 // world edits (per block position)
+    const val LOAD_WEIGHT_BLOCK = 0.05 // world edits (per block position): hundreds of ξ at thousands of blocks
     const val AREA_ENTITIES_PER_RADIUS = 1.0 // nominal crowd density: expected entities per block of radius
     const val AREA_CARDINALITY_CAP = 32.0 // an area can't claim more than this many nominal targets
     const val WINDOW_TICKS = 20.0 // ξ_load time window (§2 "≈ 1 s"): stability limits peak, not total
@@ -59,14 +59,12 @@ object SpellMetrics {
     fun driftProbability(theta: Double): Double = SpellMetrics.driftProbability(harmony(theta))
   }
 
-  fun compute(sigil: CompiledSigil): Metrics {
-    val load = loadProfile(sigil)
-    return Metrics(
-        xiStruct = xiStruct(sigil),
-        // Peak window, floored at k·total (§2): the delay/stagger discount never erases the load.
-        xiLoad = max(load.peak, Tuning.XI_LOAD_FLOOR_K * load.total),
-        mana = mana(sigil))
-  }
+  fun compute(sigil: CompiledSigil): Metrics = computeAt(sigil, CAP)
+
+  /** Metrics with every runtime-sized generator priced at `n` iterations. The cast-time resolver
+   * passes the dry-run's real element count; compute() passes the cap. */
+  fun computeAt(sigil: CompiledSigil, n: Double): Metrics =
+      Metrics(xiStruct(sigil), effectiveLoad(loadProfileAt(sigil, n)), manaAt(sigil, n))
 
   // ξ_struct = structural complexity of the whole tree = (b·w + a·Σ depth) / Π_conds (1+sel_c).
   //   w  = node count (effects + their target/arg expr subtrees; conditions are NOT counted),
@@ -157,7 +155,10 @@ object SpellMetrics {
   // μ = Σ over every glyph of its own mana function. Effects price by their scalar magnitude; the
   // selector/accessor glyphs embedded in exprs price via their GlyphDef (only `area` is non-zero
   // today); conditions price by their threshold. Additive — AoE is just the `area` glyph's cost.
-  private fun mana(sigil: CompiledSigil): Double {
+  // Parameterized by the trial iteration count `n` (like loadProfileAt): a runtime-sized effect pays
+  // its glyph cost once per element. compute()/[mana] resolve at the cap; the editor reads the
+  // per-iteration rate as manaAt(2) − manaAt(1) (μ is linear in n).
+  fun manaAt(sigil: CompiledSigil, n: Double): Double {
     var total = 0.0
 
     fun walk(e: Expr) {
@@ -220,7 +221,7 @@ object SpellMetrics {
       // window-discounted — stagger/delays spread the peak (ξ), never the energy (μ).
       total +=
           effect.glyph.mana.eval(effectMagnitude(effect)) *
-              targetCardinality(effect.target, sigil.bindings)
+              targetCardinality(effect.target, sigil.bindings).resolve(n)
       walk(effect.target)
       effect.args.forEach { walk(it) }
     }
@@ -233,6 +234,37 @@ object SpellMetrics {
     return total
   }
 
+  private fun mana(sigil: CompiledSigil): Double = manaAt(sigil, CAP)
+
+  // ── iteration count (symbolic) ─────────────────────────────────────────────
+  // ξ_load and μ scale with how many elements an effect maps over. That count is a known constant for
+  // self/single/folded-cube targets, but for a runtime-sized generator (a `cube` whose corners only
+  // resolve at cast) it is the *free variable* the headroom solver sweeps. Carrying it symbolically
+  // lets the editor plot φ(n) instead of collapsing to one pessimistic point; compute() and μ resolve
+  // Variable at the whole-cast cap, reproducing the pre-headroom numbers exactly.
+  private val CAP = MAX_LIST_ELEMENTS.toDouble()
+
+  private sealed interface Cardinality {
+    data class Fixed(val value: Double) : Cardinality
+
+    object Variable : Cardinality
+  }
+
+  private fun Cardinality.resolve(n: Double): Double =
+      when (this) {
+        is Cardinality.Fixed -> value
+        Cardinality.Variable -> n
+      }
+
+  // The worse of two `if` branches: Variable can climb to the cap, so it dominates a Fixed count; two
+  // known counts take the larger.
+  private fun worse(a: Cardinality, b: Cardinality): Cardinality =
+      when {
+        a is Cardinality.Variable || b is Cardinality.Variable -> Cardinality.Variable
+        else ->
+            Cardinality.Fixed(max((a as Cardinality.Fixed).value, (b as Cardinality.Fixed).value))
+      }
+
   // ── ξ_load (stability-system F2): per-effect world-impact load ─────────────
   // load = base × targetWeight × cardinality. Base is the effect glyph's own xi (dormant on EFFECT
   // glyphs until now; conditions keep reading theirs as selectivity). Unknowns resolve pessimistically
@@ -240,15 +272,17 @@ object SpellMetrics {
 
   /** Static world-impact load of one effect. Windowing spreads the per-element part (F3). */
   fun effectLoad(effect: CompiledEffect, bindings: Map<BindingId, Expr>): Double {
-    val (unit, n) = loadParts(effect, bindings)
-    return unit * n
+    val (unit, card) = loadParts(effect, bindings)
+    return unit * card.resolve(CAP)
   }
 
   // (load per element, element count) — split so a stagger can place elements in separate windows.
+  // The count is symbolic: a runtime-sized generator yields Variable, resolved to a trial n by the
+  // headroom sweep or to the cap by compute()/μ.
   private fun loadParts(
       effect: CompiledEffect,
       bindings: Map<BindingId, Expr>,
-  ): Pair<Double, Double> =
+  ): Pair<Double, Cardinality> =
       effect.glyph.xi * targetWeight(effect.target, bindings) to
           targetCardinality(effect.target, bindings)
 
@@ -271,58 +305,155 @@ object SpellMetrics {
         else -> Tuning.LOAD_WEIGHT_ENTITY // entities — and anything odd reads pessimistically
       }
 
-  // Static cardinality of a target: how many elements the effect maps over. Singles are 1; `area` is
-  // a nominal crowd from its radius (capped); `cube` is exact when its corners fold, else the
-  // whole-cast cap (a runtime-sized cube must read as maximally dangerous — see the F decisions).
-  private fun targetCardinality(e: Expr, bindings: Map<BindingId, Expr>): Double =
+  // Iteration count of a target: how many elements the effect maps over. Singles are 1; `area` is a
+  // nominal crowd from its radius (capped); `cube` is exact when its corners fold, else Variable (the
+  // free variable the headroom sweep resolves, or the cap under compute()/μ — see the F decisions).
+  private fun targetCardinality(e: Expr, bindings: Map<BindingId, Expr>): Cardinality =
       when (e) {
-        is Expr.Cube -> cubeCardinality(e)
+        is Expr.Cube -> cubeCardinality(e, bindings)
         is Expr.Targets ->
             when (e.kind) {
-              Expr.TargetKind.SELF -> 1.0
+              Expr.TargetKind.SELF -> Cardinality.Fixed(1.0)
               Expr.TargetKind.AREA ->
-                  min(
-                      (e.radius?.let { estimate(it) } ?: Tuning.NOMINAL_RADIUS) *
-                          Tuning.AREA_ENTITIES_PER_RADIUS,
-                      Tuning.AREA_CARDINALITY_CAP)
+                  Cardinality.Fixed(
+                      min(
+                          (e.radius?.let { estimate(it) } ?: Tuning.NOMINAL_RADIUS) *
+                              Tuning.AREA_ENTITIES_PER_RADIUS,
+                          Tuning.AREA_CARDINALITY_CAP))
             }
         is Expr.If ->
-            max(targetCardinality(e.then, bindings), targetCardinality(e.otherwise, bindings))
+            worse(targetCardinality(e.then, bindings), targetCardinality(e.otherwise, bindings))
         is Expr.Gambit ->
             bindings[e.id]?.let { targetCardinality(it, bindings) } ?: cardinalityOf(e.type)
-        is Expr.Skip -> 0.0 // ⊥ abandons the effect: nothing runs
-        else -> 1.0 // single position / single entity (ray hits etc.)
+        is Expr.Skip -> Cardinality.Fixed(0.0) // ⊥ abandons the effect: nothing runs
+        else -> Cardinality.Fixed(1.0) // single position / single entity (ray hits etc.)
       }
 
   // Pessimistic cardinality by type alone (an unresolvable gambit — defensive, compiler binds all).
-  private fun cardinalityOf(t: ValueType): Double =
+  private fun cardinalityOf(t: ValueType): Cardinality =
       when (t) {
-        ValueType.LIST_VEC3 -> MAX_LIST_ELEMENTS.toDouble()
-        ValueType.LIST_ENTITY -> Tuning.AREA_CARDINALITY_CAP
-        else -> 1.0
+        // A runtime coord-list (an unresolved cube gambit) is the free variable; an entity list is
+        // radius-bounded like `area`; scalars are singletons.
+        ValueType.LIST_VEC3 -> Cardinality.Variable
+        ValueType.LIST_ENTITY -> Cardinality.Fixed(Tuning.AREA_CARDINALITY_CAP)
+        else -> Cardinality.Fixed(1.0)
       }
 
-  // Exact block count when both corners fold to constants (floored per component, matching the
-  // runtime's BlockPos.containing + inclusive betweenClosed); otherwise the pessimistic cap. Clamped
-  // to the cap either way — the runtime budget never lets a cast generate more.
-  private fun cubeCardinality(c: Expr.Cube): Double {
-    val a = constVec3(c.cornerA) ?: return MAX_LIST_ELEMENTS.toDouble()
-    val b = constVec3(c.cornerB) ?: return MAX_LIST_ELEMENTS.toDouble()
-    val n =
-        (abs(floor(a[0]) - floor(b[0])) + 1) *
-            (abs(floor(a[1]) - floor(b[1])) + 1) *
-            (abs(floor(a[2]) - floor(b[2])) + 1)
-    return min(n, MAX_LIST_ELEMENTS.toDouble())
+  // Block count of a cube. Both corners constant → exact (floored per component, matching the runtime's
+  // BlockPos.containing + inclusive betweenClosed). Otherwise the size still folds when the corners share
+  // a runtime anchor and differ by a constant extent (cube(P, P±d) — a fixed box around an aim point):
+  // the anchor cancels, leaving a known Δ. Genuinely span-variable cubes (independent runtime corners)
+  // stay Variable for the headroom ladder. Clamped to the cap.
+  private fun cubeCardinality(c: Expr.Cube, bindings: Map<BindingId, Expr>): Cardinality {
+    val a = constVec3(c.cornerA)
+    val b = constVec3(c.cornerB)
+    if (a != null && b != null)
+        return Cardinality.Fixed(
+            min(
+                (abs(floor(a[0]) - floor(b[0])) + 1) *
+                    (abs(floor(a[1]) - floor(b[1])) + 1) *
+                    (abs(floor(a[2]) - floor(b[2])) + 1),
+                CAP))
+    val ext = cubeExtent(c.cornerA, c.cornerB, bindings) ?: return Cardinality.Variable
+    return Cardinality.Fixed(min(axisSpan(ext[0]) * axisSpan(ext[1]) * axisSpan(ext[2]), CAP))
   }
 
-  // Componentwise constant fold of a vec3 expr: only a literal-built make_vec3 folds (ray results,
-  // accessor reads, branches are cast-time values → null).
-  private fun constVec3(e: Expr): DoubleArray? {
-    if (e !is Expr.MakeVec3) return null
-    val x = e.x.constValue() ?: return null
-    val y = e.y.constValue() ?: return null
-    val z = e.z.constValue() ?: return null
-    return doubleArrayOf(x, y, z)
+  // Per-axis block span of a runtime-anchored cube from its constant extent Δ. Integral Δ: |Δ|+1 exact
+  // (an integer offset shifts both floors equally, so the count is anchor-free). Fractional Δ:
+  // floor(|Δ|)+2 — the floor boundary can fall either side of the fraction, so price the worse case
+  // (off by at most one per axis; integer offsets — the common case — are exact).
+  private fun axisSpan(d: Double): Double {
+    val ad = abs(d)
+    return if (ad == floor(ad)) ad + 1.0 else floor(ad) + 2.0
+  }
+
+  // Constant extent (cornerB − cornerA) when the corners share a runtime anchor that cancels, else null.
+  private fun cubeExtent(a: Expr, b: Expr, bindings: Map<BindingId, Expr>): DoubleArray? {
+    val (baseA, offA) = affine(a, bindings)
+    val (baseB, offB) = affine(b, bindings)
+    if (baseA != baseB) return null
+    return doubleArrayOf(offB[0] - offA[0], offB[1] - offA[1], offB[2] - offA[2])
+  }
+
+  // A vec3 expr as anchor + constant offset (anchor = the lone non-constant summand, null if it folds).
+  // +/− chains peel the offset out. A gambit threads through its binding but is identified by the
+  // innermost gambit id in its chain (memoization → one value): offsets of *one* shared gambit cancel,
+  // while two distinct gambits — even over structurally identical raycasts — keep their own ids and
+  // don't, so no capture-time analysis is needed. A chain bottoming at a raw runtime expr keeps that
+  // gambit's own id as the anchor.
+  private fun affine(e: Expr, bindings: Map<BindingId, Expr>): Pair<Expr?, DoubleArray> {
+    constVec3(e)?.let {
+      return null to it
+    }
+    when (e) {
+      is Expr.Gambit -> {
+        val binding = bindings[e.id] ?: return e to zero3()
+        val (innerBase, innerOff) = affine(binding, bindings)
+        val base =
+            when {
+              innerBase == null -> null
+              innerBase is Expr.Gambit -> innerBase
+              else -> e // bottoms at a raw runtime expr → this gambit's id is the anchor identity
+            }
+        return base to innerOff
+      }
+      is Expr.Arith ->
+          if (e.op == Expr.Op.PLUS || e.op == Expr.Op.MINUS) {
+            val (lb, lo) = affine(e.lhs, bindings)
+            val (rb, ro) = affine(e.rhs, bindings)
+            val s = if (e.op == Expr.Op.PLUS) 1.0 else -1.0
+            when {
+              rb == null -> return lb to combine(lo, ro, s) // anchor ± const
+              lb == null && e.op == Expr.Op.PLUS -> return rb to combine(lo, ro, 1.0) // const + anchor
+              e.op == Expr.Op.MINUS && lb == rb ->
+                  return null to combine(lo, ro, -1.0) // (X+a) − (X+b) = a − b: anchor cancels
+            }
+          }
+      else -> {}
+    }
+    return e to zero3()
+  }
+
+  private fun zero3() = doubleArrayOf(0.0, 0.0, 0.0)
+
+  private fun combine(l: DoubleArray, r: DoubleArray, s: Double) =
+      doubleArrayOf(l[0] + s * r[0], l[1] + s * r[1], l[2] + s * r[2])
+
+  // Componentwise constant fold of a vec3 expr: a literal make_vec3, or vec arithmetic whose leaves all
+  // fold (vec±vec, vec×scalar, vec÷scalar) — so a constant extent like vec_one·9 is recognized. Ray
+  // results / accessor reads / branches / gambits stay runtime → null.
+  private fun constVec3(e: Expr): DoubleArray? =
+      when (e) {
+        is Expr.MakeVec3 -> {
+          val x = e.x.constValue()
+          val y = e.y.constValue()
+          val z = e.z.constValue()
+          if (x == null || y == null || z == null) null else doubleArrayOf(x, y, z)
+        }
+        is Expr.Arith ->
+            when (e.op) {
+              Expr.Op.PLUS -> combineVec(constVec3(e.lhs), constVec3(e.rhs), 1.0)
+              Expr.Op.MINUS -> combineVec(constVec3(e.lhs), constVec3(e.rhs), -1.0)
+              Expr.Op.MUL -> scaleVec(e.lhs, e.rhs)
+              Expr.Op.DIV -> {
+                val v = constVec3(e.lhs)
+                val s = e.rhs.constValue()
+                if (v == null || s == null || s == 0.0) null
+                else doubleArrayOf(v[0] / s, v[1] / s, v[2] / s)
+              }
+            }
+        else -> null
+      }
+
+  private fun combineVec(l: DoubleArray?, r: DoubleArray?, s: Double): DoubleArray? =
+      if (l == null || r == null) null
+      else doubleArrayOf(l[0] + s * r[0], l[1] + s * r[1], l[2] + s * r[2])
+
+  // vec × scalar in either operand order; null unless one side folds to a vec3 and the other to a scalar.
+  private fun scaleVec(lhs: Expr, rhs: Expr): DoubleArray? {
+    constVec3(lhs)?.let { v -> rhs.constValue()?.let { s -> return doubleArrayOf(v[0] * s, v[1] * s, v[2] * s) } }
+    constVec3(rhs)?.let { v -> lhs.constValue()?.let { s -> return doubleArrayOf(v[0] * s, v[1] * s, v[2] * s) } }
+    return null
   }
 
   // ── ξ_load (stability-system F3): time-window bucketing ────────────────────
@@ -335,7 +466,16 @@ object SpellMetrics {
   /** Peak (max one-window) and total ξ_load of a sigil. Combination into ξ lands with F4. */
   data class LoadProfile(val peak: Double, val total: Double)
 
-  fun loadProfile(sigil: CompiledSigil): LoadProfile {
+  /** ξ_load from a profile: peak window, floored at k·total (§2) so the delay/stagger discount never
+   * erases the load. The single combine compute() and the headroom sweep must agree on. */
+  private fun effectiveLoad(load: LoadProfile): Double =
+      max(load.peak, Tuning.XI_LOAD_FLOOR_K * load.total)
+
+  fun loadProfile(sigil: CompiledSigil): LoadProfile = loadProfileAt(sigil, CAP)
+
+  /** As [loadProfile], but every runtime-sized (Variable) generator is priced at `n` iterations — the
+   * knob the headroom solver sweeps. compute()/μ call the cap-resolved [loadProfile], unchanged. */
+  fun loadProfileAt(sigil: CompiledSigil, n: Double): LoadProfile {
     val windows = mutableMapOf<Long, Double>()
     var clock = 0.0
     fun land(at: Double, load: Double) {
@@ -347,17 +487,67 @@ object SpellMetrics {
     for (step in sigil.steps) when (step) {
       is Step.Hold -> {} // a value computation has no world impact
       is Step.Delay -> clock += max(estimate(step.ticks) ?: 0.0, 0.0)
-      is Step.Effect -> land(clock, effectLoad(step.effect, sigil.bindings))
+      is Step.Effect -> {
+        val (unit, card) = loadParts(step.effect, sigil.bindings)
+        land(clock, unit * card.resolve(n))
+      }
       is Step.Stagger -> {
-        val (unit, n) = loadParts(step.body, sigil.bindings)
+        val (unit, card) = loadParts(step.body, sigil.bindings)
         // An unknown period reads as 0 — every element in the cast window, no unearned discount.
         val period = max(estimate(step.period) ?: 0.0, 0.0)
-        val count = n.toLong().coerceAtLeast(1L)
+        val count = card.resolve(n).toLong().coerceAtLeast(1L)
         for (i in 0 until count) land(clock + i * period, unit)
         clock += (count - 1) * period // blocking: later steps resume after the last element
       }
     }
     return LoadProfile(peak = windows.values.maxOrNull() ?: 0.0, total = windows.values.sum())
+  }
+
+  // ── headroom (editor): φ bands as iteration ceilings ───────────────────────
+  // A runtime-sized spell has no single φ — its load grows with the iteration count n. Rather than
+  // collapse n to one pessimistic point we show, per harmony band, the largest n that still keeps
+  // drift inside that band. φ at a trial n is the one primitive the sweep (and the future cast-time
+  // resolver) share.
+
+  /** φ = θ/ξ with every runtime-sized generator priced at `n` iterations (compute() uses the cap). */
+  fun harmonyAt(sigil: CompiledSigil, theta: Double, n: Double): Double {
+    val xi = xiStruct(sigil) + effectiveLoad(loadProfileAt(sigil, n))
+    return if (xi <= 0.0) Double.POSITIVE_INFINITY else theta / xi
+  }
+
+  /** φ harmony bands, named by the §6 musical scale and cut by the P(drift) ceiling of each zone;
+   * DISSONANCE is open-topped. Greek display strings live client-side. */
+  enum class DriftBand(val maxDrift: Double) {
+    UNISON(0.05),
+    CONSONANCE(0.25),
+    THIRD(0.50),
+    TRITONE(0.75),
+    DISSONANCE(1.0),
+  }
+
+  /** Per-band iteration headroom of a runtime-sized spell: for each non-terminal [DriftBand], the
+   * greatest iteration count n ∈ [1, cap] whose drift stays under that band's ceiling (the band's
+   * upper edge; 0 when even one iteration overruns it, cap when the band is never left within budget).
+   * Null when the spell's load is fixed — no runtime-sized generator, so there is a single φ to show,
+   * not a ladder. */
+  fun headroom(sigil: CompiledSigil, theta: Double): Map<DriftBand, Int>? {
+    // No Variable ⇒ identical load at n=1 and n=cap ⇒ a fixed spell: one band, not a ladder.
+    if (loadProfileAt(sigil, 1.0) == loadProfileAt(sigil, CAP)) return null
+    val capN = CAP.toInt()
+    fun pDriftAt(n: Int): Double = driftProbability(harmonyAt(sigil, theta, n.toDouble()))
+    // P(drift) climbs monotonically with n; for each ceiling, binary-search the last n still under it.
+    return DriftBand.entries
+        .filter { it != DriftBand.DISSONANCE }
+        .associateWith { band ->
+          if (pDriftAt(1) >= band.maxDrift) return@associateWith 0
+          var lo = 1
+          var hi = capN
+          while (lo < hi) {
+            val mid = lo + (hi - lo + 1) / 2
+            if (pDriftAt(mid) < band.maxDrift) lo = mid else hi = mid - 1
+          }
+          lo
+        }
   }
 
   // An effect's magnitude is its first scalar (NUMBER) argument; vec3 destinations (teleport) have no

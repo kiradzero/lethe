@@ -26,7 +26,11 @@ object SpellCaster {
   }
 
   fun cast(sigil: CompiledSigil, ctx: SpellContext): Report {
-    val metrics = SpellMetrics.compute(sigil)
+    // Charge the real cube size, not the editor's pessimistic cap: dry-run the value layer to resolve
+    // runtime-sized generators, then price at that count (null → no such generator, static is exact).
+    val resolvedN = SigilRuntime.resolveListCardinality(sigil, ctx)
+    val metrics =
+        resolvedN?.let { SpellMetrics.computeAt(sigil, it.toDouble()) } ?: SpellMetrics.compute(sigil)
     val theta = ctx.caster.getAttributeValue(ModAttributes.THETA)
     val maxMana = ctx.caster.getAttributeValue(ModAttributes.MANA_MAX)
     val tick = ctx.level.server.tickCount

@@ -57,11 +57,19 @@ Pure functions over the tree. **ξ = ξ_struct + ξ_load** (`Metrics(xiStruct, x
 computed). **ξ_struct = tree complexity** = `(b·w + a·Σdepth) / Π(1+sel_c)` (w=node count,
 Σdepth=path-length sum over effects+expr subtrees; conditions are NOT counted, they only *discount*
 — limiting gates narrow scope). **ξ_load (stability-system F) = windowed peak world impact**: per
-effect `glyph.xi × targetWeight(self 0.2/entity 1.0/block 0.3) × cardinality` (cube exact via
-const-fold else the 25³ cap, area = radius×density capped 32), bucketed into 20-tick windows by a
-virtual clock (`Delay` advances by its estimate, `Stagger` spreads one element per period,
-blocking); `xiLoad = max(peak, 0.3·total)`. Unknowns read pessimistically (unsized cube → cap;
-unsized delay/period → no discount). **μ = per-glyph sum × cardinality**: each `GlyphDef.mana` (a
+effect `glyph.xi × targetWeight(self 0.2/entity 1.0/block 0.05) × cardinality`, bucketed into 20-tick
+windows by a virtual clock (`Delay` advances by its estimate, `Stagger` spreads one element per
+period, blocking); `xiLoad = max(peak, 0.3·total)`. **Cardinality is symbolic** (`Cardinality.
+Fixed|Variable`): `self`/single = 1, `area` = radius×density capped 32, `cube` = exact when its
+corners — or their **Δ-fold** (shared runtime anchor + constant extent; gambits identified by id, so
+`cube(G+a, G+b)` and chains fold) — resolve, else `Variable`. The `…At(sigil, n)` family
+(`loadProfileAt`/`manaAt`/`harmonyAt`/`computeAt`) prices every `Variable` at a trial `n`; `compute()`
+passes the 25³ cap. **Editor headroom** — `headroom(sigil, θ)` binary-searches, per `DriftBand`
+(unison/consonance/third/tritone, P(drift) edges 5/25/50/75%), the largest `n` still in that band: the
+ladder the HUD shows for a runtime-sized spell (null ⇒ fixed-size ⇒ the single ξ/φ readout). **Cast
+resolution** — `SpellCaster` dry-runs the value layer (`SigilRuntime.resolveListCardinality`,
+read-only clone) for the real element count and charges `computeAt` at it, so a runtime cube costs its
+actual size, not the cap (static analysis only drives the *display*; the cast is always exact). **μ = per-glyph sum × cardinality**: each `GlyphDef.mana` (a
 `ManaCost`: Const/Power/Linear) evaluated at that glyph's magnitude estimate, an effect's own cost
 **× its target cardinality** (energy is never time-discounted — μ=sum/kWh, ξ_load=peak/kW); AoE is
 the `area` glyph's own r² cost + the per-element effect cost; dynamic scalars use nominal estimates
@@ -195,6 +203,11 @@ and `font`/size are set by MC after construction:
   MMB=pan), `GridRenderer`, `DropTarget` (incl. `NumberCircle`), `shortId` (in `EditorText.kt`).
   **Placement is stroke-drawing only** (`StrokeCapture`); the legacy click-take/click-drop `Pane`
   palette was removed.
+- `MetricsPanel` (HUD, bottom-right) — a fixed-size spell shows ξ/φ/drift%/mana rows tinted by
+  meaning; a runtime-sized spell shows the φ-headroom **iteration ladder** (`unison/consonance/
+  tension/dissonance`, blue→red, 4 rows — the open-topped worst band is implied) + `μ rate/it`. Height
+  derives from the row count. `Ambient` (mood: μ→brightness, φ→warmth, P(drift)→motion) reads the
+  spell's **base (n=1)** metrics for a symbolic spell, so the editor isn't pinned at max danger.
 
 ## client/book — the Lethe book UI
 

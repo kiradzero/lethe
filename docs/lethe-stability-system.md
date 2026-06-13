@@ -277,30 +277,36 @@ list's static cardinality, not with repeated nodes.
   figure-collision checked against all 55 forms, both strokes retrace-free. Verify: `/lethe formtest` + `staggertest` (now also proves the
   lift + 4 nested reject cases), then draw cube+stagger into `break_block` and cast.
 
-### Next session (checkpoint 2026-06-12): cube pricing follow-ups
+### Cube pricing → headroom-metrics rework (DONE 2026-06-13)
 
-In-game G check surfaced the canonical case: `break_block(stagger(cube(feet(self), feet(self) +
-vec_one·9), 20))` priced ξ 2849.5 / μ 46875 — the static analysis can't fold runtime-anchored
-corners, so the pessimistic cap (25³) fires on every *practical* cube (absolute literal corners are
-useless in play). Agreed plan, in order:
+The G-check case (`cube(feet(self), feet(self)+vec_one·9)` priced at the 25³ cap because static
+analysis couldn't fold runtime-anchored corners) drove a reframe: **ξ_load is a function of the
+iteration count, not a scalar** — so don't collapse a runtime-sized generator to one pessimistic
+point; carry cardinality symbolically and show *headroom*.
 
-1. **Retune `LOAD_WEIGHT_BLOCK` 0.3 → 0.05** — target: "hundreds of ξ start at thousands of
-   blocks" (1000 blocks ≈ 100 ξ_load instant; cap case ≈ 1562).
-2. **Static Δ-fold** (for the client-side HUD, which has no server context): extend
-   `SpellMetrics.constVec3` to fold `vec±vec` / `vec×num` / `vec÷num`, and `cubeCardinality` to
-   recognize `cube(P, P±d)` with structurally-equal `P` (data-class `Expr.equals`, gambits by id)
-   and const-foldable `d` → exact size from the *difference* (per-axis `|d|+1` for integral
-   components, matching runtime `floor` semantics; conservative +1 for fractional). Unmatched →
-   cap stays (ungameable fallback).
-3. **Live pre-cast metrics** (user: "live-прекастить с конца и более точно всё считать"): at cast,
-   server-side, *before* charging μ / rolling drift — dry-run the value layer only (no effects) on
-   a **cloned context** (fresh `cache`/`listBudget`, discarded) to get exact cardinalities and
-   exact scalar magnitudes (replacing the health-14/maxHP-20 nominals). Sound because: Expr eval
-   reads the world without writing; same-tick determinism (raycasts/positions match the real
-   execution moments later); drift already rolls once at cast start even for delayed phases, so
-   pre-cast is no less honest than the current model. Eval fails / Skip → static fallback.
-   **HUD stays static** (hence step 2): a raycast-sized cube shows the `~`-worst-case in the
-   editor, the cast charges the real size — intended player-facing semantics.
-   Open detail to confirm: "с конца" was read as "server-side dry-run at cast time".
+- **Symbolic cardinality** (`SpellMetrics.Cardinality.Fixed|Variable`): a non-folding `cube` is
+  `Variable`; the `…At(sigil, n)` family (`loadProfileAt`/`manaAt`/`harmonyAt`/`computeAt`) prices it
+  at a trial `n` — `compute()` passes the 25³ cap (so old numbers are byte-identical).
+- **Editor headroom** (`headroom(sigil, θ)`): per `DriftBand` (unison/consonance/third/tritone, cut at
+  P(drift) 5/25/50/75%), binary-search the largest `n` still in that band. The HUD shows this ladder
+  (display labels unison/consonance/**tension**/**dissonance**, 4 rows — the open-topped worst band is
+  implied) for runtime-sized spells; a fixed-size spell shows the single ξ/φ. `Ambient` reads the base
+  (n=1) metrics, not the cap.
+- **Cast resolution** (`SpellCaster` + `SigilRuntime.resolveListCardinality`): a read-only value-layer
+  dry-run on a discarded clone resolves the real element count; the cast charges `computeAt` at it —
+  overcharge gone. Static analysis only drives the editor display; the cast is always exact.
+- **Δ-fold** (`SpellMetrics.affine`/`cubeExtent`): `cube(P±d)` with a shared runtime anchor — or a
+  reused gambit, identified by id (`cube(G+a, G+b)`, and chains `G2=G1+a`/`G3=G1+b`, since
+  memoization gives one value) — folds to its constant extent → reads as a *fixed* spell. Only
+  genuinely span-variable cubes (independent runtime corners, distinct gambits) stay `Variable`.
+  `constVec3` now folds vec arithmetic (`vec±vec`/`vec×num`/`vec÷num`); per-axis `|Δ|+1` for integer
+  offsets (exact), conservative `floor+2` for fractional.
+- **Retune** `LOAD_WEIGHT_BLOCK` 0.3 → 0.05.
+- Proofs in `/lethe metricstest` (headroom ladder, third|tritone seam on θ=ξ, stagger widens,
+  cast-resolution = folded-equal, anchored cube folds).
 
-Then §6.2 (φ supports term + interruption) is the next milestone after the list primitive lands.
+**Deferred** (overdesign-flagged; cast resolution makes it non-urgent): a value-numbering pre-compiler
+that folds *distinct* deterministically-related gambits (two separate `feet+const` captures). Tracked
+in `docs/ideas-2026-06.md`.
+
+Then §6.2 (φ supports term + interruption) is the next milestone.
