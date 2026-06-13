@@ -227,3 +227,45 @@ metered mana" (needs step 3) and "lower own magic resistance" (needs step 4).
 7. VFX annotation layer + budgets + ghost cast + scrubber.
 8. Boss phase resistance modulation + immunity feedback.
 9. Tier display + progression surfacing.
+
+## Step 3 — μ/s mana system: draft breakdown (next session, NOT yet approved)
+
+Goal: stop charging `mana.nominal()` (one iteration) up front; charge mana **as effects actually fire**,
+throttled by a per-second cap so powerful/wide spells self-phase over time. Closes the undercharge and
+lights the interruption "forfeit remaining metered mana" rung.
+
+**Current state:** `ManaPool` (transient, lazy regen, `MANA_MAX` attribute) + `ManaProfile(perCast,
+perTarget, scope)`. `SpellCaster.cast` spends `nominal() = perCast + perTarget` once, then runs. Multi-
+target/cube/stagger undercharged.
+
+**Key decisions to settle FIRST (before any 3a code):**
+- **D1 — auto-phasing.** When an *instant* effect (e.g. a 1000-block `cube`, no `stagger`) would exceed
+  the μ/s cap, does it (a) **auto-spread** across ticks against the cap (the rev2 "self-phases for free"
+  intent — but makes every position/area effect potentially time-spread, a real runtime change), or
+  (b) **hard-cap**: act on as many elements as this tick's budget allows, drop the rest? (a) is the
+  design's spirit; (b) is far simpler. *Recommend deciding (a) but prototyping (b) first.*
+- **D2 — dry reserve mid-cast.** A long auto-phased cast that drains the reserve: **stall** and resume as
+  regen drips in (channel), or **abort** the remainder? (Stall fits self-phasing; abort is simpler/safer.)
+- **D3 — range cost basis.** Exponential range cost priced on **runtime** distance (raycast/target dist)
+  vs a static estimate in `SpellMetrics`. Runtime is honest but the editor HUD then shows only an
+  estimate. Curve + base are untuned placeholders.
+- **D4 — defaults.** Starting `MANA_MAX` (reserve) and the new μ/s cap value — untuned, just need
+  non-zero starting numbers to feel it.
+
+**Proposed subtasks (each its own approval gate):**
+- **3a — runtime metering core.** Charge `perCast` once at cast; charge `perTarget` per resolved
+  entity/block **at fire time** in `applyStep`/`applyBlockEffect`/stagger thunks. Add per-tick spent
+  tracking + μ/s cap to `ManaPool`. Implements the D1 throttle. This is the meat.
+- **3b — μ/s cap attribute + reserve.** `ModAttributes.MANA_RATE` alongside `MANA_MAX`; `ManaPool`
+  enforces it. Defaults from D4.
+- **3c — exponential range cost.** Range term in μ (per D3); add to runtime metering and a static
+  estimate for the HUD.
+- **3d — interruption "forfeit metered mana".** On TERMINATE, drop the remaining metered budget. Tiny;
+  depends on 3a.
+- **3e — feedback.** `MetricsPanel`/`CastFeedback` show a μ/s rate + total estimate instead of a single
+  `nominal()` number. Depends on 3a's shape.
+- **DEFERRED (step 6):** physical **storage** blocks (extend reserve + peak μ/s) — needs the altar
+  multiblock; out of scope here. The μ/s cap is built reserve-only for now, storage as a future adder.
+
+**Open risk (doc §"Open" #1):** with ξ_load gone, combat spells may cluster in a narrow ξ band — check
+the editor battery before deep tier-ladder work; orthogonal to step 3 but worth a glance while here.
