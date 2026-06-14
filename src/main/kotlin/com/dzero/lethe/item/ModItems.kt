@@ -19,6 +19,8 @@ object ModItems {
 
   val SPELLBOOK = register("spellbook", ::SpellbookItem, Item.Properties().stacksTo(1))
 
+  val RUNIC_TABLET = register("runic_tablet", ::RunicTabletItem, Item.Properties().stacksTo(1))
+
   private fun <T : Item> register(
       name: String,
       itemFactory: (Item.Properties) -> T,
@@ -37,6 +39,7 @@ object ModItems {
       creativeTab.accept(ModItems.SUSPICIOUS_SUBSTANCE)
       creativeTab.accept(ModItems.FOCUS)
       creativeTab.accept(ModItems.SPELLBOOK)
+      creativeTab.accept(ModItems.RUNIC_TABLET)
     }
   }
 }

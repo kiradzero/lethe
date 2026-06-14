@@ -3,6 +3,7 @@ package com.dzero.lethe.client
 import com.dzero.lethe.client.book.BookScreen
 import com.dzero.lethe.client.editor.SpellEditorScreen
 import com.dzero.lethe.client.render.LetheRenderPipelines
+import com.dzero.lethe.client.tablet.RunicTabletScreen
 import com.dzero.lethe.net.LethePackets
 import com.mojang.blaze3d.platform.InputConstants
 import net.fabricmc.api.ClientModInitializer
@@ -40,6 +41,18 @@ object LetheClient : ClientModInitializer {
         when {
           sync.open -> mc.setScreen(BookScreen(sync.entries, sync.unlocked))
           screen is BookScreen -> screen.update(sync.entries, sync.unlocked)
+        }
+      }
+    }
+
+    // S2C: the server pushed a macro snapshot — open the Runic Tablet, or refresh an open one.
+    LethePackets.tabletSync.receiveOnClient { sync, _ ->
+      val mc = Minecraft.getInstance()
+      mc.execute {
+        val screen = mc.screen
+        when {
+          sync.open -> mc.setScreen(RunicTabletScreen(sync.macros))
+          screen is RunicTabletScreen -> screen.update(sync.macros)
         }
       }
     }

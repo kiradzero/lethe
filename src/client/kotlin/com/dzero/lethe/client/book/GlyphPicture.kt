@@ -3,6 +3,7 @@ package com.dzero.lethe.client.book
 import com.dzero.lethe.client.render.Zappy
 import com.dzero.lethe.client.render.ZappyElement
 import com.dzero.lethe.client.render.ZappyMesh
+import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import kotlin.math.hypot
 import net.minecraft.client.gui.GuiGraphicsExtractor
@@ -31,7 +32,8 @@ object GlyphPicture {
   private const val SPOT_R = 1.3f
   private const val PEN_R = 3.2f
 
-  /** [x],[y],[w],[h] is the working area (already inside the frame's border). */
+  /** [x],[y],[w],[h] is the working area (already inside the frame's border). A registered glyph that
+   *  has no drawn form (the formless few) falls back to a centred text label. */
   fun render(g: GuiGraphicsExtractor, x: Int, y: Int, w: Int, h: Int, glyphId: String, time: Float) {
     val form = GlyphForms.formOf(glyphId)
     if (form == null) {
@@ -44,8 +46,11 @@ object GlyphPicture {
           )
       return
     }
+    render(g, x, y, w, h, form, time)
+  }
 
-    // Fit the cells upright into the working rect (uniform scale, y-up → screen y-down).
+  /** Fit a form's cells into the working rect → a bare interleaved x,y polyline (y-up → screen y-down). */
+  private fun fitBare(form: GlyphForm, x: Int, y: Int, w: Int, h: Int): FloatArray {
     val cells = form.cells()
     var minX = cells[0].x; var maxX = minX; var minY = cells[0].y; var maxY = minY
     for (c in cells) {
@@ -64,8 +69,40 @@ object GlyphPicture {
       bare[i * 2] = cx + (c.x - bx) * avail
       bare[i * 2 + 1] = cy - (c.y - by) * avail // form is y-up, screen y-down
     }
+    return bare
+  }
 
-    val nSeg = cells.size - 1
+  // ── editor-style wobbly stroke (for the Runic Tablet) ──────────────────────────
+  private const val WOBBLY_W_OUTER = 2.2f
+  private const val WOBBLY_W_INNER = 1.0f
+  private const val WOBBLY_SPOT_R = 1.5f
+  private val WOBBLY_STROKE = 0xFFC8CCE0.toInt() // light, for the dark slate
+
+  /**
+   * Draw [form] as the editor's animated zappy double line — a [Zappy.makeZappy]-wobbled polyline drawn
+   * dark-outer + light-inner with hexagon spots at the (un-wobbled) nodes. No faint guide base, no frame
+   * (cf. the lexicon [render]). [clip] bounds the mesh so it can be scrolled under a frame. [seed] picks
+   * the noise lane so different glyphs wobble distinctly.
+   */
+  fun renderWobbly(g: GuiGraphicsExtractor, x: Int, y: Int, w: Int, h: Int, form: GlyphForm, time: Float, seed: Double, clip: ScreenRectangle) {
+    val bare = fitBare(form, x, y, w, h)
+    if (bare.size < 4) return
+    val pts = Zappy.makeZappy(bare, variance = 1.1f, seed = seed, time = time)
+    val mesh = ZappyMesh()
+    Zappy.drawLineSeq(mesh, pts, WOBBLY_W_OUTER, WOBBLY_STROKE)
+    Zappy.drawLineSeq(mesh, pts, WOBBLY_W_INNER, Zappy.screen(WOBBLY_STROKE))
+    val spot = Zappy.dodge(WOBBLY_STROKE)
+    var i = 0
+    while (i < bare.size) { Zappy.drawSpot(mesh, bare[i], bare[i + 1], WOBBLY_SPOT_R, spot); i += 2 }
+    g.guiRenderState.addGuiElement(ZappyElement(mesh.verts(), mesh.colors(), Matrix3x2f(g.pose()), clip, clip))
+  }
+
+  /** Trace an explicit [form] — for user glyphs (macros), whose forms aren't in [GlyphForms]. */
+  fun render(g: GuiGraphicsExtractor, x: Int, y: Int, w: Int, h: Int, form: GlyphForm, time: Float) {
+
+    // Fit the cells upright into the working rect (uniform scale, y-up → screen y-down).
+    val bare = fitBare(form, x, y, w, h)
+    val nSeg = bare.size / 2 - 1
     if (nSeg <= 0) return
 
     // Segment lengths in screen space: the pen is paced by *arc length*, not move count, so a long
@@ -108,7 +145,7 @@ object GlyphPicture {
     // Accent layer: the path up to `dist` along its length, drawn over the faint base.
     if (progress > 0f) {
       val dist = progress * total
-      val lit = FloatArray((cells.size + 1) * 2) // start + ≤nSeg vertices + a partial tip
+      val lit = FloatArray((nSeg + 2) * 2) // start + ≤nSeg vertices + a partial tip
       var pc = 0
       lit[pc++] = bare[0]; lit[pc++] = bare[1]
       var passed = 0 // fully-lit segments → vertices to spot in accent

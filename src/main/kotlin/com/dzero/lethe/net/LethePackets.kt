@@ -4,6 +4,7 @@ import com.dzero.lethe.item.ModDataComponents
 import com.dzero.lethe.item.SpellbookItem
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
+import com.dzero.lethe.spell.macro.MacroStore
 import com.dzero.lethe.spell.library.SavedSpell
 import com.dzero.lethe.spell.library.SpellbookContent
 import com.dzero.lethe.spell.runtime.SpellSubmission
@@ -40,6 +41,23 @@ object LethePackets {
   val deleteSpell = c2sPacket<DeleteSpellMsg>(id("delete_spell"))
   val reorderSpells = c2sPacket<ReorderSpellsMsg>(id("reorder_spells"))
   val librarySync = s2cPacket<LibrarySync>(id("library_sync")) // S2C snapshot (open or refresh)
+
+  // ── User glyphs / Runic Tablet ───────────────────────────────────────────────
+  val openTablet = c2sPacket<OpenTabletMsg>(id("open_tablet"))
+  val deleteMacro = c2sPacket<DeleteMacroMsg>(id("delete_macro"))
+  val tabletSync = s2cPacket<TabletSync>(id("tablet_sync")) // S2C macro snapshot (open or refresh)
+
+  /** Send [player] their macro list: [open] opens the tablet screen, else refreshes an open one. */
+  private fun syncTablet(player: ServerPlayer, open: Boolean) {
+    val macros =
+        MacroStore.of(player.level().server).list(player.uuid).map {
+          MacroEntry(it.id, it.name, it.form.code)
+        }
+    tabletSync.send(TabletSync(macros, open), player)
+  }
+
+  /** Open the held Runic Tablet: push the player's current macros. */
+  fun openTabletFor(player: ServerPlayer) = syncTablet(player, open = true)
 
   /** The spellbook in [player]'s hands (main first), or null. */
   private fun heldSpellbook(player: ServerPlayer): ItemStack? {
@@ -126,6 +144,15 @@ object LethePackets {
     }
     reorderSpells.receiveOnServer { msg, ctx ->
       val p = ctx.player; ctx.server.execute { mutate(p, open = false) { it.reorder(msg.ids) } }
+    }
+
+    openTablet.receiveOnServer { _, ctx -> val p = ctx.player; ctx.server.execute { openTabletFor(p) } }
+    deleteMacro.receiveOnServer { msg, ctx ->
+      val p = ctx.player
+      ctx.server.execute {
+        MacroStore.of(p.level().server).delete(p.uuid, msg.id)
+        syncTablet(p, open = false) // refresh the open tablet
+      }
     }
   }
 }
