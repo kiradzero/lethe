@@ -53,6 +53,9 @@ private class Low(val lenient: Boolean, val trace: Trace?, val labels: IdentityH
 private fun SigilNode.from(trace: Trace?, origin: EditorOrigin): SigilNode =
     also { trace?.put(it, origin) }
 
+/** A stable id for the lowered [SigilNode.id]: null when still [UNSET_ID] (synthetic/unassigned). */
+private fun Int.idOrNull(): Int? = takeIf { it != UNSET_ID }
+
 /**
  * Assign a stable label to every [Node] that is the [GambitNode.source] of some gambit in the live
  * tree. Order-independent (matches the compiler's forward-resolving pre-pass): a gambit may reference
@@ -116,20 +119,21 @@ private fun buildRoot(root: RootNode, low: Low): SigilNode {
   // Inner ordered effect list; each effect lowers with its own inputs (target slot 0 included).
   if (root.glyphs.isEmpty() && !low.lenient) throw Incomplete("the spell has no effect")
   for (effect in root.glyphs) children +=
-      SigilNode(effect.id, effect.inputs.map { buildSlot(it, low) })
+      SigilNode(effect.id, effect.inputs.map { buildSlot(it, low) }, id = effect.stableId.idOrNull())
           .from(low.trace, EditorOrigin.OfEffect(effect))
 
   // Root-only Type-1 spell conditions (arity-0 gates).
   for (condition in root.spellConditions) children +=
       SigilNode(condition).from(low.trace, EditorOrigin.OfRoot)
 
-  val spellNode = SigilNode(SPELL_ID, children).from(low.trace, EditorOrigin.OfRoot)
+  val spellNode = SigilNode(SPELL_ID, children, id = root.stableId.idOrNull()).from(low.trace, EditorOrigin.OfRoot)
 
   val embed = root.embed ?: return spellNode
   val activation = root.activation
   if (activation == null && !low.lenient) throw Incomplete("embed needs an activation glyph")
   val activationNode = SigilNode(activation ?: SigilNode.HOLE).from(low.trace, EditorOrigin.OfRoot)
-  return SigilNode(embed.id, listOf(activationNode, spellNode)).from(low.trace, EditorOrigin.OfRoot)
+  return SigilNode(embed.id, listOf(activationNode, spellNode), id = embed.stableId.idOrNull())
+      .from(low.trace, EditorOrigin.OfRoot)
 }
 
 private val NUMBER_ID = normalizeGlyph("number")
@@ -155,14 +159,19 @@ private fun gambitLeaf(node: GambitNode, low: Low): SigilNode {
   // `gambit` leaf so the compiler reports the dedicated GambitUnbound error onto this node ("wire me").
   val label = node.source?.let { low.labels[it] }
   if (label == null && !low.lenient) throw Incomplete("an unbound gambit")
-  return SigilNode(SigilNode.GAMBIT, emptyList(), label).from(low.trace, EditorOrigin.OfNode(node))
+  return SigilNode(SigilNode.GAMBIT, emptyList(), label, node.stableId.idOrNull())
+      .from(low.trace, EditorOrigin.OfNode(node))
 }
 
 private fun buildExprBody(node: Node, low: Low): SigilNode {
   // A number circle lowers to (number <digit> <digit> …) in entry order; the compiler folds it.
   // Digits aren't separately addressable in the editor, so they share the number node's origin.
   if (node is NumberNode)
-      return SigilNode(NUMBER_ID, node.glyphs.map { SigilNode(it.id).from(low.trace, EditorOrigin.OfNode(node)) })
+      return SigilNode(
+              NUMBER_ID,
+              node.glyphs.map { SigilNode(it.id).from(low.trace, EditorOrigin.OfNode(node)) },
+              id = node.stableId.idOrNull(),
+          )
           .from(low.trace, EditorOrigin.OfNode(node))
 
   // An if_else lowers to (if_else <condition> <then> <otherwise>). Topology: the if_else node has one
@@ -177,7 +186,8 @@ private fun buildExprBody(node: Node, low: Low): SigilNode {
         else throw Incomplete("an if_else needs a condition")
     val thenArg = condNode?.let { buildSlot(it.thenSlot, low) } ?: hole(low, EditorOrigin.OfNode(node))
     val elseArg = condNode?.let { buildSlot(it.elseSlot, low) } ?: hole(low, EditorOrigin.OfNode(node))
-    return SigilNode(IF_ELSE_ID, listOf(cond, thenArg, elseArg)).from(low.trace, EditorOrigin.OfNode(node))
+    return SigilNode(IF_ELSE_ID, listOf(cond, thenArg, elseArg), id = node.stableId.idOrNull())
+        .from(low.trace, EditorOrigin.OfNode(node))
   }
 
   val head =
@@ -189,7 +199,7 @@ private fun buildExprBody(node: Node, low: Low): SigilNode {
   // Head's sprouted inputs, in slot order = argument order (an accessor's ENTITY input among them).
   for (slot in head.inputs) args += buildSlot(slot, low)
 
-  return SigilNode(head.id, args).from(low.trace, EditorOrigin.OfNode(node))
+  return SigilNode(head.id, args, id = node.stableId.idOrNull()).from(low.trace, EditorOrigin.OfNode(node))
 }
 
 private fun buildSlot(slot: Slot, low: Low): SigilNode =
@@ -219,7 +229,8 @@ private fun buildCondition(node: ConditionNode, low: Low): SigilNode {
 
   val a = foldOperand(before, node, low)
   val b = foldOperand(after, node, low)
-  return SigilNode(tokens[opIdx].head!!.id, listOf(a, b)).from(low.trace, EditorOrigin.OfNode(tokens[opIdx]))
+  return SigilNode(tokens[opIdx].head!!.id, listOf(a, b), id = tokens[opIdx].stableId.idOrNull())
+      .from(low.trace, EditorOrigin.OfNode(tokens[opIdx]))
 }
 
 /**

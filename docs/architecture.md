@@ -141,7 +141,13 @@ uses it**, so headless containers' branches aren't missed. Root has **no** targe
 
 Lowering: `toSigilNode()` strict + `toValidationNode()` lenient (`SigilNode.HOLE` per empty slot);
 root→`spell(effect…)`, number→`number(val_…)`, an `if_else` node reaches into its ConditionNode
-child → `(if_else (op A B) then else)` (compiler/runtime/IR unchanged). `EditorValidator.validate()`
+child → `(if_else (op A B) then else)` (compiler/runtime/IR unchanged). **Stable node ids (step 5):**
+every `Node`/effect carries a `stableId: Int` (`UNSET_ID = -1`), allocated by the idempotent
+`RootNode.assignIds()` from a persisted `nextStableId` counter (decentralised creation → stamp via a
+pass, not at creation sites); `clearIds` renumbers a cross-spell paste. Persisted in `EditorDraft`
+(nullable DTO fields) and threaded into `SigilNode.id` at each lowering mint site — the VFX-annotation
+key (step 7); `SpellEditorScreen` calls `assignIds()` at the save/commit boundaries.
+`EditorValidator.validate()`
 reuses `SigilCompiler` on the lenient tree for live errors + `ready`; condition token-errors
 re-anchor onto the (laid-out) ConditionNode (`redirectConditionOrigin`, since tokens are a compact
 ring, not laid-out nodes).
@@ -274,7 +280,8 @@ Networking base in `net/LethePackets` (silk-network, CBOR `@Serializable`): C2S 
   `if_else`-of-value + `continue`). **Type-1 gates frozen** (root + per-effect CONDITION glyphs; may
   be removed — don't build on them).
 - **Gambit value-reuse** — reuse a value across the tree without duplicating its subtree.
-  `SigilNode.label` in-tree DAG spine (Option A): a source node carries label N, a `lethe:gambit`
+  `SigilNode.label` in-tree DAG spine (Option A; the sibling `SigilNode.id` field is the unrelated
+  step-5 stable node id). A source node carries label N, a `lethe:gambit`
   leaf reads N → both lower to one shared `Expr.Gambit(id)`, memoized per cast on
   `SpellContext.cache` (rides `SpellScheduler` → survives `timer`). `no_effect` anchor
   (`Step.Hold`, `ValueType.ANY` ⊤ input) puts a source on the unconditional main path; `length`

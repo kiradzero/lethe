@@ -219,7 +219,10 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     // The draft file belongs to the debug editor only; book spells live server-side.
     if (bookContext == null) {
       if (committed || !hasContent()) EditorDraft.clear()
-      else EditorDraft.capture(tree, commentLayer.captureMap(), camera, layout.collapsedTargets())
+      else {
+        tree.assignIds() // stamp stable ids for any node created this session before it persists (step 5)
+        EditorDraft.capture(tree, commentLayer.captureMap(), camera, layout.collapsedTargets())
+      }
     }
     super.onClose()
   }
@@ -233,6 +236,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   /** Serialise the tree and save it to the server library, then reopen the book with fresh data. */
   private fun saveToBook(name: String) {
     val ctx = bookContext ?: return
+    tree.assignIds() // stamp stable ids before the spell persists to the server library (step 5)
     // The server's open = true reply reopens the book with the saved spell (no separate command).
     LethePackets.saveSpell.send(SaveSpellMsg(ctx.spellId, name, EditorDraft.serializeSpell(tree, commentLayer.captureMap())))
     committed = true
@@ -573,6 +577,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
 
   /** Completed commit chord: lower strictly, submit to the server, close (the draft is dropped). */
   private fun submitSpell() {
+    tree.assignIds() // stamp stable ids so the committed/cast SigilNode carries them (step 5)
     val lowered = tree.toSigilNode() as? SerializeResult.Ok ?: return
     LethePackets.submitSpell.send(lowered.node)
     tree.outerClosed = true

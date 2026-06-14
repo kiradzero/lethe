@@ -23,6 +23,13 @@ data class SigilNode(
      * matching labels, so the tree stays one serializable structure.
      */
     val label: Int? = null,
+    /**
+     * Stable per-spell node id (step 5) — the VFX-annotation key. Carried from the editor
+     * [com.dzero.lethe.spell.editor.Node.stableId] through lowering and persisted in both wire forms,
+     * so a stored/shared spell stays self-describing. Null = a synthetic or unannotatable node (spell
+     * conditions, activation, holes, the inner digits of a number circle).
+     */
+    val id: Int? = null,
 ) {
   companion object {
     /**
@@ -46,8 +53,11 @@ data class SigilNode(
                     Codec.INT.optionalFieldOf("label").forGetter {
                       java.util.Optional.ofNullable(it.label)
                     },
+                    Codec.INT.optionalFieldOf("id").forGetter { java.util.Optional.ofNullable(it.id) },
                 )
-                .apply(inst) { glyph, args, label -> SigilNode(glyph, args, label.orElse(null)) }
+                .apply(inst) { glyph, args, label, id ->
+                  SigilNode(glyph, args, label.orElse(null), id.orElse(null))
+                }
           }
         }
   }

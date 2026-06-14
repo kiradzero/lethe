@@ -373,3 +373,58 @@ pessimism pattern as cube cardinality — the cast charges the real resist; the 
 **Placeholder tension (note for tuning):** only blocks with hardness < 0.2 (grass, snow layer) read
 cheaper than a self-effect (`SELF_RESIST` 0.2), a trivial bottom-end inversion of the spec's "self <
 blocks" rung. Harmless; raise `BLOCK_FLOOR` to ≥ `SELF_RESIST` if the strict ordering is wanted.
+
+## Step 5 — stable node ids: AS-BUILT (2026-06-14, DONE & green)
+
+VFX prereq: every node carries a **stable per-spell id** that survives editing, draft save/reload, and
+the commit→compile→store→share pipeline, so a later VFX/annotation layer (step 7) can key cosmetics off
+a specific node and the runtime can resolve them when an effect fires.
+
+**Decisions as settled (override the "UUID" wording in the implementation list):**
+- **Per-spell sequential `Int`, not a UUID.** Reuses the gambit `label: Int` precedent and codec style,
+  stays one compact optional Int per node (a 16-byte UUID on every node of every stored spell is the
+  per-node bloat the "VFX zero-load" note warns against), and compares are free. "Shareable" is still
+  satisfied: annotations co-locate in the spell payload, so ids only need uniqueness *within* a spell —
+  sharing a whole spell carries its own id space, and pasting a subtree across spells renumbers via
+  `clearIds` + the destination's `assignIds`.
+- **Granularity = every `Node`** (regular / number / condition / gambit / the root itself) **+ each
+  effect/embed `GlyphInstance`** (the only lowered nodes without a backing `Node`). Number *digits* and
+  a node's *head* glyph stay unassigned — they aren't independently annotatable. Condition **tokens are
+  `Node`s, so they get ids** (forward-compat for the backlog "gambit refs inside condition circles").
+- **Allocation via an idempotent pass, not at creation sites.** Node creation is decentralised
+  (`Slot.drop*`, `nodeFor`, `addEffect`) with no handle to the root, so `RootNode.assignIds()` walks the
+  tree and stamps only `UNSET_ID (-1)` units from a persisted `nextStableId` counter. Idempotent →
+  stable across edits (sprouting a child allocates only the new node) and sessions (counter + ids
+  persist). `clearIds(subtree)` resets a paste for renumber.
+
+**As-built code:**
+- `EditorModel.kt` — `var stableId: Int = UNSET_ID` on `Node` + `GlyphInstance`; `RootNode.nextStableId`
+  + `assignIds()`; top-level `clearIds` + internal `stableIds()` (test seam). Traversal `childNodesOf`
+  excludes a `ConditionNode`'s `operandSlots()` (reached by recursing its `tokens`) to visit each node
+  once.
+- `EditorDraft.kt` — ids persist in both the draft and library-spell forms (shared
+  `serializeRoot`/`applyRoot`). DTO id fields are **nullable `Int?`** (Gson ignores Kotlin defaults and
+  would write `0` for a missing non-null Int, colliding with real id 0; null = absent = unassigned).
+  `applyRoot` restores ids + counter then calls `assignIds()` → load always yields a fully-id'd tree: a
+  post-id draft round-trips losslessly, a **pre-id draft** (all null) fills fresh — no migration. The
+  `RootNode`'s own id is `RootDto.rootId` (walkNodes stamps the root; it must be persisted or reload
+  reassigns it).
+- `SigilNode` — `val id: Int? = null` (after `label`); DFU `CODEC` `optionalFieldOf("id")` + kotlinx
+  auto. `EditorSerializer` stamps each mint site from its source's stableId (effect, spell-container =
+  `root.stableId`, embed wrapper, regular head / if_else / number-wrapper, gambit leaf, condition
+  comparator); synthetic nodes (spell conditions, activation, holes, number digits, folded operands)
+  stay null. Stamped **explicitly per-site**, not derived from `EditorOrigin` — `OfRoot` is a shared
+  object (can't distinguish spellNode/embed/activation) and number digits share their parent's `OfNode`
+  origin (would mis-inherit its id). The `ConditionNode` container mints no SigilNode (it lowers to its
+  comparator's `(op A B)`), so its id is intentionally absent from the lowered tree.
+- `SpellEditorScreen` calls `tree.assignIds()` at the three boundaries where the tree leaves the editor
+  (draft `capture`, library `serializeSpell`, commit `toSigilNode`), so a node created mid-session is
+  id'd before it persists/commits. `toSigilNode`/`toValidationNode` stay pure (no per-frame mutation).
+
+**Proof** `/lethe editortest` (id block): `assignIds` total/unique/idempotent + one-fresh-id on insert +
+condition tokens stamped; lowered SigilNode ids ⊆ editor ids, distinct, spell-node == root id, effect ==
+effect id; DFU + kotlinx round-trip preserve ids. (Draft round-trip is client-only, proven headlessly
+via `serializeSpell`→`loadSpell`.)
+
+**Not yet load-bearing:** nothing *reads* `SigilNode.id` at runtime yet — step 7 (VFX) is the first
+consumer. The id is laid down now so it is stable before annotations exist.

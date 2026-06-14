@@ -17,6 +17,9 @@ import com.dzero.lethe.spell.glyph.ValueType
 internal fun normalizeGlyph(glyph: String): String =
     if (':' in glyph) glyph else "${Lethe.MOD_ID}:$glyph"
 
+/** Sentinel for a not-yet-allocated [stableId]; replaced by [RootNode.assignIds]. */
+const val UNSET_ID: Int = -1
+
 /**
  * Construct a [Node] for a head [glyph]. Every head is a plain [Node] now (an `if_else` is a plain
  * node whose one condition slot holds a [ConditionNode]); the headless containers [NumberNode] /
@@ -54,6 +57,14 @@ class GlyphInstance(glyph: String) {
   val def: GlyphDef? = GlyphRegistry.getById(id)
   val inputs: List<Slot> = def?.inputs?.map { Slot(it.type, it.role) } ?: emptyList()
 
+  /**
+   * Stable per-spell node id (VFX-annotation key), assigned by [RootNode.assignIds]. Used only for the
+   * [GlyphInstance]s that lower to a [com.dzero.lethe.spell.ir.SigilNode] without a backing [Node] —
+   * i.e. root effects and the embed wrapper. A regular node's head glyph carries the node's own
+   * [Node.stableId] instead, so its head stays [UNSET_ID].
+   */
+  var stableId: Int = UNSET_ID
+
   fun input(index: Int): Slot = inputs[index]
 }
 
@@ -64,6 +75,13 @@ class GlyphInstance(glyph: String) {
  */
 open class Node(headGlyph: String?) {
   val glyphs: MutableList<GlyphInstance> = mutableListOf()
+
+  /**
+   * Stable per-spell node id (VFX-annotation key), assigned by [RootNode.assignIds] and preserved
+   * across edits/sessions. [UNSET_ID] until allocated. Every [Node] subtype carries one; root effects
+   * and the embed (bare [GlyphInstance]s, not [Node]s) carry their own [GlyphInstance.stableId].
+   */
+  var stableId: Int = UNSET_ID
 
   init {
     if (headGlyph != null) glyphs += GlyphInstance(headGlyph)
@@ -96,6 +114,22 @@ class RootNode : Node(null) {
   var activation: String? = null
   val spellConditions: MutableList<String> = mutableListOf()
   var outerClosed: Boolean = false
+
+  /** Monotonic id source for [assignIds]; persisted with the spell so freed ids are never reused. */
+  var nextStableId: Int = 0
+
+  /**
+   * Allocate a [stableId] to every unit that still has [UNSET_ID] — each effect/embed [GlyphInstance]
+   * and every [Node] in the tree — drawing from [nextStableId]. Idempotent: already-assigned ids are
+   * left untouched, so it is stable across edits (sprouting a child allocates only the new node) and
+   * across sessions (the counter + ids persist in the draft). Call after structural mutations / before
+   * commit. A subtree pasted from another spell should be [clearIds]'d first so it renumbers here.
+   */
+  fun assignIds() {
+    for (effect in glyphs) if (effect.stableId == UNSET_ID) effect.stableId = nextStableId++
+    embed?.let { if (it.stableId == UNSET_ID) it.stableId = nextStableId++ }
+    walkNodes(this) { node -> if (node.stableId == UNSET_ID) node.stableId = nextStableId++ }
+  }
 
   /**
    * Append an effect to the inner ordered list; returns it so its inputs (target, magnitude…) are
@@ -203,6 +237,33 @@ private fun RootNode.reachableUnconditionally(target: Node): Boolean {
 private fun slotsOf(node: Node): List<Slot> =
     node.slots() +
         (if (node is ConditionNode) node.operandSlots().map { it.second } else emptyList())
+
+/** Every child [Node] of [node] for a once-each tree walk: its [Node.slots] children plus a
+ *  ConditionNode's own ring [tokens] (themselves [Node]s — gambit/accessor operands). A token's own
+ *  inputs (the [ConditionNode.operandSlots]) are reached by recursing *into* the token, so they are
+ *  deliberately excluded here to avoid double-visiting. The traversal backbone for id (de)allocation. */
+private fun childNodesOf(node: Node): List<Node> =
+    node.slots().mapNotNull { it.child } +
+        (if (node is ConditionNode) node.tokens else emptyList())
+
+/** Pre-order DFS over the whole node tree from [root] (inclusive), descending through [childNodesOf]. */
+private fun walkNodes(root: Node, visit: (Node) -> Unit) {
+  visit(root)
+  childNodesOf(root).forEach { walkNodes(it, visit) }
+}
+
+/** Reset [stableId] to [UNSET_ID] across [subtree] so a paste from another spell renumbers under the
+ *  destination's [RootNode.assignIds] instead of colliding. */
+fun clearIds(subtree: Node) = walkNodes(subtree) { it.stableId = UNSET_ID }
+
+/** Every allocated unit's [stableId] in traversal order — effects, embed, then all [Node]s. Testing/
+ *  serialization seam (a missing id reads as [UNSET_ID]). */
+internal fun RootNode.stableIds(): List<Int> =
+    buildList {
+      glyphs.forEach { add(it.stableId) }
+      embed?.let { add(it.stableId) }
+      walkNodes(this@stableIds) { add(it.stableId) }
+    }
 
 /**
  * The input-slot list of the [GlyphInstance] that owns [child] — its **sibling slots** — or null if

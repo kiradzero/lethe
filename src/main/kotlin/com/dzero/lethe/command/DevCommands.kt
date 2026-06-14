@@ -5,15 +5,21 @@ import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.SigilCompiler
 import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.attribute.ModAttributes
+import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.EditorFixtures
 import com.dzero.lethe.spell.editor.EditorOrigin
+import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
 import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.editor.SpellLayout
+import com.dzero.lethe.spell.editor.UNSET_ID
 import com.dzero.lethe.spell.editor.detach
+import com.dzero.lethe.spell.editor.stableIds
 import com.dzero.lethe.spell.editor.toSigilNode
+import com.mojang.serialization.JsonOps
+import kotlinx.serialization.json.Json
 import com.dzero.lethe.spell.editor.toValidationNodeTraced
 import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.GlyphForm
@@ -541,6 +547,75 @@ object DevCommands {
           traceChecks += "every compiler error is anchored" to dd.unanchoredErrors.isEmpty()
 
           for ((label, ok) in traceChecks) {
+            text(if (ok) "  + " else "  x ") { color = if (ok) GREEN else RED }
+            text(label)
+            newLine()
+          }
+
+          // Step 5 / subtask 1 proof: stable per-spell node ids. assignIds is total (no UNSET),
+          // unique, idempotent (re-run reshuffles nothing, consumes no counter), stamps condition
+          // tokens, and a later insert allocates exactly one fresh id leaving the rest fixed.
+          emptyLine()
+          text("Stable node ids (assignIds)") { color = GOLD }
+          newLine()
+          val idChecks = mutableListOf<Pair<String, Boolean>>()
+          val t = EditorFixtures.exampleC()
+          t.assignIds()
+          val ids1 = t.stableIds()
+          val counter1 = t.nextStableId
+          idChecks += "all units assigned (no UNSET)" to ids1.none { it == UNSET_ID }
+          idChecks += "all ids distinct" to (ids1.toSet().size == ids1.size)
+          // condition tokens are Nodes -> they get ids too (gambit-in-condition forward-compat)
+          val condTokenIds =
+              t.glyphs
+                  .flatMap { it.inputs }
+                  .mapNotNull { it.child }
+                  .filterIsInstance<Node>()
+                  .flatMap { ie -> ie.slots().mapNotNull { it.child } }
+                  .filterIsInstance<ConditionNode>()
+                  .flatMap { it.tokens }
+                  .map { it.stableId }
+          idChecks +=
+              "condition tokens stamped" to
+                  (condTokenIds.isNotEmpty() && condTokenIds.none { it == UNSET_ID })
+          t.assignIds()
+          idChecks += "idempotent (ids unchanged)" to (t.stableIds() == ids1)
+          idChecks += "idempotent (counter unchanged)" to (t.nextStableId == counter1)
+          val before = ids1.toSet()
+          val newEffect = t.addEffect("effect_heal") // empty inputs -> only the effect is a new unit
+          t.assignIds()
+          val after = t.stableIds().toSet()
+          idChecks +=
+              "insert -> exactly one fresh id" to
+                  (after - before == setOf(newEffect.stableId) && newEffect.stableId == counter1)
+          idChecks += "insert leaves existing ids fixed" to before.all { it in after }
+
+          // Subtask 3: ids thread into the lowered SigilNode and survive both wire forms (DFU codec
+          // + kotlinx). exampleC has no embed, so its lowered root IS the spell node (id = root id).
+          val srcC = EditorFixtures.exampleC()
+          srcC.assignIds()
+          val editorIds = srcC.stableIds().filter { it != UNSET_ID }.toSet()
+          val loweredC = (srcC.toSigilNode() as? SerializeResult.Ok)?.node
+          idChecks += "exampleC lowers (strict)" to (loweredC != null)
+          if (loweredC != null) {
+            val sigIds = mutableListOf<Int>()
+            fun collectIds(n: SigilNode) {
+              n.id?.let { sigIds += it }
+              n.args.forEach(::collectIds)
+            }
+            collectIds(loweredC)
+            idChecks += "lowered ids ⊆ editor ids" to sigIds.all { it in editorIds }
+            idChecks += "lowered ids distinct" to (sigIds.toSet().size == sigIds.size)
+            idChecks += "spell node id == root id" to (loweredC.id == srcC.stableId)
+            idChecks += "effect id == effect's stableId" to (loweredC.args.getOrNull(0)?.id == srcC.glyphs[0].stableId)
+            val dfu = SigilNode.CODEC.encodeStart(JsonOps.INSTANCE, loweredC).result().orElse(null)
+            val dfuBack = dfu?.let { SigilNode.CODEC.parse(JsonOps.INSTANCE, it).result().orElse(null) }
+            idChecks += "DFU codec round-trip preserves ids" to (dfuBack == loweredC)
+            val kx = Json.encodeToString(SigilNode.serializer(), loweredC)
+            idChecks += "kotlinx round-trip preserves ids" to
+                (Json.decodeFromString(SigilNode.serializer(), kx) == loweredC)
+          }
+          for ((label, ok) in idChecks) {
             text(if (ok) "  + " else "  x ") { color = if (ok) GREEN else RED }
             text(label)
             newLine()

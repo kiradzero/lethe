@@ -7,6 +7,7 @@ import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
+import com.dzero.lethe.spell.editor.UNSET_ID
 import com.google.gson.GsonBuilder
 import net.fabricmc.loader.api.FabricLoader
 import java.nio.file.Files
@@ -24,16 +25,22 @@ object EditorDraft {
 
   // ── wire DTOs (Gson) ───────────────────────────────────────────────────────
   private class CameraDto(val panX: Float, val panY: Float, val scale: Float)
-  private class GlyphDto(val glyph: String, val inputs: List<NodeDto?>)
+  // [id] = stable node id (step 5); nullable so a missing field (pre-id draft) reads as unassigned —
+  // Gson ignores Kotlin defaults and would write 0 for a non-null Int, colliding with a real id.
+  private class GlyphDto(val glyph: String, val inputs: List<NodeDto?>, val id: Int? = null)
   private class NodeDto(
       val glyph: String,
       val inputs: List<NodeDto?>,
       val digits: List<String>? = null, // non-null → a number circle (3.0); other fields unused
       val tokens: List<NodeDto>? = null, // non-null → a ConditionNode (Type-2); inputs = [then, else]
+      val id: Int? = null, // stable node id (step 5); null = unassigned (see GlyphDto)
   )
   private class RootDto(
       val effects: List<GlyphDto>,
       val embed: String?, val activation: String?, val conditions: List<String>,
+      val nextStableId: Int? = null, // the spell's stable-id counter (step 5); null on pre-id drafts
+      val embedId: Int? = null, // the embed glyph's stable id
+      val rootId: Int? = null, // the RootNode's own stable id (whole-spell anchor)
   )
   // 1.8: a note anchored to a graph element, addressed by a structural [path] (effect index then
   // slot-index / subject steps) so it round-trips object identity through the rebuild.
@@ -163,27 +170,34 @@ object EditorDraft {
     return cur
   }
 
+  /** A stable id for the wire form: null when still [UNSET_ID] so it serialises as an absent field. */
+  private fun Int.idOrNull(): Int? = takeIf { it != UNSET_ID }
+
   private fun serializeRoot(root: RootNode): RootDto =
       RootDto(
           root.glyphs.map { serializeGlyph(it) },
           root.embed?.id, root.activation, root.spellConditions.toList(),
+          nextStableId = root.nextStableId,
+          embedId = root.embed?.stableId?.idOrNull(),
+          rootId = root.stableId.idOrNull(),
       )
 
   private fun serializeGlyph(gi: GlyphInstance): GlyphDto =
-      GlyphDto(gi.id, gi.inputs.map { it.child?.let { c -> serializeNode(c) } })
+      GlyphDto(gi.id, gi.inputs.map { it.child?.let { c -> serializeNode(c) } }, gi.stableId.idOrNull())
 
   private fun serializeNode(node: Node): NodeDto = when (node) {
     is NumberNode -> // 3.0: store the ordered digit ids; no head/inputs
-        NodeDto("lethe:number", emptyList(), digits = node.glyphs.map { it.id })
+        NodeDto("lethe:number", emptyList(), digits = node.glyphs.map { it.id }, id = node.stableId.idOrNull())
     is ConditionNode -> // Type-2: store the comparison tokens + the two branch slots (inputs)
         NodeDto(
             "lethe:condition",
             listOf(node.thenSlot, node.elseSlot).map { it.child?.let { c -> serializeNode(c) } },
             tokens = node.tokens.map { serializeNode(it) },
+            id = node.stableId.idOrNull(),
         )
     else -> {
       val head = node.head!! // a regular node always carries exactly one head glyph
-      NodeDto(head.id, head.inputs.map { it.child?.let { c -> serializeNode(c) } })
+      NodeDto(head.id, head.inputs.map { it.child?.let { c -> serializeNode(c) } }, id = node.stableId.idOrNull())
     }
   }
 
@@ -213,10 +227,19 @@ object EditorDraft {
   }
 
   private fun applyRoot(dto: RootDto, root: RootNode) {
-    dto.effects.forEach { fillInputs(root.addEffect(it.glyph), it.inputs) }
-    dto.embed?.let { root.embed = GlyphInstance(it) }
+    dto.effects.forEach { gd ->
+      val eff = root.addEffect(gd.glyph).apply { stableId = gd.id ?: UNSET_ID }
+      fillInputs(eff, gd.inputs)
+    }
+    dto.embed?.let { root.embed = GlyphInstance(it).apply { stableId = dto.embedId ?: UNSET_ID } }
     dto.activation?.let { root.activation = it }
     dto.conditions.forEach { root.addSpellCondition(it) }
+    root.stableId = dto.rootId ?: UNSET_ID
+    // Restore the id counter, then fill any UNSET unit (a pre-id draft has none stored) so load always
+    // yields a fully-id'd, consistent tree. Idempotent: a post-id draft restored its ids exactly above,
+    // so this is a no-op there and the round-trip is lossless.
+    root.nextStableId = dto.nextStableId ?: 0
+    root.assignIds()
   }
 
   private fun fillInputs(gi: GlyphInstance, inputs: List<NodeDto?>) {
@@ -226,22 +249,23 @@ object EditorDraft {
   }
 
   private fun restoreNode(slot: Slot, dto: NodeDto) {
+    val id = dto.id ?: UNSET_ID
     if (dto.glyph == "lethe:gambit") { // a gambit reference — rebuilt unbound; source bound after load
-      slot.dropGambit()
+      slot.dropGambit().stableId = id
       return
     }
     if (dto.digits != null) { // 3.0: a number circle
-      slot.dropNumber(*dto.digits.toTypedArray())
+      slot.dropNumber(*dto.digits.toTypedArray()).stableId = id
       return
     }
     if (dto.tokens != null) { // Type-2: a ConditionNode — tokens + the two branch slots (inputs)
-      val cond = slot.dropCondition()
+      val cond = slot.dropCondition().apply { stableId = id }
       dto.inputs.getOrNull(0)?.let { restoreNode(cond.thenSlot, it) }
       dto.inputs.getOrNull(1)?.let { restoreNode(cond.elseSlot, it) }
-      dto.tokens.forEach { td -> fillNode(cond.addToken(td.glyph), td) }
+      dto.tokens.forEach { td -> fillNode(cond.addToken(td.glyph).apply { stableId = td.id ?: UNSET_ID }, td) }
       return
     }
-    fillNode(slot.drop(dto.glyph), dto)
+    fillNode(slot.drop(dto.glyph).apply { stableId = id }, dto)
   }
 
   /** Fill an already-created regular [node] from its [dto]: head inputs (an accessor's ENTITY among them). */
