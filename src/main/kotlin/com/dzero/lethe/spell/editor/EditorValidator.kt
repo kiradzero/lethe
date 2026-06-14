@@ -3,6 +3,8 @@ package com.dzero.lethe.spell.editor
 import com.dzero.lethe.spell.compiler.CompileError
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.SigilCompiler
+import com.dzero.lethe.spell.compiler.Step
+import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.ir.SigilNode
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -33,37 +35,104 @@ class EditorDiagnostics(
 )
 
 fun RootNode.validate(): EditorDiagnostics {
-  val empties: MutableSet<Slot> = Collections.newSetFromMap(IdentityHashMap())
-
-  walk(this) { node -> node.slots().forEach { if (!it.filled) empties += it } }
-
+  val empties = collectEmpties(this)
   val lowered = toValidationNodeTraced()
   val errorOrigins = IdentityHashMap<CompileError, SigilNode>()
   val result = SigilCompiler.compile(lowered.root, errorOrigins)
-  val errors = (result as? SigilCompiler.Result.Err)?.errors ?: emptyList()
+  val baseErrors = (result as? SigilCompiler.Result.Err)?.errors ?: emptyList()
+  val mapped = mapErrors(this, lowered, baseErrors, errorOrigins)
+  return EditorDiagnostics(
+      empties,
+      mapped.errors,
+      mapped.byOrigin,
+      mapped.unanchored,
+      result is SigilCompiler.Result.Ok && !mapped.hasStructuralExtras,
+      (result as? SigilCompiler.Result.Ok)?.sigil)
+}
 
-  // A condition *token* (comparator/operator/digit) is drawn as a compact ring glyph inside the
-  // ConditionNode, not on the mandala, so its origin has no canvas anchor — a typed error there would
-  // light the header/toggle but never badge the graph. Map each token back to its ConditionNode (which IS
-  // laid out) so those errors re-anchor onto it. (Operand children — length/plus inputs — ARE laid out,
-  // so they are deliberately NOT redirected; their errors badge themselves.)
+/**
+ * Live validation of a **macro body** (subtask 2b): lower the body on its own, type-check it as a
+ * value/list expression ([SigilCompiler.compileValue]), and map the errors onto its nodes exactly as
+ * for a spell. The macro shows ξ only, so on success the typed body is wrapped as a [Step.Hold] in a
+ * synthetic [CompiledSigil] — the existing ξ_struct pipeline then counts the body for free.
+ */
+fun MacroRoot.validateMacro(): EditorDiagnostics {
+  val empties = collectEmpties(this)
+  val lowered = bodyToValidationNodeTraced()
+  val errorOrigins = IdentityHashMap<CompileError, SigilNode>()
+  val result = SigilCompiler.compileValue(lowered.root, errorOrigins)
+  val baseErrors = (result as? SigilCompiler.ValueResult.Err)?.errors ?: emptyList()
+  val mapped = mapErrors(this, lowered, baseErrors, errorOrigins)
+  val sigil =
+      (result as? SigilCompiler.ValueResult.Ok)?.let {
+        CompiledSigil(listOf(Step.Hold(it.expr)), emptyList(), it.bindings)
+      }
+
+  // Form check (figure-based, the cast-time recognizer): the macro needs a drawn form, and one that
+  // doesn't already match an existing glyph. Surfaced as a normal root-anchored error → ErrorOverlay
+  // badge + the tree "!" + blocks Save (ready=false). Own-macro collision needs the synced set (tablet).
+  val formError =
+      when (val f = form) {
+        null -> CompileError.MacroNoForm
+        else -> GlyphForms.match(f)?.let { CompileError.MacroFormTaken(it.substringAfterLast(':')) }
+      }
+  val byOrigin =
+      if (formError == null) mapped.byOrigin
+      else mapped.byOrigin + (EditorOrigin.OfRoot to
+          ((mapped.byOrigin[EditorOrigin.OfRoot] ?: emptyList()) + formError))
+
+  return EditorDiagnostics(
+      empties,
+      mapped.errors + listOfNotNull(formError),
+      byOrigin,
+      mapped.unanchored,
+      result is SigilCompiler.ValueResult.Ok && !mapped.hasStructuralExtras && formError == null,
+      sigil)
+}
+
+/** Every empty (unfilled) [Slot] reachable from [root] — the inline ghost markers. */
+private fun collectEmpties(root: Node): MutableSet<Slot> {
+  val empties: MutableSet<Slot> = Collections.newSetFromMap(IdentityHashMap())
+  walk(root) { node -> node.slots().forEach { if (!it.filled) empties += it } }
+  return empties
+}
+
+private class MappedErrors(
+    val errors: List<CompileError>,
+    val byOrigin: Map<EditorOrigin, List<CompileError>>,
+    val unanchored: List<CompileError>,
+    val hasStructuralExtras: Boolean,
+)
+
+/**
+ * Pin each compiler error onto the editor element it came from (#4), shared by spell + macro validation.
+ * A condition *token* (comparator/operator/digit) is drawn as a compact ring glyph inside the
+ * ConditionNode, not on the mandala, so its origin has no canvas anchor — a typed error there would
+ * light the header/toggle but never badge the graph. Map each token back to its ConditionNode (which IS
+ * laid out) so those errors re-anchor onto it. (Operand children — length/plus inputs — ARE laid out, so
+ * they are deliberately NOT redirected; their errors badge themselves.) Then add the non-filtered
+ * condition-structure extras (a malformed condition has no ghost, so it would otherwise show nothing).
+ */
+private fun mapErrors(
+    root: Node,
+    lowered: LoweredForValidation,
+    baseErrors: List<CompileError>,
+    errorOrigins: IdentityHashMap<CompileError, SigilNode>,
+): MappedErrors {
   val condOwner = IdentityHashMap<Node, ConditionNode>()
-  walk(this) { node ->
+  walk(root) { node ->
     if (node is ConditionNode) node.tokens.forEach { registerConditionToken(it, node, condOwner) }
   }
 
   val byOrigin = LinkedHashMap<EditorOrigin, MutableList<CompileError>>()
   val unanchored = mutableListOf<CompileError>()
-  for (e in errors) {
+  for (e in baseErrors) {
     val origin = errorOrigins[e]?.let { lowered.origin[it] }?.let { redirectConditionOrigin(it, condOwner) }
     if (origin != null) byOrigin.getOrPut(origin) { mutableListOf() } += e else unanchored += e
   }
 
-  // Type-2: a malformed condition lowers to a hole → a `MissingValue` the overlay filters ("a ghost
-  // already shows it"), but the condition ring has no ghost. Badge the ConditionNode directly with a
-  // non-filtered ScalarError so the mistake is visible (and the spell isn't ready).
   val extraErrors = mutableListOf<CompileError>()
-  walk(this) { node ->
+  walk(root) { node ->
     if (node is ConditionNode)
         conditionStructureError(node)?.let {
           val e = CompileError.ScalarError(it)
@@ -72,13 +141,7 @@ fun RootNode.validate(): EditorDiagnostics {
         }
   }
 
-  return EditorDiagnostics(
-      empties,
-      errors + extraErrors,
-      byOrigin,
-      unanchored,
-      result is SigilCompiler.Result.Ok && extraErrors.isEmpty(),
-      (result as? SigilCompiler.Result.Ok)?.sigil)
+  return MappedErrors(baseErrors + extraErrors, byOrigin, unanchored, extraErrors.isNotEmpty())
 }
 
 /** Register only the bare ring [token] as owned by [owner]. A token (a comparator/operator/digit ring

@@ -25,6 +25,14 @@ class MacroStore(macros: Map<UUID, List<UserGlyph>> = emptyMap()) : SavedData() 
 
   fun get(player: UUID, id: String): UserGlyph? = byPlayer[player]?.firstOrNull { it.id == id }
 
+  /** A fresh macro id unique among [player]'s macros — the per-player handle in `lethe:u/<id>`. */
+  fun newId(player: UUID): String {
+    val taken = byPlayer[player].orEmpty().mapTo(HashSet()) { it.id }
+    var id: String
+    do { id = UUID.randomUUID().toString().substring(0, 8) } while (id in taken)
+    return id
+  }
+
   /** Insert [glyph], or replace the player's existing macro with the same [UserGlyph.id]. */
   fun upsert(player: UUID, glyph: UserGlyph) {
     val list = byPlayer.getOrPut(player) { mutableListOf() }

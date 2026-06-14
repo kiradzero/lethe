@@ -23,6 +23,13 @@ data class UserGlyph(
     val name: String,
     val form: GlyphForm,
     val body: SigilNode,
+    /**
+     * The macro's *authoring* tree as the editor's opaque JSON ([EditorDraft] payload) — the source the
+     * tablet reloads to **edit** the macro, round-tripping the full node tree (the server never parses
+     * it). [body] is the lowered cast form the server inlines; this is its editable counterpart. Optional
+     * for forward-compat (a macro saved before this field, or a headless one, has none).
+     */
+    val editorPayload: String = "",
 ) {
   companion object {
     /** A [GlyphForm] serialises as its hex move string ([GlyphForm.code] / [GlyphForm.parse]). */
@@ -36,6 +43,7 @@ data class UserGlyph(
                   Codec.STRING.fieldOf("name").forGetter { it.name },
                   FORM_CODEC.fieldOf("form").forGetter { it.form },
                   SigilNode.CODEC.fieldOf("body").forGetter { it.body },
+                  Codec.STRING.optionalFieldOf("editor", "").forGetter { it.editorPayload },
               )
               .apply(inst, ::UserGlyph)
         }

@@ -2,6 +2,7 @@ package com.dzero.lethe.spell.editor
 
 import com.dzero.lethe.Lethe
 import com.dzero.lethe.spell.glyph.GlyphDef
+import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.ValueType
 
@@ -109,7 +110,7 @@ open class Node(headGlyph: String?) {
  * The gap holds [embed] + [activation]; [spellConditions] are root-only Type-1 gates; [outerClosed]
  * is the commit state (closing the outer arc = finalize).
  */
-class RootNode : Node(null) {
+open class RootNode : Node(null) {
   var embed: GlyphInstance? = null
   var activation: String? = null
   val spellConditions: MutableList<String> = mutableListOf()
@@ -147,6 +148,25 @@ class RootNode : Node(null) {
   }
 
   override fun slots(): List<Slot> = glyphs.flatMap { it.inputs }
+}
+
+/**
+ * The root of a **user-glyph (macro) body** — a single drawn-form circle holding one body child (no
+ * effect ring, no gap embed/activation). Subclasses [RootNode] so all the shared editor machinery
+ * (`assignIds`, [detach], [ownerInputsOf], [canBindTo], [clearIds]) works unchanged — they all route
+ * through [slots]. The inherited [glyphs]/[embed]/[activation]/[spellConditions] stay empty and inert.
+ *
+ * The macro's drawn [form] (its in-world identity, captured in the tablet editor) and [name] live here
+ * so the renderer can draw the form inside the circle. The body slot is typed [ValueType.ANY] (⊤): it
+ * admits any value/list expression; the "body root may not be an effect glyph" rule is enforced at
+ * commit (a later subtask), not by the slot type. See docs/user-glyphs.md.
+ */
+class MacroRoot : RootNode() {
+  val body: Slot = Slot(ValueType.ANY, "body")
+  var name: String = ""
+  var form: GlyphForm? = null
+
+  override fun slots(): List<Slot> = listOf(body)
 }
 
 /**

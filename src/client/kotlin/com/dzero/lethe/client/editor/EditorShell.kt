@@ -1,6 +1,7 @@
 package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.ConditionNode
+import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.GambitNode
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
@@ -137,6 +138,10 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   protected open fun handleClickPre(mx: Float, my: Float, button: Int): Boolean = false
   /** Delete a non-tree root glyph under the cursor (spell: gap embed/activation; macro: the form). */
   protected open fun deleteRootGlyph(hit: GlyphHit): Boolean = false
+  /** Tree-panel header title (spell: "Spell"; macro: "Macros"). */
+  protected open fun treeTitle(): String = "Spell"
+  /** Tree-panel header "!" flag (spell: uncastable; macro: also a colliding form). */
+  protected open fun treeHeaderError(): Boolean = !diag.ready
 
   // ── shared lifecycle / selection ────────────────────────────────────────────────
   /** Canvas element under the cursor for the hover halo (subtask 2). */
@@ -165,9 +170,21 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
     revalidate()
   }
 
-  // Recompute diagnostics and the metrics snapshot together so they never drift apart.
+  // Recompute diagnostics and the metrics snapshot together so they never drift apart. The two phases
+  // are root-specific (a macro validates/measures its body, not a spell) and so are open hooks; the
+  // metrics-driven ambient mood is composed from the shared snapshot here, root-agnostic.
   protected fun revalidate() {
-    diag = tree.validate()
+    diag = computeDiagnostics()
+    refreshMetrics()
+    ambient = Ambient.from(metrics ?: lastMetrics, theta, maxMana)
+  }
+
+  /** Lower + compile the tree to live diagnostics. Spell default; a macro validates its body instead. */
+  protected open fun computeDiagnostics(): EditorDiagnostics = tree.validate()
+
+  /** Refresh the metrics snapshot ([metrics]/[theta]/[maxMana]/[maxRate]/[manaDynamic]) from [diag].
+   *  Spell default = full ξ/μ/φ against the caster's attributes; a macro overrides with ξ only. */
+  protected open fun refreshMetrics() {
     val player = Minecraft.getInstance().player
     theta = player?.getAttributeValue(ModAttributes.THETA) ?: 0.0
     maxMana = player?.getAttributeValue(ModAttributes.MANA_MAX) ?: 0.0
@@ -178,7 +195,6 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
       lastMetrics = it
       lastManaDynamic = manaDynamic
     }
-    ambient = Ambient.from(metrics ?: lastMetrics, theta, maxMana)
   }
 
   private fun drawAmbientBackground(g: GuiGraphicsExtractor, t: Float) {
@@ -239,7 +255,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
     drawRootChrome(g, mouseX, mouseY, t)
     gambits.drawTracer(g, mouseX, mouseY, t)
 
-    treePanel.draw(g, height, treeController.rows(), headerError = !diag.ready)
+    treePanel.draw(g, height, treeController.rows(), headerError = treeHeaderError(), title = treeTitle())
     drawMetricsHud(g)
     errorOverlay.draw(g, dt, selectedTreeTarget)
     drawShowAllButton(g) // after the panel BG so strip toggles aren't painted over (2c)
@@ -384,6 +400,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
         is GlyphHit.NodeToken -> deleteToken(hit.node, hit.index)
         is GlyphHit.NodeHead -> deleteTarget(hit.node, null)
         is GlyphHit.GapGlyph -> deleteRootGlyph(hit) // root-specific (spell embed/activation)
+        is GlyphHit.MacroForm -> deleteRootGlyph(hit) // root-specific (macro identity form)
         null -> false
       }
 

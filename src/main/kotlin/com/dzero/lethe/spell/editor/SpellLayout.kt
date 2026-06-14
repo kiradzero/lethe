@@ -35,6 +35,7 @@ object SpellLayout {
   // ── tuning (world units; mirror the editor grid CELL=6.25; tuned for real during render) ──────────
   private const val CELL = 6.25f
   private const val R_ARG1 = 27f * CELL                 // depth-2 ring floor, just outside the root (= 168.75)
+  private const val MACRO_R_ARG1 = 13f * CELL           // macro body ring: just outside the small macro circle (= 81.25)
   private const val RING_MIN_STEP = 11f * CELL          // minimum radial gap between consecutive depths (= 68.75)
   private const val NODE_SPAN = 90f                     // approx node diameter + gap; the per-node arc budget
   private const val JITTER_AMP = 0.18f * RING_MIN_STEP  // max radial wobble off a ring (both signs)
@@ -84,9 +85,10 @@ object SpellLayout {
   }
 
   /**
-   * Lay out every effect's argument subtree. [effectAngles] holds each effect's ring angle (same order
-   * as `root.glyphs`), already eased by the caller so arguments follow effects as they slide; [cx],[cy]
-   * is the root centre.
+   * Lay out a [RootNode]'s argument subtrees. For a spell root each effect's arguments fan within its
+   * own ring slice ([effectAngles] holds each effect's eased ring angle, same order as `root.glyphs`);
+   * for a [MacroRoot] the single body child fans around the circle, centred straight up. [cx],[cy] is
+   * the root centre.
    */
   fun compute(
       root: RootNode,
@@ -97,77 +99,101 @@ object SpellLayout {
   ): Result {
     val nodes = IdentityHashMap<Node, Pos>()
     val ghosts = IdentityHashMap<Slot, Pos>()
+
+    if (root is MacroRoot) {
+      // A macro has no effect ring: its one body child fans straight up with the full slice budget,
+      // and its first ring sits just outside the small macro circle (not the big spell-root radius).
+      layoutFan(listOf(slotVertex(root.body)), -PI / 2f, PI * SLICE_FILL, cx, cy, isCollapsed, "body", nodes, ghosts, MACRO_R_ARG1)
+      return Result(nodes, ghosts)
+    }
+
     val n = root.glyphs.size
     val sliceHalf = if (n <= 0) 0f else (PI / n) * SLICE_FILL   // half an effect's angular slice
-
     root.glyphs.forEachIndexed { ei, eff ->
       if (isCollapsed(eff)) return@forEachIndexed   // 2b: collapsed effect hides its whole argument fan
-      val cs = eff.inputs.map(::slotVertex)
-      if (cs.isEmpty()) return@forEachIndexed
       val theta = effectAngles.getOrElse(ei) { -PI / 2f }
-      // Fan is bounded by both the effect's slice and what its leaves want, centred on the effect.
-      val half = min(sliceHalf, weight(eff, isCollapsed) * FAN_PITCH / 2f)
-      val fanWidth = maxOf(2f * half, MIN_FAN)
-
-      // Occupancy-driven ring radii for THIS slice: count nodes per depth, then push each ring out
-      // until its nodes fit the fan arc; floor by the per-depth minimum and keep rings monotonic.
-      val perDepth = HashMap<Int, Int>()
-      fun countDepth(v: V, d: Int) { perDepth[d] = (perDepth[d] ?: 0) + 1; children(v, isCollapsed).forEach { countDepth(it, d + 1) } }
-      cs.forEach { countDepth(it, 2) }
-      val maxD = perDepth.keys.maxOrNull() ?: 2
-      val radii = HashMap<Int, Float>()
-      var prevR = 0f
-      for (d in 2..maxD) {
-        val occ = (perDepth[d] ?: 0) * NODE_SPAN / fanWidth          // arc must hold all depth-d nodes
-        val floor = R_ARG1 + (d - 2) * RING_MIN_STEP
-        val r = maxOf(floor, occ, prevR + RING_MIN_STEP)
-        radii[d] = r; prevR = r
-      }
-
-      fun place(v: V, depth: Int, angle: Float, path: String) {
-        val r = (radii[depth] ?: R_ARG1) + jitter(v, path)
-        val pos = Pos(cx + cos(angle) * r, cy + sin(angle) * r, depth, angle, r)
-        when (v) {
-          is V.Nod -> nodes[v.n] = pos
-          is V.Gho -> ghosts[v.s] = pos
-        }
-      }
-
-      // Assign [v] into the angular interval [lo,hi]; returns its angle (leaf centre / children centroid).
-      fun assign(v: V, lo: Float, hi: Float, depth: Int, path: String): Float {
-        val ch = children(v, isCollapsed)
-        val angle: Float
-        if (ch.isEmpty()) {
-          angle = (lo + hi) / 2f
-        } else {
-          val w = ch.sumOf { weight(it, isCollapsed) }.toFloat()
-          var a = lo
-          var sum = 0f
-          ch.forEachIndexed { i, c ->
-            val span = (hi - lo) * weight(c, isCollapsed) / w
-            sum += assign(c, a, a + span, depth + 1, "$path.$i")
-            a += span
-          }
-          angle = sum / ch.size
-        }
-        place(v, depth, angle, path)
-        return angle
-      }
-
-      val w = cs.sumOf { weight(it, isCollapsed) }.toFloat()
-      var a = theta - half
-      cs.forEachIndexed { i, c ->
-        val span = (2f * half) * weight(c, isCollapsed) / w
-        assign(c, a, a + span, 2, "$ei.$i")
-        a += span
-      }
+      layoutFan(eff.inputs.map(::slotVertex), theta, sliceHalf, cx, cy, isCollapsed, "$ei", nodes, ghosts)
     }
     return Result(nodes, ghosts)
   }
 
-  /** Total leaf count under an effect (its arguments), for bounding the fan width. */
-  private fun weight(eff: GlyphInstance, isCollapsed: (Any) -> Boolean): Int =
-      eff.inputs.sumOf { weight(slotVertex(it), isCollapsed) }
+  /**
+   * Lay out one fan of sibling subtrees [cs] centred on angle [theta], confined to ±[sliceHalf]
+   * (radians) around it — the per-effect (and macro body) layout primitive. [pathPrefix] seeds the
+   * deterministic jitter so identical subtrees in different slices wobble differently. Results are
+   * written into [nodes]/[ghosts]; an empty [cs] is a no-op.
+   */
+  private fun layoutFan(
+      cs: List<V>,
+      theta: Float,
+      sliceHalf: Float,
+      cx: Float,
+      cy: Float,
+      isCollapsed: (Any) -> Boolean,
+      pathPrefix: String,
+      nodes: IdentityHashMap<Node, Pos>,
+      ghosts: IdentityHashMap<Slot, Pos>,
+      ring0: Float = R_ARG1,
+  ) {
+    if (cs.isEmpty()) return
+    val totalWeight = cs.sumOf { weight(it, isCollapsed) }
+    // Fan is bounded by both the slice and what its leaves want, centred on [theta].
+    val half = min(sliceHalf, totalWeight * FAN_PITCH / 2f)
+    val fanWidth = maxOf(2f * half, MIN_FAN)
+
+    // Occupancy-driven ring radii for THIS slice: count nodes per depth, then push each ring out
+    // until its nodes fit the fan arc; floor by the per-depth minimum and keep rings monotonic.
+    val perDepth = HashMap<Int, Int>()
+    fun countDepth(v: V, d: Int) { perDepth[d] = (perDepth[d] ?: 0) + 1; children(v, isCollapsed).forEach { countDepth(it, d + 1) } }
+    cs.forEach { countDepth(it, 2) }
+    val maxD = perDepth.keys.maxOrNull() ?: 2
+    val radii = HashMap<Int, Float>()
+    var prevR = 0f
+    for (d in 2..maxD) {
+      val occ = (perDepth[d] ?: 0) * NODE_SPAN / fanWidth          // arc must hold all depth-d nodes
+      val floor = ring0 + (d - 2) * RING_MIN_STEP
+      val r = maxOf(floor, occ, prevR + RING_MIN_STEP)
+      radii[d] = r; prevR = r
+    }
+
+    fun place(v: V, depth: Int, angle: Float, path: String) {
+      val r = (radii[depth] ?: R_ARG1) + jitter(v, path)
+      val pos = Pos(cx + cos(angle) * r, cy + sin(angle) * r, depth, angle, r)
+      when (v) {
+        is V.Nod -> nodes[v.n] = pos
+        is V.Gho -> ghosts[v.s] = pos
+      }
+    }
+
+    // Assign [v] into the angular interval [lo,hi]; returns its angle (leaf centre / children centroid).
+    fun assign(v: V, lo: Float, hi: Float, depth: Int, path: String): Float {
+      val ch = children(v, isCollapsed)
+      val angle: Float
+      if (ch.isEmpty()) {
+        angle = (lo + hi) / 2f
+      } else {
+        val w = ch.sumOf { weight(it, isCollapsed) }.toFloat()
+        var a = lo
+        var sum = 0f
+        ch.forEachIndexed { i, c ->
+          val span = (hi - lo) * weight(c, isCollapsed) / w
+          sum += assign(c, a, a + span, depth + 1, "$path.$i")
+          a += span
+        }
+        angle = sum / ch.size
+      }
+      place(v, depth, angle, path)
+      return angle
+    }
+
+    val w = totalWeight.toFloat()
+    var a = theta - half
+    cs.forEachIndexed { i, c ->
+      val span = (2f * half) * weight(c, isCollapsed) / w
+      assign(c, a, a + span, 2, "$pathPrefix.$i")
+      a += span
+    }
+  }
 
   /** Deterministic radius-only wobble in [-JITTER_AMP, +JITTER_AMP], keyed on glyph id + structural
    *  path so it depends solely on the graph (purity) yet differs between siblings. */

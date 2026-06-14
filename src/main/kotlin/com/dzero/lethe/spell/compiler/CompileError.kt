@@ -29,6 +29,16 @@ sealed class CompileError {
     override fun toString() = "scalar error: $message"
   }
 
+  /** A macro's drawn form already belongs to an existing glyph (figure-based match) — can't claim it. */
+  data class MacroFormTaken(val glyph: String) : CompileError() {
+    override fun toString() = "form already drawn as '$glyph'"
+  }
+
+  /** A macro has no drawn identity form yet — draw one in the circle before saving. */
+  object MacroNoForm : CompileError() {
+    override fun toString() = "draw the macro's form"
+  }
+
   /** A slot/subject is still empty (a lowering hole). [expected] is the slot's type when known. */
   data class MissingValue(val expected: ValueType?) : CompileError() {
     override fun toString() =

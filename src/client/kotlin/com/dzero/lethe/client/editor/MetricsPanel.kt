@@ -43,21 +43,27 @@ object MetricsPanel {
       maxRate: Double,
       manaDynamic: Boolean,
       pending: Boolean,
+      xiOnly: Boolean = false,
   ) {
-    val panelH = PAD * 2 + ROW * 4
+    // A macro is a value function, not a cast: only ξ (structural complexity) is meaningful — φ/drift/
+    // mana are spell-cast concepts, so they're dropped and the panel shrinks to the single ξ row.
+    val rows = if (xiOnly) 1 else 4
+    val panelH = PAD * 2 + ROW * rows
     val x = screenW - W - PAD
     val y = screenH - panelH - PAD
 
     g.fill(x, y, x + W, y + panelH, BG)
     g.outline(x, y, W, panelH, BORDER) // outline is (x,y,width,height), fill is (x1,y1,x2,y2)
 
+    var row = y + PAD
+    line(g, x, row, "ξ", fmt(metrics?.xi), xiColor(metrics?.xi), pending); row += ROW
+    if (xiOnly) return
+
     val phi = metrics?.harmony(theta)
     val band = phi?.let { SpellMetrics.bandFor(it) }
     val pDrift = phi?.let { SpellMetrics.driftProbability(it) }
     val tier = phi?.let { Drift.tierFor(it) }
 
-    var row = y + PAD
-    line(g, x, row, "ξ", fmt(metrics?.xi), xiColor(metrics?.xi), pending); row += ROW
     line(g, x, row, "φ", fmtPhi(phi), tierColor(tier), pending); row += ROW
     line(g, x, row, "drift", driftText(pDrift, band), tierColor(tier), pending); row += ROW
     val (mt, mc) = manaText(metrics?.mana, maxMana, maxRate, manaDynamic)

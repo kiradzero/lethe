@@ -4,7 +4,9 @@ import com.dzero.lethe.item.ModDataComponents
 import com.dzero.lethe.item.SpellbookItem
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
+import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.macro.MacroStore
+import com.dzero.lethe.spell.macro.UserGlyph
 import com.dzero.lethe.spell.library.SavedSpell
 import com.dzero.lethe.spell.library.SpellbookContent
 import com.dzero.lethe.spell.runtime.SpellSubmission
@@ -45,13 +47,14 @@ object LethePackets {
   // ── User glyphs / Runic Tablet ───────────────────────────────────────────────
   val openTablet = c2sPacket<OpenTabletMsg>(id("open_tablet"))
   val deleteMacro = c2sPacket<DeleteMacroMsg>(id("delete_macro"))
+  val saveMacro = c2sPacket<SaveMacroMsg>(id("save_macro")) // C2S editor commit (new or edit)
   val tabletSync = s2cPacket<TabletSync>(id("tablet_sync")) // S2C macro snapshot (open or refresh)
 
   /** Send [player] their macro list: [open] opens the tablet screen, else refreshes an open one. */
   private fun syncTablet(player: ServerPlayer, open: Boolean) {
     val macros =
         MacroStore.of(player.level().server).list(player.uuid).map {
-          MacroEntry(it.id, it.name, it.form.code)
+          MacroEntry(it.id, it.name, it.form.code, it.editorPayload)
         }
     tabletSync.send(TabletSync(macros, open), player)
   }
@@ -152,6 +155,15 @@ object LethePackets {
       ctx.server.execute {
         MacroStore.of(p.level().server).delete(p.uuid, msg.id)
         syncTablet(p, open = false) // refresh the open tablet
+      }
+    }
+    saveMacro.receiveOnServer { msg, ctx ->
+      val p = ctx.player
+      ctx.server.execute {
+        val store = MacroStore.of(p.level().server)
+        val id = msg.id.ifEmpty { store.newId(p.uuid) } // mint for a new macro, keep for an edit
+        store.upsert(p.uuid, UserGlyph(id, msg.name, GlyphForm.parse(msg.form), msg.body, msg.payload))
+        syncTablet(p, open = true) // reopen the tablet showing the saved macro (mirrors saveSpell)
       }
     }
   }

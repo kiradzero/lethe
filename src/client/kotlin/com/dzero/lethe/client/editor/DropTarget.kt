@@ -1,6 +1,7 @@
 package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.ConditionNode
+import com.dzero.lethe.spell.editor.MacroRoot
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
@@ -63,6 +64,9 @@ sealed interface GlyphHit {
 
   /** A gap glyph → clear `root.embed` ([activation]=false) or `root.activation` ([activation]=true). */
   data class GapGlyph(val root: RootNode, val activation: Boolean) : GlyphHit
+
+  /** A macro's drawn identity form (the whole circle interior) → clear `root.form`. */
+  data class MacroForm(val root: MacroRoot) : GlyphHit
 
   /** A regular node's head glyph → delete the whole node (its subtree goes with it). */
   data class NodeHead(val node: Node) : GlyphHit

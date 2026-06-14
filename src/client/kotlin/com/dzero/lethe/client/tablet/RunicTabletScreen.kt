@@ -2,10 +2,12 @@ package com.dzero.lethe.client.tablet
 
 import com.dzero.lethe.client.book.GlyphPicture
 import com.dzero.lethe.client.book.Rect
+import com.dzero.lethe.client.editor.MacroEditorScreen
 import com.dzero.lethe.client.editor.approach
 import com.dzero.lethe.net.DeleteMacroMsg
 import com.dzero.lethe.net.LethePackets
 import com.dzero.lethe.net.MacroEntry
+import com.dzero.lethe.net.SaveMacroMsg
 import com.dzero.lethe.spell.glyph.GlyphForm
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
@@ -189,10 +191,22 @@ class RunicTabletScreen(macros: List<MacroEntry>) : Screen(Component.literal("Ru
       if (!t.r.contains(mx, my)) continue
       when (t.action) {
         Action.REMOVE -> t.macroId?.let { LethePackets.deleteMacro.send(DeleteMacroMsg(it)) }
-        Action.EDIT, Action.NEW -> {} // stub: opens the macro editor (subtask 2b)
+        Action.NEW -> openEditor("", "", null, "")
+        Action.EDIT ->
+            t.macroId?.let { id -> macros.firstOrNull { it.id == id } }
+                ?.let { e -> openEditor(e.id, e.name, formOf(e), e.payload) }
       }
       return true
     }
     return super.mouseClicked(event, doubleClick)
+  }
+
+  /** Open the macro editor for a new ([id] = "") or existing macro; Save sends it to the server, which
+   *  stores it and re-syncs, reopening this tablet. */
+  private fun openEditor(id: String, name: String, form: GlyphForm?, payload: String) {
+    Minecraft.getInstance().setScreen(
+        MacroEditorScreen(name, form, payload) { n, f, body, p ->
+          LethePackets.saveMacro.send(SaveMacroMsg(id, n, f.code, body, p))
+        })
   }
 }

@@ -2,8 +2,14 @@
 
 Status (2026-06-14): **in progress.** Done & in-game verified: subtask 1 (per-player `MacroStore` +
 `UserGlyph` codec), subtask 2a (Runic Tablet item + grid screen), and 2b-step-1 (extracted the shared
-`EditorShell` base from `SpellEditorScreen`). Next: 2b-step-2 `MacroRoot` model + `is MacroRoot`
-render/layout branches, then the macro editor / form capture / cast-time expansion. User-defined glyphs =
+`EditorShell` base from `SpellEditorScreen`). 2b-step-2 **code-complete (compiles, not yet runnable —
+no `MacroEditorScreen` until step 4)**: `MacroRoot` model + the `is MacroRoot` layout/render branches.
+2b is **DONE** through step 5: `MacroEditorScreen` (form draw, name, ξ-only HUD, validation with form
+collision/empty errors via the normal pipeline), and save/new/edit wired to the server. A macro stores
+both its lowered `SigilNode` (cast form) and an `EditorDraft` JSON payload (editable source); edit
+round-trips through `EditorDraft` (no SigilNode→Node parser). Server-authoritative, no local drafts.
+Remaining (top-level): per-caster recognition + own-macro collision, cast-time inlining, main-editor
+integration. User-defined glyphs =
 per-player macros: a
 reusable, drawn, typed **function** over the sigil language. Authored in a separate **Runic Tablet**
 item/editor; stored server-side per player; **inlined** into a spell's IR at cast (no new runtime

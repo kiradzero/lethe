@@ -5,6 +5,7 @@ import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
+import com.dzero.lethe.spell.editor.MacroRoot
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
 import org.lwjgl.glfw.GLFW
@@ -49,7 +50,10 @@ class TreeController(
    *  `get_entity_view_direction`'s `self` — shows up as a normal child). */
   private fun buildTree(): List<TreeEntry> {
     val out = mutableListOf<TreeEntry>()
-    tree.glyphs.forEach { emitEntry(out, it, null, 0) }
+    val root = tree
+    // A macro's top level is its single body child (no effect ring); a spell's is its ordered effects.
+    if (root is MacroRoot) root.body.child?.let { emitEntry(out, it, root, 0) }
+    else tree.glyphs.forEach { emitEntry(out, it, null, 0) }
     return out
   }
 
@@ -136,6 +140,7 @@ class TreeController(
       is GlyphHit.NodeHead -> return hit.node
       is GlyphHit.NodeToken -> return hit.node.tokens.getOrNull(hit.index) // the condition token Node
       is GlyphHit.GapGlyph -> return null
+      is GlyphHit.MacroForm -> return null // the form is the root's identity, not a tree row
       null -> {}
     }
     return layout.nodeAt(wx, wy)?.takeIf { it !== tree } // root is excluded from the tree

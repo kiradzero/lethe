@@ -22,6 +22,14 @@ object SigilCompiler {
     data class Err(val errors: List<CompileError>) : Result()
   }
 
+  /** Result of [compileValue]: a type-checked standalone expression (a macro body) + its gambit
+   *  bindings, or the errors. */
+  sealed class ValueResult {
+    data class Ok(val expr: Expr, val bindings: Map<BindingId, Expr>) : ValueResult()
+
+    data class Err(val errors: List<CompileError>) : ValueResult()
+  }
+
   /**
    * [origins] (optional) is filled with each error's nearest enclosing [SigilNode] so the editor can
    * map diagnostics back to its nodes (#4). The `/cast` path passes null — same behaviour, no cost.
@@ -49,6 +57,26 @@ object SigilCompiler {
         val sigil = compileRoot(root, def, diag)
         if (diag.errors.isEmpty() && sigil != null) Result.Ok(sigil) else Result.Err(diag.errors)
       }
+    }
+  }
+
+  /**
+   * Type-check a standalone value/list expression — a macro body, lowered on its own (not inside a
+   * spell), so the spell-only checks (≥1 effect, embed/activation) don't apply. Reuses the expression
+   * compiler with an ANY (⊤) expectation; gambit sources inside the body are indexed and exec-ordered
+   * exactly as in a spell so in-body value reuse still resolves. [origins] mirrors [compile].
+   */
+  fun compileValue(
+      root: SigilNode,
+      origins: IdentityHashMap<CompileError, SigilNode>? = null,
+  ): ValueResult {
+    val diag = Diag(origins)
+    return diag.at(root) {
+      collectGambits(root, diag, underBranch = false)
+      assignExecOrder(root, diag.execOrder)
+      val expr = compileExpr(root, ValueType.ANY, diag)
+      if (diag.errors.isEmpty() && expr != null) ValueResult.Ok(expr, diag.gambits.bindings.toMap())
+      else ValueResult.Err(diag.errors)
     }
   }
 

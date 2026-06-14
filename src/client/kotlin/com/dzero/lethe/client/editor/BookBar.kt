@@ -21,6 +21,7 @@ class BookBar(
     private val font: () -> Font,
     private val width: () -> Int,
     private val onSave: (String) -> Unit,
+    private val placeholder: String = "spell name…",
 ) {
   private val field = TextField(initialName, maxLen = 32)
   private val colors =
@@ -42,7 +43,7 @@ class BookBar(
 
   fun render(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, time: Float) {
     val nb = nameBox()
-    field.render(g, nb[0], nb[1], nb[2], nb[3], "spell name…", time, colors)
+    field.render(g, nb[0], nb[1], nb[2], nb[3], placeholder, time, colors)
     val sb = saveBox()
     val hov = inBox(sb, mouseX, mouseY)
     g.fill(sb[0], sb[1], sb[0] + sb[2], sb[1] + sb[3], if (hov) EditorTheme.TOGGLE_ON_BG else EditorTheme.OVERLAY_BG)

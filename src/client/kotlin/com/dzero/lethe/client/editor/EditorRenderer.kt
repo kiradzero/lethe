@@ -4,10 +4,12 @@ import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.NumberNode
+import com.dzero.lethe.spell.editor.MacroRoot
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.client.render.Zappy
 import com.dzero.lethe.client.render.ZappyElement
 import com.dzero.lethe.client.render.ZappyMesh
+import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.glyph.ValueType
 import kotlin.math.PI
@@ -79,7 +81,7 @@ object EditorRenderer {
 
   // S5b: last drawn target pose per keyed glyph, so a removed glyph icon can fade from where it sat.
   private val lastGlyphPose = IdentityHashMap<Any, GlyphPose>()
-  private class GlyphPose(val cx: Float, val cy: Float, val id: String, val displayR: Float, val faceAngle: Float, val seed: Double)
+  private class GlyphPose(val cx: Float, val cy: Float, val form: GlyphForm, val displayR: Float, val faceAngle: Float, val seed: Double)
   private val dyingGlyphs = mutableListOf<DyingGlyph>()
   private class DyingGlyph(val pose: GlyphPose, var p: Float)
 
@@ -204,7 +206,7 @@ object EditorRenderer {
       if (d.p < 0.01f) { gi.remove(); continue }
       alphaMul = d.p
       val ps = d.pose
-      glyph(g, ps.cx, ps.cy, ps.id, ps.displayR, t, ps.seed, ps.faceAngle)
+      glyphForm(g, ps.cx, ps.cy, ps.form, ps.displayR, t, ps.seed, ps.faceAngle)
     }
     alphaMul = 1f
   }
@@ -248,7 +250,14 @@ object EditorRenderer {
       t: Float,
       dragging: Boolean,
   ) {
-    if (node is RootNode) {
+    if (node is MacroRoot) {
+      // A macro has one body child wired straight from the circle (its circumradius is the fade origin).
+      val rp = layout.pos(node)
+      node.body.child?.let { c ->
+        if (drawn(layout, c))
+            connectAndRecurse(g, layout, rp.x, rp.y, EditorLayout.MACRO_ROOT_R, c, node.body.type, false, 1, 0, t, dragging)
+      }
+    } else if (node is RootNode) {
       val rp = layout.pos(node)
       node.glyphs.forEachIndexed { ei, eff ->
         val a = layout.effectAnchor(node, rp, ei)
@@ -487,7 +496,10 @@ object EditorRenderer {
       t: Float,
       diag: EditorDiagnostics,
   ) {
-    if (node is RootNode) {
+    if (node is MacroRoot) {
+      drawMacroRootShape(g, layout, node, t)
+      node.body.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) }
+    } else if (node is RootNode) {
       drawRootShape(g, layout, node, t, diag)
       node.glyphs.forEach { eff ->
         if (layout.isCollapsed(eff)) {   // 2b: collapsed effect — fan hidden, badge instead.
@@ -562,6 +574,18 @@ object EditorRenderer {
       // (no edge-bloom on root effect glyphs for now — they share the inner circle, no own container)
       glyph(g, a.x, a.y, eff.id, GLYPH_RING, t, seed(root) + 100.0 + i, atan2(a.y - p.y, a.x - p.x) - TOP, key = eff)
     }
+  }
+
+  /**
+   * A macro root: a single drawn-form circle — no outer commit arc, gap embed/activation, or effect
+   * ring (those are spell-only). The macro's [MacroRoot.form] glyph drawn inside the circle is wired
+   * with the form-capture editor (step 4); for now the circle alone marks the hub.
+   */
+  private fun drawMacroRootShape(g: GuiGraphicsExtractor, layout: EditorLayout, root: MacroRoot, t: Float) {
+    val p = layout.pos(root)
+    zappyCircle(g, p.x, p.y, EditorLayout.MACRO_ROOT_R, INK, t, seed(root).toDouble())
+    // The macro's identity form fills the circle, upright (it's the hub, not a ring glyph facing centre).
+    root.form?.let { glyphForm(g, p.x, p.y, it, EditorLayout.MACRO_ROOT_R * 0.82f, t, seed(root) + 50.0, key = root) }
   }
 
   private fun drawNodeShape(
@@ -725,7 +749,26 @@ object EditorRenderer {
       key: Any? = null,
   ) {
     val form = GlyphForms.formOf(id) ?: return label(g, cx, cy, shortId(id))
-    if (key != null) lastGlyphPose[key] = GlyphPose(cx, cy, id, displayR, faceAngle, seed) // S5b: for a fade on removal
+    glyphForm(g, cx, cy, form, displayR, t, seed, faceAngle, key)
+  }
+
+  /**
+   * Draw an explicit [form] as the zappy double-line — the macro / user-glyph path, whose forms aren't
+   * registered in [GlyphForms]. With a [key] it records the pose for a fade on removal and drives the
+   * placement fly-in (both keyed by the model object).
+   */
+  private fun glyphForm(
+      g: GuiGraphicsExtractor,
+      cx: Float,
+      cy: Float,
+      form: GlyphForm,
+      displayR: Float,
+      t: Float,
+      seed: Double,
+      faceAngle: Float = 0f,
+      key: Any? = null,
+  ) {
+    if (key != null) lastGlyphPose[key] = GlyphPose(cx, cy, form, displayR, faceAngle, seed) // S5b: fade on removal
     val cells = form.cells()
     // One pass for the bbox (was four minOf/maxOf scans).
     var minX = cells[0].x; var maxX = minX; var minY = cells[0].y; var maxY = minY

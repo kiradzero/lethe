@@ -1,5 +1,6 @@
 package com.dzero.lethe.client.editor
 
+import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
 import net.minecraft.network.chat.Component
@@ -69,16 +70,19 @@ class TreePanel {
       !folded && mx >= MARGIN && mx <= MARGIN + width && my >= rowsBottom(screenH) && my <= bottom(screenH)
 
   /** Draw the panel (or its folded icon). [rows] is the flattened, already-filtered row list. */
-  fun draw(g: GuiGraphicsExtractor, screenH: Int, rows: List<TreeRow>, headerError: Boolean) {
+  fun draw(g: GuiGraphicsExtractor, screenH: Int, rows: List<TreeRow>, headerError: Boolean, title: String = "Spell") {
     if (folded) { drawIcon(g); return }
     val x0 = MARGIN.toInt(); val y0 = TOP.toInt()
     val x1 = (MARGIN + width).toInt(); val y1 = bottom(screenH).toInt()
     g.fill(x0, y0, x1, y1, BG)
     border(g, x0, y0, x1, y1)
-    // header: collapse chevron + title; a red "!" flags an uncastable spell (2c: root-level errors).
-    g.textRenderer().accept(TextAlignment.LEFT, x0 + PAD.toInt(), y0 + 3, Component.literal("‹ Spell").withColor(INK))
-    if (headerError)
-        g.textRenderer().accept(TextAlignment.LEFT, x0 + PAD.toInt() + 42, y0 + 3, Component.literal("!").withColor(ERR))
+    // header: collapse chevron + title; a red "!" flags an uncastable spell / a taken macro form.
+    val titleText = "‹ $title"
+    g.textRenderer().accept(TextAlignment.LEFT, x0 + PAD.toInt(), y0 + 3, Component.literal(titleText).withColor(INK))
+    if (headerError) {
+        val ix = x0 + PAD.toInt() + Minecraft.getInstance().font.width(titleText) + 6 // just past the title, any length
+        g.textRenderer().accept(TextAlignment.LEFT, ix, y0 + 3, Component.literal("!").withColor(ERR))
+    }
     val top = contentTop.toInt()
     val rb = rowsBottom(screenH).toInt()
     // clip rows to the content viewport so a narrow panel cuts (never reflows) and rows don't spill.
