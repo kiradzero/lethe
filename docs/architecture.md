@@ -162,8 +162,15 @@ for reuse), `ZappyElement`, `LetheRenderPipelines.ZAPPY`.
 
 ## client/editor — the sigil editor
 
-`SpellEditorScreen` (the Screen, **G** keybind, ~755 LoC) is a thin shell: lifecycle, input routing,
-model mutation (`place`/`deleteTarget`/`revalidate`/`select`), draft/submit. **Canvas selection:** a
+**`EditorShell<T : RootNode>`** (abstract) is the shared sigil-editing shell — lifecycle, input routing,
+model mutation (`place`/`deleteTarget`/`revalidate`/`select`), the camera/mandala/render compose, and all
+the helpers below. `SpellEditorScreen` (**G** keybind, ~110 LoC) and `MacroEditorScreen` (the Runic
+Tablet's user-glyph editor) subclass it; the two differ **only at the root**, supplied through ~13 `open`
+hooks (default no-op): `loadContent`/`persistOnClose`, `begin/drag/releaseRootGesture` (spell = the
+`CommitGesture` arc), `drawRootChrome`/`drawMetricsHud`/`drawTopBar`, `handleKeyPre/Post`/`handleCharPre`/
+`handleClickPre` (book bar), `deleteRootGlyph`. The spell root = effect ring + embed/activation +
+arc-close commit + μ/ξ/φ; a macro root = a drawn-form circle + one body child + ξ-only (see
+docs/user-glyphs.md). **Canvas selection:** a
 single LMB selects the hit element (no canvas highlight before — now an edge-bloom, below); a real
 **double-click** toggles collapse (the only canvas collapse path; the tree-panel arrow is the other);
 re-clicking a selected element no longer does anything special. Everything cohesive was
@@ -191,13 +198,19 @@ and `font`/size are set by MC after construction:
   `GambitWiring` — gambit modality (modal aim: LMB bind / RMB·Esc cancel; hover `GambitFlow`;
   tracer; `unlink`), hit-tests via the TreeController's `canvasTarget` callback; `BookBar` — the S4
   name-field + Save top bar (null `bookContext` → no bar), save itself stays a Screen callback.
-- `ArgSwap` — drag-swap a node's **same-typed** argument children (subtask 3): grabbing a `NodeHead`
-  whose owning glyph (via `RootNode.ownerInputsOf`) has ≥2 slots of that type arms it; dragging onto a
-  same-typed sibling slot exchanges the two slots' children live (identity preserved → mandala reflows
-  for free), revalidating through a callback. Slot anchors are snapshotted at `begin` (cursor→slot
-  mapping stays stable) and a swap is gated on the previous one having **settled** (`SETTLE_EPS2`) so a
-  slow drag at the midpoint doesn't thrash. An empty same-typed slot is a valid target. The flat-list
-  reorders (effect ring / number digits / condition tokens) stay the Screen's `Reorder` path.
+- `ArgSwap` — drag-swap a node's **same-typed** argument children (subtask 3): grabs the node under the
+  cursor by its **whole body** (`EditorLayout.nodeAt`, like selection — so a number/operator is grabbed
+  anywhere in its circle, not only on the tiny glyph/digit) when its owning group (via
+  `RootNode.ownerInputsOf`) has ≥2 same-typed slots; dragging onto a same-typed sibling slot exchanges the
+  two children live (identity preserved → mandala reflows for free). `ownerInputsOf` also exposes an
+  **`if_else` node's `then`/`else` as a swap pair** (drag one branch result onto the other → invert the
+  decision). A **number circle** is swappable only when **zoomed out** (`scale < GridRenderer.ZOOM_MIN`);
+  zoomed in it is a draw/reorder target instead (mirrors the `Reorder` digit gate) — so `ArgSwap` takes
+  the `camera`. Slot anchors snapshotted at `begin`; a swap gated on the previous having **settled**
+  (`SETTLE_EPS2`). Empty same-typed slot = valid target. Flat-list reorders (effect ring / number digits /
+  condition tokens) stay the Screen's `Reorder` path, digit-reorder zoom-gated to `scale ≥ ZOOM_MIN`.
+  Single-glyph node sizing: `SINGLE_NODE_R` 4·CELL, `RHOMBUS_GLYPH_FIT` 0.55, `GLYPH_HIT_R` 14 (roomier so
+  a pointy glyph reads centred in its diamond).
 - `EditorRenderer` — two-pass (wires *below*, then shapes/glyphs; every primitive a zappy
   double-line). **Shape = structural role (1.6), morphed out of the ghost circle** (`containerSpec`/
   `nodeMorph`): ENTITY value = triangle; accessor (has an ENTITY input) = hexagon; other single-glyph

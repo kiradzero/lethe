@@ -121,7 +121,7 @@ object EditorRenderer {
   private const val RHOMBUS_W_INNER = 0.4f
   private const val RHOMBUS_VARIANCE = 0.7f
   private const val RHOMBUS_KINK = 0.2f
-  private const val RHOMBUS_GLYPH_FIT = 0.62f // glyph display radius vs rhombus circumR; below the incircle (1/√2) for breathing room
+  private const val RHOMBUS_GLYPH_FIT = 0.55f // glyph display radius vs rhombus circumR; well below the incircle (1/√2) so a pointy glyph has breathing room from the corners
   private const val HEX_GLYPH_FIT = 0.7f // glyph display radius vs hexagon circumR; roomier (apothem ≈ 0.866·r)
   private const val MORPH_SAMPLES = 48 // closed-loop samples for the ghost-circle→polygon container morph
   private const val WIRE_BOW =

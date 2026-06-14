@@ -71,7 +71,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         const val CELL = 2f * ROOT_R / K       // world units per grid cell (= 6.25)
 
         const val NODE_BASE_R = 4 * CELL      // number-node minimum radius floor (25)
-        const val SINGLE_NODE_R = 3 * CELL    // 1.6: single-glyph rhombus circumradius — compact (18.75)
+        const val SINGLE_NODE_R = 4 * CELL    // 1.6: single-glyph rhombus/hex circumradius (25) — roomier so a pointy glyph reads centred
         const val IF_RING_FLOOR = 3 * CELL     // minimum radius of the condition-token ring inside an if_else (18.75)
         const val IF_ELSE_ID = "lethe:if_else"
         const val GAP_W = 3 * CELL            // inner→outer band width (the root's embed slot) (18.75)
@@ -80,7 +80,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         const val NUM_DIGIT_R = 1.2f * CELL   // per-digit display radius in a number circle (7.5)
         const val TRI_NODE = 3 * CELL         // entity-triangle node circumradius (compact) (18.75)
         const val ROOT_CONTENT_R = 11 * CELL  // effect ring radius (68.75)
-        const val GLYPH_HIT_R = 12f           // effect-ring / gap / node-head glyph hit radius
+        const val GLYPH_HIT_R = 14f           // effect-ring / gap / node-head glyph hit radius (tracks the larger glyph)
         private const val TRI_GLYPH_FIT = 0.45f
         private const val GAP_CENTER = (3.0 * Math.PI / 4.0).toFloat()  // outer-arc opening, lower-left
         private const val GAP_HALF_ARC = 0.45f

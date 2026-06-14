@@ -275,8 +275,13 @@ internal fun RootNode.stableIds(): List<Int> =
 fun RootNode.ownerInputsOf(child: Node): List<Slot>? {
   val groups = mutableListOf<List<Slot>>()
   fun collect(node: Node) {
-    if (node is RootNode) node.glyphs.forEach { groups += it.inputs }
-    else node.head?.let { groups += it.inputs }
+    when {
+      node is RootNode -> node.glyphs.forEach { groups += it.inputs }
+      // An if_else's two branch slots form a swap pair (their placeholder type matches), so dragging
+      // one branch's result onto the other swaps then/else — inverting the decision.
+      node is ConditionNode -> groups += node.slots()
+      else -> node.head?.let { groups += it.inputs }
+    }
     slotsOf(node).forEach { it.child?.let(::collect) }
   }
   collect(this)

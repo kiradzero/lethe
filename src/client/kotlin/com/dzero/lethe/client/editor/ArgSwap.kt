@@ -1,6 +1,7 @@
 package com.dzero.lethe.client.editor
 
 import com.dzero.lethe.spell.editor.Node
+import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.editor.ownerInputsOf
@@ -18,6 +19,7 @@ import com.dzero.lethe.spell.editor.ownerInputsOf
  */
 class ArgSwap(
     private val tree: RootNode,
+    private val camera: Camera,
     private val layoutSupplier: () -> EditorLayout,
     private val onSwap: () -> Unit,
 ) {
@@ -31,10 +33,16 @@ class ArgSwap(
   val active: Boolean
     get() = child != null
 
-  /** Grab the node under (wx,wy) if its owning glyph has ≥2 positioned same-typed sibling slots. */
+  /** Grab the node under (wx,wy) if its owning glyph has ≥2 positioned same-typed sibling slots. Uses the
+   *  whole-node body hit ([EditorLayout.nodeAt], like selection), so a number/operator is grabbed anywhere
+   *  in its circle — not only on a tiny digit/glyph, which made far-zoom number swaps hit-or-miss. The
+   *  Screen routes here only after digit-reorder declines (zoomed out), so a zoomed-in digit still reorders. */
   fun begin(wx: Float, wy: Float): Boolean {
     val layout = layoutSupplier()
-    val node = (layout.glyphAt(wx, wy) as? GlyphHit.NodeHead)?.node ?: return false
+    val node = layout.nodeAt(wx, wy) ?: return false
+    // A number circle is a draw target when zoomed in (new digit) and reorders its digits there too, so
+    // only swap the whole number when zoomed out — mirrors the digit-reorder gate in the Screen.
+    if (node is NumberNode && camera.scale >= GridRenderer.ZOOM_MIN) return false
     val g = tree.ownerInputsOf(node) ?: return false
     val slot = g.firstOrNull { it.child === node } ?: return false
     anchors.clear()
