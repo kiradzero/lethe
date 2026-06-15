@@ -13,6 +13,17 @@ import kotlinx.serialization.Serializable
 /** S2C snapshot of a player's macros: [open] = open the tablet screen, else refresh an open one. */
 @Serializable data class TabletSync(val macros: List<MacroEntry>, val open: Boolean)
 
+/**
+ * A macro as the **spell editor** sees it — enough to recognize its [form] and treat it as a native
+ * glyph: the [returns] type (enum name) and the body's structural footprint ([width]/[depthSum]) for ξ.
+ * No body/payload: those stay server-side (cast) and tablet-only (edit). Feeds the per-caster
+ * recognition overlay (subtask 3, point 3).
+ */
+@Serializable data class MacroDef(val id: String, val name: String, val form: String, val returns: String, val width: Int, val depthSum: Int)
+
+/** S2C: the caster's full macro set for the spell editor's recognition overlay (pushed with the book). */
+@Serializable data class MacroRegistrySync(val defs: List<MacroDef>)
+
 /** C2S: open the held Runic Tablet. */
 @Serializable class OpenTabletMsg
 

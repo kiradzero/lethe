@@ -851,7 +851,19 @@ object GlyphRegistry {
 
   // ── Registry access ───────────────────────────────────────────────────────
 
-  fun getById(id: String): GlyphDef? = registry[id]
+  /**
+   * Per-caster resolution overlay for ids absent from the static dictionary — user macros
+   * (`lethe:u/<id>`), synthesized as native-like [GlyphDef]s. The client editor sets this from its
+   * [com.dzero.lethe.client.editor.ClientMacroRegistry]; it stays null on a dedicated server (a macro
+   * node resolves there only via cast-time expansion). Consulted by [getById] after the static map, so
+   * [all]/[getByType]/[getByRole] deliberately exclude macros (they're per-player, not the dictionary).
+   *
+   * Caveat: in singleplayer the integrated server shares this static, so the server's [getById] also sees
+   * macros — harmless until cast-time expansion exists (a placed macro just isn't castable yet either way).
+   */
+  var overlay: ((String) -> GlyphDef?)? = null
+
+  fun getById(id: String): GlyphDef? = registry[id] ?: overlay?.invoke(id)
 
   fun getByType(type: GlyphType): List<GlyphDef> =
       registry.values.filter { it.type == type }.sortedBy { it.id }

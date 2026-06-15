@@ -441,6 +441,7 @@ object SigilCompiler {
     }
 
     val def = lookup(node.glyph, diag) ?: return null
+    if (def.macro != null) return macroCall(node, def, diag)
     return when (def.id) {
       nid("number") -> number(node, diag)
       nid("plus") -> arith(node, Expr.Op.PLUS, diag)
@@ -487,6 +488,18 @@ object SigilCompiler {
             }
           }
     }
+  }
+
+  // A user-macro call (`lethe:u/<id>`). Phase-1 nullary: no argument children. Stays opaque here
+  // (carrying the body's return type + structural footprint for ξ); cast-time expansion later inlines the
+  // body before this compile. The cast path re-gates the body's glyphs against the lexicon at expansion.
+  private fun macroCall(node: SigilNode, def: GlyphDef, diag: Diag): Expr? {
+    if (node.args.isNotEmpty()) {
+      diag.report(CompileError.WrongArity(node.glyph, 0, node.args.size))
+      return null
+    }
+    val m = def.macro!!
+    return Expr.MacroCall(def.id, def.returns, m.width, m.depthSum)
   }
 
   // Folds an ordered digit/sign/point sequence into one literal (3.0). Positional decimal: the glyph

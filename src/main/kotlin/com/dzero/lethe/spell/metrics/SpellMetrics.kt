@@ -1,11 +1,13 @@
 package com.dzero.lethe.spell.metrics
 
+import com.dzero.lethe.spell.compiler.BindingId
 import com.dzero.lethe.spell.compiler.CompiledCondition
 import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.GlyphRegistry
+import com.dzero.lethe.spell.glyph.MacroStructure
 import com.dzero.lethe.spell.glyph.ValueType
 import kotlin.math.exp
 import kotlin.math.pow
@@ -66,82 +68,102 @@ object SpellMetrics {
   //   Π (1+sel_c) = limiting-condition discount: a gate (if_night, …) narrows the spell's scope, so it
   //                 lowers complexity. (Type-2 control-flow conditions, when added, will instead add
   //                 structural nodes.)
-  private fun xiStruct(sigil: CompiledSigil): Double {
+  private class XiAcc {
     var w = 0
     var sumDepth = 0
+  }
 
-    fun visit(e: Expr, depth: Int) {
-      // Gambit ξ is per-reference: re-walk the bound subtree as if inlined here, so abstraction never
-      // lowers complexity (every reference — home use included — pays the full subtree).
-      if (e is Expr.Gambit) {
-        sigil.bindings[e.id]?.let { visit(it, depth) }
-        return
-      }
-      w++
-      sumDepth += depth
-      when (e) {
-        is Expr.Arith -> {
-          visit(e.lhs, depth + 1)
-          visit(e.rhs, depth + 1)
-        }
-        is Expr.RayBlock -> {
-          visit(e.origin, depth + 1)
-          visit(e.direction, depth + 1)
-        }
-        is Expr.RayFacing -> {
-          visit(e.origin, depth + 1)
-          visit(e.direction, depth + 1)
-        }
-        is Expr.RayEntity -> {
-          visit(e.origin, depth + 1)
-          visit(e.direction, depth + 1)
-        }
-        is Expr.Cube -> {
-          visit(e.cornerA, depth + 1)
-          visit(e.cornerB, depth + 1)
-        }
-        is Expr.MakeVec3 -> {
-          visit(e.x, depth + 1)
-          visit(e.y, depth + 1)
-          visit(e.z, depth + 1)
-        }
-        is Expr.Length -> visit(e.vector, depth + 1)
-        is Expr.Targets -> {
-          e.radius?.let { visit(it, depth + 1) }
-          e.center?.let { visit(it, depth + 1) }
-        }
-        is Expr.Compare -> {
-          visit(e.lhs, depth + 1)
-          visit(e.rhs, depth + 1)
-        }
-        is Expr.If -> {
-          visit(e.cond, depth + 1)
-          visit(e.then, depth + 1)
-          visit(e.otherwise, depth + 1)
-        }
-        is Expr.Read,
-        is Expr.Num,
-        is Expr.Skip -> {} // leaf: continue counts as a drawn node (w/Σdepth), like a number
-        is Expr.Gambit -> {} // handled by the early return above
-      }
+  // Accumulate (node count, Σdepth) for [e] at [depth]. A gambit re-walks its binding per-reference so
+  // abstraction never lowers complexity; a macro call counts as its inlined body (the call node IS the
+  // body root) placed at this depth — exactly the pre-expansion count, no expansion needed.
+  private fun walkXi(e: Expr, depth: Int, bindings: Map<BindingId, Expr>, acc: XiAcc) {
+    if (e is Expr.Gambit) {
+      bindings[e.id]?.let { walkXi(it, depth, bindings, acc) }
+      return
     }
+    if (e is Expr.MacroCall) {
+      acc.w += e.width
+      acc.sumDepth += e.depthSum + e.width * depth
+      return
+    }
+    acc.w++
+    acc.sumDepth += depth
+    when (e) {
+      is Expr.Arith -> {
+        walkXi(e.lhs, depth + 1, bindings, acc)
+        walkXi(e.rhs, depth + 1, bindings, acc)
+      }
+      is Expr.RayBlock -> {
+        walkXi(e.origin, depth + 1, bindings, acc)
+        walkXi(e.direction, depth + 1, bindings, acc)
+      }
+      is Expr.RayFacing -> {
+        walkXi(e.origin, depth + 1, bindings, acc)
+        walkXi(e.direction, depth + 1, bindings, acc)
+      }
+      is Expr.RayEntity -> {
+        walkXi(e.origin, depth + 1, bindings, acc)
+        walkXi(e.direction, depth + 1, bindings, acc)
+      }
+      is Expr.Cube -> {
+        walkXi(e.cornerA, depth + 1, bindings, acc)
+        walkXi(e.cornerB, depth + 1, bindings, acc)
+      }
+      is Expr.MakeVec3 -> {
+        walkXi(e.x, depth + 1, bindings, acc)
+        walkXi(e.y, depth + 1, bindings, acc)
+        walkXi(e.z, depth + 1, bindings, acc)
+      }
+      is Expr.Length -> walkXi(e.vector, depth + 1, bindings, acc)
+      is Expr.Targets -> {
+        e.radius?.let { walkXi(it, depth + 1, bindings, acc) }
+        e.center?.let { walkXi(it, depth + 1, bindings, acc) }
+      }
+      is Expr.Compare -> {
+        walkXi(e.lhs, depth + 1, bindings, acc)
+        walkXi(e.rhs, depth + 1, bindings, acc)
+      }
+      is Expr.If -> {
+        walkXi(e.cond, depth + 1, bindings, acc)
+        walkXi(e.then, depth + 1, bindings, acc)
+        walkXi(e.otherwise, depth + 1, bindings, acc)
+      }
+      is Expr.Read,
+      is Expr.Num,
+      is Expr.Skip -> {} // leaf: continue counts as a drawn node (w/Σdepth), like a number
+      is Expr.Gambit,
+      is Expr.MacroCall -> {} // handled by the early returns above
+    }
+  }
 
+  /**
+   * A macro body's structural footprint (root at depth 0), stored so a call site can count it
+   * inline-equivalently without holding the body. No nested macros, so [expr] contains no MacroCall.
+   */
+  fun bodyStructure(expr: Expr, bindings: Map<BindingId, Expr>): MacroStructure {
+    val acc = XiAcc()
+    walkXi(expr, 0, bindings, acc)
+    return MacroStructure(acc.w, acc.sumDepth)
+  }
+
+  private fun xiStruct(sigil: CompiledSigil): Double {
+    val acc = XiAcc()
     for (effect in sigil.effects) {
-      w++ // the effect node itself, at depth 1
-      sumDepth += 1
-      visit(effect.target, 2)
-      effect.args.forEach { visit(it, 2) }
+      acc.w++ // the effect node itself, at depth 1
+      acc.sumDepth += 1
+      walkXi(effect.target, 2, sigil.bindings, acc)
+      effect.args.forEach { walkXi(it, 2, sigil.bindings, acc) }
     }
     // The no_effect anchor glyph is free, but its held value is a real computation — count it.
-    for (step in sigil.steps) if (step is Step.Hold) visit(step.value, 1)
+    for (step in sigil.steps) if (step is Step.Hold) walkXi(step.value, 1, sigil.bindings, acc)
     // A stagger wrapper is a drawn node (its body already counts via `effects`); its period too.
     for (step in sigil.steps) if (step is Step.Stagger) {
-      w++
-      sumDepth += 1
-      visit(step.period, 2)
+      acc.w++
+      acc.sumDepth += 1
+      walkXi(step.period, 2, sigil.bindings, acc)
     }
 
-    val base = Tuning.XI_WIDTH * w + Tuning.XI_DEPTH * sumDepth
+    val base = Tuning.XI_WIDTH * acc.w + Tuning.XI_DEPTH * acc.sumDepth
     val allConds = sigil.conditions + sigil.effects.flatMap { it.conditions }
     return base / selectivity(allConds)
   }
@@ -206,6 +228,9 @@ object SpellMetrics {
         is Expr.Num,
         is Expr.Skip -> {}
         is Expr.Gambit -> {} // handled by the early return above
+        // μ preview gap: a placed macro's body μ isn't stored, so it reads 0 here. Not an exploit — cast
+        // expansion inlines the real body server-side and charges true μ at cast (no Step effects allowed).
+        is Expr.MacroCall -> {}
       }
     }
 
@@ -265,7 +290,8 @@ object SpellMetrics {
         is Expr.Compare,
         is Expr.If,
         is Expr.Skip,
-        is Expr.Gambit -> 0.0 // technical / handled by walk's inlining: a gambit itself prices nothing
+        is Expr.Gambit,
+        is Expr.MacroCall -> 0.0 // technical / handled by walk's inlining: a gambit itself prices nothing
       }
 
   private fun accessorGlyph(p: Expr.Property) =
@@ -298,6 +324,7 @@ object SpellMetrics {
         is Expr.Targets -> null
         is Expr.Skip -> null // ⊥: no value to estimate
         is Expr.Gambit -> null // no bindings access here; a gambit-fed magnitude falls back to flat
+        is Expr.MacroCall -> null // opaque until expansion; a macro-fed magnitude falls back to flat
         is Expr.Compare -> null // BOOL, not a scalar magnitude
         is Expr.If -> // nominal: both branches estimated and averaged (we can't know which runs)
             if (e.type != ValueType.NUMBER) null

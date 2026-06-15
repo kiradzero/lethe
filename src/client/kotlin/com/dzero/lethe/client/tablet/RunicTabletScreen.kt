@@ -204,8 +204,10 @@ class RunicTabletScreen(macros: List<MacroEntry>) : Screen(Component.literal("Ru
   /** Open the macro editor for a new ([id] = "") or existing macro; Save sends it to the server, which
    *  stores it and re-syncs, reopening this tablet. */
   private fun openEditor(id: String, name: String, form: GlyphForm?, payload: String) {
+    // The player's other macros (self excluded by id) feed the editor's own-macro form-collision check.
+    val others = macros.filter { it.id != id }.mapNotNull { e -> formOf(e)?.let { e.name to it } }
     Minecraft.getInstance().setScreen(
-        MacroEditorScreen(name, form, payload) { n, f, body, p ->
+        MacroEditorScreen(name, form, payload, others) { n, f, body, p ->
           LethePackets.saveMacro.send(SaveMacroMsg(id, n, f.code, body, p))
         })
   }

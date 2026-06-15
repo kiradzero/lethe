@@ -4,6 +4,7 @@ import com.dzero.lethe.spell.compiler.CompileError
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.SigilCompiler
 import com.dzero.lethe.spell.compiler.Step
+import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.ir.SigilNode
 import java.util.Collections
@@ -56,7 +57,7 @@ fun RootNode.validate(): EditorDiagnostics {
  * for a spell. The macro shows ξ only, so on success the typed body is wrapped as a [Step.Hold] in a
  * synthetic [CompiledSigil] — the existing ξ_struct pipeline then counts the body for free.
  */
-fun MacroRoot.validateMacro(): EditorDiagnostics {
+fun MacroRoot.validateMacro(others: List<Pair<String, GlyphForm>> = emptyList()): EditorDiagnostics {
   val empties = collectEmpties(this)
   val lowered = bodyToValidationNodeTraced()
   val errorOrigins = IdentityHashMap<CompileError, SigilNode>()
@@ -70,11 +71,14 @@ fun MacroRoot.validateMacro(): EditorDiagnostics {
 
   // Form check (figure-based, the cast-time recognizer): the macro needs a drawn form, and one that
   // doesn't already match an existing glyph. Surfaced as a normal root-anchored error → ErrorOverlay
-  // badge + the tree "!" + blocks Save (ready=false). Own-macro collision needs the synced set (tablet).
+  // badge + the tree "!" + blocks Save (ready=false). Mod glyphs take priority; a collision with one of
+  // the player's [others] macros reuses the same error with that macro's name as the label.
   val formError =
       when (val f = form) {
         null -> CompileError.MacroNoForm
-        else -> GlyphForms.match(f)?.let { CompileError.MacroFormTaken(it.substringAfterLast(':')) }
+        else ->
+            GlyphForms.match(f)?.let { CompileError.MacroFormTaken(it.substringAfterLast(':')) }
+                ?: others.firstOrNull { it.second.matches(f) }?.let { CompileError.MacroFormTaken(it.first) }
       }
   val byOrigin =
       if (formError == null) mapped.byOrigin

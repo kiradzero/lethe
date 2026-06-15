@@ -14,9 +14,9 @@ import com.mojang.serialization.codecs.RecordCodecBuilder
  * macro's user-drawn shape (its in-world identity, collision-checked at save); [id] is the per-player
  * handle — a call to this macro lowers to a node with glyph `lethe:u/<id>`.
  *
- * Derived signature/metrics (return type, parameter types, intrinsic ξ) are intentionally **not** stored
- * yet — nothing computes them until the tablet-commit path exists; they will be added as *optional*
- * codec fields then (forward-compatible, as `SigilNode.id` was). See docs/user-glyphs.md.
+ * Signature/metrics (return type, intrinsic ξ footprint) are **not** stored — they are pure functions of
+ * [body] (the single source of truth) and are derived on demand when syncing the editor overlay, so they
+ * never go stale. See docs/user-glyphs.md.
  */
 data class UserGlyph(
     val id: String,

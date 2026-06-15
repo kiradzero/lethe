@@ -27,6 +27,8 @@ class MacroEditorScreen(
     private val initialName: String = "",
     private val initialForm: GlyphForm? = null,
     private val initialPayload: String = "", // the editor JSON of an edited macro; empty = a new one
+    // (name, form) of the player's OTHER macros — for the own-macro form-collision check (self excluded).
+    private val others: List<Pair<String, GlyphForm>> = emptyList(),
     private val onCommit: (name: String, form: GlyphForm, body: SigilNode, payload: String) -> Unit = { _, _, _, _ -> },
 ) : EditorShell<MacroRoot>(MacroRoot(), Component.literal("Runic Tablet")) {
 
@@ -89,7 +91,7 @@ class MacroEditorScreen(
   }
 
   // ── validation / HUD / top bar ─────────────────────────────────────────────────
-  override fun computeDiagnostics() = tree.validateMacro()
+  override fun computeDiagnostics() = tree.validateMacro(others)
 
   override fun treeTitle() = "Macros"
 

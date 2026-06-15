@@ -748,7 +748,8 @@ object EditorRenderer {
       faceAngle: Float = 0f,
       key: Any? = null,
   ) {
-    val form = GlyphForms.formOf(id) ?: return label(g, cx, cy, shortId(id))
+    // Mod glyphs carry their form in GlyphForms; a user macro (lethe:u/*) carries it in the synced overlay.
+    val form = GlyphForms.formOf(id) ?: ClientMacroRegistry.byGlyphId(id)?.form ?: return label(g, cx, cy, shortId(id))
     glyphForm(g, cx, cy, form, displayR, t, seed, faceAngle, key)
   }
 

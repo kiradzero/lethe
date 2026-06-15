@@ -51,6 +51,11 @@ object SigilRuntime {
   // it is pure control flow, never logged.
   private object SkipEffect : RuntimeException(null, null, false, false)
 
+  // A `lethe:u/<id>` macro call reached the evaluator un-inlined — cast-time expansion must run before
+  // compile. Until that subtask exists a placed macro isn't castable; this surfaces it instead of
+  // silently returning a degenerate value. Becomes unreachable once expansion strips MacroCall.
+  private class UnexpandedMacro(id: String) : RuntimeException("unexpanded macro $id reached runtime")
+
   fun execute(sigil: CompiledSigil, ctx: SpellContext): CastResult {
     // [ctx] already carries the spell's Gambit bindings (SpellCaster prepared it) — completion/feedback
     // must key off this same object, so we do NOT re-copy here.
@@ -588,6 +593,7 @@ object SigilRuntime {
             if (evalBoolean(expr.cond, ctx)) evalNumber(expr.then, ctx)
             else evalNumber(expr.otherwise, ctx)
         is Expr.Skip -> throw SkipEffect
+        is Expr.MacroCall -> throw UnexpandedMacro(expr.id)
       }
 
   // Evaluates a BOOL expr. Compare reads both operands as numbers (NUMBER-only for v1); == / != use
@@ -621,6 +627,7 @@ object SigilRuntime {
         is Expr.Length,
         is Expr.Targets,
         is Expr.Cube -> false // unreachable: compiler types these as non-BOOL
+        is Expr.MacroCall -> throw UnexpandedMacro(expr.id)
       }
 
   private fun evalVec3(expr: Expr, ctx: SpellContext): Vec3 =
@@ -668,6 +675,7 @@ object SigilRuntime {
             else evalVec3(expr.otherwise, ctx)
         is Expr.Gambit -> gambit(expr, ctx) { evalVec3(it, ctx) }
         is Expr.Skip -> throw SkipEffect
+        is Expr.MacroCall -> throw UnexpandedMacro(expr.id)
       }
 
   // Shared clip for the raycast accessors: from the evaluated origin along the normalized direction,

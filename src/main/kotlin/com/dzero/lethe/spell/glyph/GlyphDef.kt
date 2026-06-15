@@ -32,7 +32,17 @@ data class GlyphDef(
     // Default Const(0): technical/structural glyphs are free unless they declare otherwise.
     val mana: ManaCost = ManaCost.Const(0.0),
     val description: String = "",
+    // Non-null only for a user macro (`lethe:u/<id>`): the body's structural weight, so ξ counts a placed
+    // macro as if its body were inlined here (no expansion needed for the HUD). Native glyphs leave null.
+    val macro: MacroStructure? = null,
 )
+
+/**
+ * A macro body's structural footprint for ξ: [width] = node count, [depthSum] = Σ of node depths with the
+ * body root at depth 0. At a call site of depth d, the inlined body contributes `width` nodes and
+ * `depthSum + width·d` to the depth sum — exactly the pre-expansion count. See docs/user-glyphs.md.
+ */
+data class MacroStructure(val width: Int, val depthSum: Int)
 
 /**
  * One auto-sprouted child slot. [role] is the hover label (e.g. "minuend", "radius").

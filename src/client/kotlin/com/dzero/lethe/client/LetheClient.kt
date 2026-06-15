@@ -1,7 +1,9 @@
 package com.dzero.lethe.client
 
 import com.dzero.lethe.client.book.BookScreen
+import com.dzero.lethe.client.editor.ClientMacroRegistry
 import com.dzero.lethe.client.editor.MacroEditorScreen
+import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.client.editor.SpellEditorScreen
 import com.dzero.lethe.client.render.LetheRenderPipelines
 import com.dzero.lethe.client.tablet.RunicTabletScreen
@@ -46,6 +48,9 @@ object LetheClient : ClientModInitializer {
   override fun onInitializeClient() {
     LetheRenderPipelines.init() // register the §10 zappy triangle pipeline before the first frame
 
+    // Resolve `lethe:u/<id>` macro nodes to native-like GlyphDefs from the synced per-caster overlay.
+    GlyphRegistry.overlay = { id -> ClientMacroRegistry.byGlyphId(id)?.toDef() }
+
     // S2C: the server pushed a library snapshot — open the book, or refresh an already-open one.
     LethePackets.librarySync.receiveOnClient { sync, _ ->
       val mc = Minecraft.getInstance()
@@ -69,6 +74,9 @@ object LetheClient : ClientModInitializer {
         }
       }
     }
+
+    // S2C: the caster's macro overlay for the spell editor's per-caster recognition (no screen change).
+    LethePackets.macroRegistry.receiveOnClient { sync, _ -> ClientMacroRegistry.set(sync.defs) }
 
     ClientTickEvents.END_CLIENT_TICK.register { client ->
       while (openEditorKey.consumeClick()) {
