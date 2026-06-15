@@ -1,6 +1,6 @@
 # Lethe — working notes for Claude
 
-Fabric mod (MC 26.1.2, Kotlin 2.3.20, Java 25). Magic system where spells are nested sigil trees.
+Fabric mod (MC 26.1.2, Kotlin 2.4.0, Java 25). Magic system where spells are nested sigil trees.
 
 ## Docs map — read the one matching the task before coding
 
