@@ -72,32 +72,7 @@ object GlyphPicture {
     return bare
   }
 
-  // ── editor-style wobbly stroke (for the Runic Tablet) ──────────────────────────
-  private const val WOBBLY_W_OUTER = 2.2f
-  private const val WOBBLY_W_INNER = 1.0f
-  private const val WOBBLY_SPOT_R = 1.5f
-  private val WOBBLY_STROKE = 0xFFC8CCE0.toInt() // light, for the dark slate
-
-  /**
-   * Draw [form] as the editor's animated zappy double line — a [Zappy.makeZappy]-wobbled polyline drawn
-   * dark-outer + light-inner with hexagon spots at the (un-wobbled) nodes. No faint guide base, no frame
-   * (cf. the lexicon [render]). [clip] bounds the mesh so it can be scrolled under a frame. [seed] picks
-   * the noise lane so different glyphs wobble distinctly.
-   */
-  fun renderWobbly(g: GuiGraphicsExtractor, x: Int, y: Int, w: Int, h: Int, form: GlyphForm, time: Float, seed: Double, clip: ScreenRectangle) {
-    val bare = fitBare(form, x, y, w, h)
-    if (bare.size < 4) return
-    val pts = Zappy.makeZappy(bare, variance = 1.1f, seed = seed, time = time)
-    val mesh = ZappyMesh()
-    Zappy.drawLineSeq(mesh, pts, WOBBLY_W_OUTER, WOBBLY_STROKE)
-    Zappy.drawLineSeq(mesh, pts, WOBBLY_W_INNER, Zappy.screen(WOBBLY_STROKE))
-    val spot = Zappy.dodge(WOBBLY_STROKE)
-    var i = 0
-    while (i < bare.size) { Zappy.drawSpot(mesh, bare[i], bare[i + 1], WOBBLY_SPOT_R, spot); i += 2 }
-    g.guiRenderState.addGuiElement(ZappyElement(mesh.verts(), mesh.colors(), Matrix3x2f(g.pose()), clip, clip))
-  }
-
-  /** Trace an explicit [form] — for user glyphs (macros), whose forms aren't in [GlyphForms]. */
+  /** Trace an explicit [form] (the lexicon [render] resolves a glyph id to its form, then calls this). */
   fun render(g: GuiGraphicsExtractor, x: Int, y: Int, w: Int, h: Int, form: GlyphForm, time: Float) {
 
     // Fit the cells upright into the working rect (uniform scale, y-up → screen y-down).
