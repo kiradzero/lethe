@@ -27,7 +27,7 @@ object GlyphForms {
           "lethe:effect_place_water" to GlyphForm.parse("ae26be25"),
           "lethe:effect_remove_liquid" to GlyphForm.parse("26ae36ad"),
           "lethe:timer" to GlyphForm.parse("6ae28c"),
-          "lethe:write_runic_tablet" to GlyphForm.parse("266aae22ee6"),
+          "lethe:write_runic_tablet" to GlyphForm.parse("6266aae22"),
           // VALUE — arithmetic operators and accessors.
           "lethe:plus" to GlyphForm.parse("006a"),
           "lethe:minus" to GlyphForm.parse("600a4"),

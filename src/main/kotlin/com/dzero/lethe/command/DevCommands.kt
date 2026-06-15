@@ -8,7 +8,10 @@ import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.EditorFixtures
 import com.dzero.lethe.spell.editor.EditorOrigin
+import com.dzero.lethe.spell.editor.EditorReconstructor
+import com.dzero.lethe.spell.editor.GambitNode
 import com.dzero.lethe.spell.editor.Node
+import com.dzero.lethe.spell.editor.nodeFor
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
@@ -63,7 +66,73 @@ object DevCommands {
       literal("interruptiontest") { runs { interruptionTest(source) } }
       literal("manatest") { runs { manaTest(source) } }
       literal("resisttest") { runs { resistTest(source) } }
+      literal("reconstructtest") { runs { reconstructTest(source) } }
     }
+  }
+
+  // Proof for SigilNode → Node reconstruction (rework step 4): lower a built subtree, reconstruct it,
+  // lower again — both lowerings share code (same id/label scheme), so a faithful inverse round-trips to
+  // an identical SigilNode. Covers each branch: leaf, accessor inputs, number, arith, if_else+condition,
+  // and a gambit reuse (the two-pass label→source bind).
+  private fun reconstructTest(source: CommandSourceStack) {
+    // Lower a bare value [node] by wrapping it as write_runic_tablet's subtree under a spell root, then
+    // pulling the subtree back out of the strict lowering.
+    fun lower(node: Node): SigilNode? {
+      val root = RootNode()
+      root.addEffect("lethe:write_runic_tablet")
+      root.glyphs[0].input(0).child = node
+      return (root.toSigilNode() as? SerializeResult.Ok)?.node?.args?.getOrNull(0)?.args?.getOrNull(0)
+    }
+    fun roundTrips(name: String, build: () -> Node): Pair<String, Boolean> {
+      val s1 = lower(build()) ?: return name to false
+      val s2 = lower(EditorReconstructor.reconstruct(s1)) ?: return name to false
+      return name to (s1 == s2)
+    }
+
+    val checks =
+        listOf(
+            roundTrips("leaf selector") { nodeFor("lethe:self") },
+            roundTrips("accessor + entity input") {
+              nodeFor("lethe:get_entity_feet").also { it.input(0).child = nodeFor("lethe:self") }
+            },
+            roundTrips("number circle") { NumberNode().also { it.addDigit("lethe:val_1"); it.addDigit("lethe:val_2") } },
+            roundTrips("arith (plus)") {
+              nodeFor("lethe:plus").also { n ->
+                n.input(0).child = NumberNode().also { it.addDigit("lethe:val_1") }
+                n.input(1).child = NumberNode().also { it.addDigit("lethe:val_2") }
+              }
+            },
+            roundTrips("if_else + condition") {
+              nodeFor("lethe:if_else").also { ifn ->
+                val cond = ConditionNode()
+                ifn.input(0).child = cond
+                cond.addToken("lethe:get_entity_feet").input(0).child = nodeFor("lethe:self")
+                cond.addToken("lethe:lt")
+                cond.addToken("lethe:val_5")
+                cond.thenSlot.child = nodeFor("lethe:self")
+                cond.elseSlot.child = nodeFor("lethe:self")
+              }
+            },
+            roundTrips("gambit reuse") {
+              val src = NumberNode().also { it.addDigit("lethe:val_3") }
+              nodeFor("lethe:plus").also { n ->
+                n.input(0).child = src
+                n.input(1).child = GambitNode().also { it.source = src }
+              }
+            },
+        )
+
+    val msg =
+        literalText("") {
+          text("Reconstruction round-trip") { color = GOLD }
+          newLine()
+          for ((label, ok) in checks) {
+            text(if (ok) "  + " else "  x ") { color = if (ok) GREEN else RED }
+            text(label)
+            newLine()
+          }
+        }
+    source.sendSuccess({ msg }, false)
   }
 
   // Task-E proof. Headless compiler checks (the stagger node's effect/period partition + its three
