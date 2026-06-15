@@ -11,8 +11,11 @@ Fabric mod (MC 26.1.2, Kotlin 2.3.20, Java 25). Magic system where spells are ne
   (`extractRenderState`, custom-geometry QUADS gotcha, text/input/keybind). Read before any
   vanilla-API or GUI work.
 - `docs/spell-editor.md` — editor spec (as-built); `docs/adding-glyphs.md` — **checklist for adding
-  a glyph** (GlyphRegistry → GlyphForms → SigilRuntime → SigilCompiler → `/lethe unlock`);
-  `docs/gambit-value-reuse.md` — gambit design.
+  a glyph** (GlyphRegistry → GlyphForms → SigilRuntime → SigilCompiler → `/lethe unlock`). A new
+  `GlyphForm` must be **Euler-traceable** (don't retrace a segment: figure connected, ≤2 odd-degree
+  vertices) or it's an undrawable dead glyph — `GlyphForms.init` asserts it at load.
+- `docs/gambit-value-reuse.md` — gambit design; `docs/user-glyphs.md` — **Runic Tablet** subtree
+  record/read (write_runic_tablet / read_runic_tablet, `EditorReconstructor`).
 - `ROADMAP.md` — design intent, milestone history, library adoption decisions (don't re-audit).
 - `docs/ideas-2026-06.md` — triaged backlog of next features/refactors; `Ideas.md` — game-design
   idea pool (mechanics/items/balance, non-goal tensions marked).
@@ -81,7 +84,8 @@ server-authoritative; the editor submits via C2S and the server re-compiles + re
 
 **Done & in-game verified:** M0–M5 (IR→runtime→metrics→lexicon→focus→editor), timer/if_else/
 continue/gambit, zappy render + editor redesign + refactor (thin Screen + helpers), Lethe book
-S0–S6 (spellbook item, Lexicon tab). **Pending:** S7 Guidebook, craft recipe + real textures, the
+S0–S6 (spellbook item, Lexicon tab), **Runic Tablet subtree record/read** (write/read_runic_tablet —
+replaced the cut per-player macro system). **Pending:** S7 Guidebook, craft recipe + real textures, the
 three missing glyph forms, M6 unlock sources, M7 network hardening. Detail: `docs/architecture.md`
 "Feature notes" + `ROADMAP.md`; next-step candidates: `docs/ideas-2026-06.md`.
 

@@ -1,133 +1,60 @@
-# Lethe — user glyphs (macros) — design
+# Lethe — Runic Tablet (subtree record/read) — design (as-built)
 
-Status (2026-06-14): **in progress.** Done & in-game verified: subtask 1 (per-player `MacroStore` +
-`UserGlyph` codec), subtask 2a (Runic Tablet item + grid screen), and 2b-step-1 (extracted the shared
-`EditorShell` base from `SpellEditorScreen`). 2b-step-2 **code-complete (compiles, not yet runnable —
-no `MacroEditorScreen` until step 4)**: `MacroRoot` model + the `is MacroRoot` layout/render branches.
-2b is **DONE** through step 5: `MacroEditorScreen` (form draw, name, ξ-only HUD, validation with form
-collision/empty errors via the normal pipeline), and save/new/edit wired to the server. A macro stores
-both its lowered `SigilNode` (cast form) and an `EditorDraft` JSON payload (editable source); edit
-round-trips through `EditorDraft` (no SigilNode→Node parser). Server-authoritative, no local drafts.
-Remaining (top-level): per-caster recognition + own-macro collision, cast-time inlining, main-editor
-integration. User-defined glyphs =
-per-player macros: a
-reusable, drawn, typed **function** over the sigil language. Authored in a separate **Runic Tablet**
-item/editor; stored server-side per player; **inlined** into a spell's IR at cast (no new runtime
-concept).
+Reuse common sigil logic **without** a per-player macro system. The Runic Tablet is an in-world item
+that stores **one recorded subtree**; you record onto it by casting, and read it back into a new spell
+in the editor. Shipped & in-game verified.
 
-## Concept
+## How it works
 
-A user glyph is a named function the player draws once and reuses like a native glyph. Example:
-`get_raycast_block` = "the block my look-ray hits" built from native vector math, then reused across
-spells. It returns a **value or list** — never an effect or a `Step` (no `timer`/`stagger`/effect
-bodies; macros are pure expressions).
+- **Tablet item** (`RunicTabletItem`) holds the subtree in a network-synced `RECORDED_SUBTREE: SigilNode`
+  data component (absent = blank). No UI on the item.
+- **Write** — `write_runic_tablet` is a target-less inner-ring effect glyph (one `ANY` value child = the
+  subtree). It compiles to `Step.Record` (so a record-only spell is valid and the subtree's ξ/μ show in
+  the HUD), but the actual write is a **submit-time directive**: `SpellSubmission.recordSubtree` has the
+  raw `SigilNode`, compiles the subtree standalone (a hole or a gambit defined *outside* the subtree →
+  reject; this is gambit-closure for free), then gates on **severe mana + a φ/drift roll over the
+  subtree's own ξ** (φ = θ/ξ) before writing to the held tablet (off-hand first, then main). A slipped
+  roll spends the mana and writes nothing ("the recording slips away" — overreaching your mastery).
+- **Read** — `read_runic_tablet` (value role) drawn into any value slot is replaced **in place** by the
+  held tablet's recorded subtree: `EditorShell.place` reconstructs it (`EditorReconstructor`), clears ids
+  (the host renumbers on commit), and splices it in. The read glyph never enters the IR — it's an
+  editor paste. Baked nodes gate against the lexicon and type-check normally, so a tablet handed to a
+  novice lets them *use* structure they couldn't author (and still can't cast until they unlock the
+  glyphs).
 
-A macro = three things:
-- a user-drawn **`GlyphForm`** (its in-world identity, collision-checked),
-- a **body** — an editor expression tree that lowers to a value/list `SigilNode`,
-- a derived **signature** — the ordered list of parameter types + the return type, both *inferred from
-  the body* (see below). No manual type declaration.
+## Reconstruction (`EditorReconstructor`)
 
-## Parameters = "input glyphs" (types are free)
+The `SigilNode → Node` inverse of `EditorSerializer`'s lowering — also the basis for a future
+paste-from-S-expr. Per branch: regular node = head glyph + args into its sprouted slots; `(number d…)`
+= a `NumberNode`; `(if_else cond then else)` = an `if_else` node whose condition slot holds a
+`ConditionNode` (token ring folded back from `(op A B)` + the two branch slots); a `(gambit)` leaf =
+a `GambitNode` bound, in a **second pass**, to the node carrying the same `label` (subtrees are
+gambit-closed). Comments/layout aren't stored (only the lowered `SigilNode`); formless glyphs
+reconstruct but render as text labels. Proof: `/lethe reconstructtest` (lower→reconstruct→lower
+round-trips to an identical `SigilNode`, since both lowerings share the id/label scheme).
 
-In the tablet editor, every node sprouts **typed child slots** exactly like the main editor. The user
-fills each slot either with a concrete sub-expression **or** with a special **input glyph**. An input
-glyph means "this value is supplied by the caller at call time." Its type is **already known — it is the
-slot's declared `ValueType`** (the parent node's input type). So:
-- No type declaration, no inference ambiguity: `get_raycast_block`'s two VEC3 slots, filled with input
-  glyphs, yield a `(VEC3, VEC3) -> BLOCK` signature for free.
-- An input glyph is structurally the **gambit leaf** (`GambitNode` / `lethe:gambit`): a polymorphic
-  value-leaf that fills any slot, typed by context. The body needs an analogous `ParamNode` →
-  `param(index, type)` IR leaf; reuse the gambit *UX* patterns, distinct leaf semantics.
-- **Parameter order** = a canonical traversal of the body (DFS, slot order) — the same order the call
-  site's sprouted child slots appear in. Each input glyph is one **positional** parameter (v1: no
-  "one parameter, many uses"; that's a later gambit-on-param nicety).
+## Why this shape (vs. the cut reference model)
 
-A **nullary** macro has zero input glyphs (every slot concrete or context-captured, e.g. `self`,
-raycast-from-caster). **Phase 1 ships nullary; Phase 2 adds input glyphs** — a 0-param function is a
-strict subset, so all plumbing is shared.
+An earlier design stored per-player **macros** invoked by a per-caster drawn form, carried as a
+`lethe:u/<id>` reference inlined only at cast. It was torn out (~1100 LoC): off-roadmap, partly
+redundant with planned copy-as-S-expr / spell-letters, **private** (the one island in a server-shared
+knowledge economy), ξ/μ-neutral (didn't serve "constraints are mastery"), and it needed a
+client-mutated static overlay + a runtime-illegal IR node. The tablet fixes all of that: write is an
+earned, φ-gated cast (serves the stability economy); the tablet is a tradeable artifact (joins the
+knowledge economy); read bakes real nodes (normal ξ/μ/gating, no precompute, no expansion machinery).
 
-## Invocation & recognition (per-caster namespace)
+## Scope & non-goals
 
-Macros are invoked by their **drawn form**, like native glyphs (the chosen aesthetic). Consequences:
-- Recognition becomes **per-caster**: a drawn form resolves against `(global mod glyphs) ∪ (this
-  player's macros)`. `GlyphForms.match` / `GlyphRegistry` are global singletons today — they need a
-  per-player recognition overlay, both server-side (cast) and client-side (drawing a macro into a spell
-  in the editor). The player's macro set (form + signature + intrinsic metrics, and the body for the
-  tablet) syncs to the owning client like the lexicon does.
-- **Collision check at macro save** must reuse the **exact recognizer** (figure-based,
-  orientation-strict, self-symmetric auto-collapse — see [[glyph-recognition-policy]]), against mod
-  glyphs **then** the player's other macros. A looser check would let a form pass that actually collides
-  at cast. Live "nearest existing glyph" feedback in the tablet (reuse the GlyphPicture trace) helps the
-  user find a free form in a crowded space.
-- The IR node for a call carries the macro's **id**, not its form: glyph = e.g. `lethe:u/<macroId>`,
-  a per-player handle. Recognition maps form → macroId for that caster; the server resolves
-  (player, macroId) → body. Two players' identical forms are different macroIds — no clash.
+- **Snippets, not functions.** No parameters/typed inputs — a read is a paste, not a call. This design
+  does not extend to parameterized reuse; that would need a different mechanism (deliberately deferred,
+  likely permanently — revisit only if play proves you reach for it).
+- **One subtree per tablet** (no named library/browsing); manage many by carrying many tablets.
+- A recorded subtree is a **value/list** expression (write's child is a value); effects can't be
+  recorded. Edit-time bake = a **snapshot** (re-record to update; spells stay self-contained).
+- v1: presence of `write_runic_tablet` makes the whole submission a record op (no mixing with a cast).
 
-## Expansion = inline substitution at cast
+## Tuning / open
 
-A macro adds **no runtime concept**. A pre-compile pass on the submitted `SigilNode` tree:
-1. finds nodes whose glyph is a `lethe:u/*` macro id,
-2. fetches the casting player's macro body + signature; checks **arity** (node arg count == param count),
-3. **substitutes**: clones the body, replaces each `param(i)` leaf with the i-th argument subtree (the
-   child the caster dropped into that slot),
-4. **re-ids** the spliced subtree (step-5 `clearIds` + renumber from the host's counter — the
-   cross-spell-paste path we already built),
-5. type-checks args against the params (editor already gates the slots; cast re-checks),
-6. then compiles + **re-gates the expanded body against the lexicon** — a macro gets no privilege
-   escalation; its body may only use glyphs the player has unlocked, enforced at **cast** (save-time
-   pre-check is courtesy only).
-
-No recursion: **macros may not use other macros (by design, permanently)** — single-level expansion, no
-cycle detection ever.
-
-## Metrics — precomputable & honest
-
-The macro glyph's **intrinsic** ξ_struct = its body's structural weight with `param` leaves weighted 0
-(they're replaced by the caller's argument subtrees, which the spell already counts as ordinary
-children). So expanded ξ = intrinsic body ξ + argument ξ = exactly the pre-expansion tree's count — **no
-double-count, no discount.** A macro is *authoring* sugar (less drawing), not *cost* compression: you
-pay for what computes, consistent with the stability economy. Because the body is fixed, the macro's
-full signature + intrinsic ξ + μ-profile are known **at save time** and stored on the synthesized glyph,
-so the main editor treats a macro as a native glyph (no expansion needed for the HUD).
-
-## Storage & the Runic Tablet
-
-- **Per-player server `SavedData`** keyed by player UUID (persists regardless of the item; the tablet is
-  just the editor UI, as the book is for spells). Each macro stores: macroId, `GlyphForm`, body
-  `SigilNode`, derived signature, intrinsic metrics.
-- **Runic Tablet** item → opens the tablet UI: a **grid list** of the player's macros (delete, edit),
-  and a macro editor that is *almost* the main editor but rooted on a **single drawn-glyph circle with
-  one body child** (no effect ring). Commit synthesizes the glyph: strict-lower the body (input glyphs
-  are the only legal "holes," treated as typed params, not errors) → must yield a complete value/list
-  expression; collision-check the form; store + sync.
-- Per CLAUDE.md's anti-regrowth rule, the tablet editor is its **own** screen/model composition reusing
-  the extracted editor helpers — not bolted onto `SpellEditorScreen`.
-
-## Invariants / non-goals
-
-- Value/list expression bodies only — no effect or `Step` macros. Concretely, **the body root may
-  not be an effect glyph** (it must produce a value/list); any non-effect glyph is allowed. Enforced at
-  macro commit (validation), alongside "strict-lowers to a complete value expression."
-- No nested macros (no macro-in-macro) — by design.
-- Macros are the owner's own; "unlocking" gates the **body's** native glyphs, not the macro itself.
-- Inlining ⇒ full cost; macros never reduce ξ/μ.
-
-## Open questions (settle before/within the relevant phase)
-
-- Macro id scheme + per-player glyph-registry overlay shape (server + client sync packet).
-- Exact parameter canonical-order rule (DFS slot order) and its UI surfacing in the call site.
-- Tablet grid UI: edit-in-place vs reopen-editor; rename; form re-draw on existing macro.
-- Whether a future "one param, many slots" reuse is worth reserving syntax for now.
-
-## Phased plan
-
-**Phase 1 — nullary macros, end to end.** Proves the whole pipeline on the simplest case:
-1. Per-player macro `SavedData` + macroId + codec (body `SigilNode`, form, metrics).
-2. Runic Tablet item + tablet editor shell (single circle + one body child; commit = validate + store).
-3. Per-caster recognition overlay (server cast + client editor) + save-time form collision check.
-4. Cast-time expansion pass (inline body, re-id, re-gate) before compile.
-5. Main-editor integration: macro glyphs appear as placeable native-like glyphs with stored metrics.
-
-**Phase 2 — parameters.** `ParamNode`/`input` glyph (form + polymorphic leaf), signature inference from
-slot types, call-site slot sprouting, substitution of `param(i)` with argument subtrees, arity checks.
+- Record cost `RECORD_BASE`/`RECORD_PER_XI` and the φ-gate are first-pass constants — playtest the feel.
+- Right-clicking a written tablet shows nothing yet (a recorded-form preview is a possible polish).
+- Condition-circle gambit *operands* aren't reconstructed (the editor doesn't support them yet either).

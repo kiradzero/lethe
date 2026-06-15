@@ -23,7 +23,10 @@ hit block's face normal. `ValueType` += STRING/NBT/INVENTORY/LIST; `ShapeClass`/
 
 `GlyphForm`/`GlyphForms` = the drawn-shape language: a single-stroke path as a hex string of
 16-neighbour moves ordered **radially CCW** (index i = i·22.5°; `0x0`=(+1,0) … `0xf`=(+2,−1);
-inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. `/lethe formtest` proves it.
+inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. A form must be Euler-traceable
+(`GlyphForm.isDrawable`: figure connected with ≤2 odd-degree vertices — i.e. don't retrace a segment),
+else no single player stroke can match it; `GlyphForms.init` asserts collision-freedom **and**
+drawability for every form at load. `/lethe formtest` proves match.
 
 ## spell/compiler — typed Expr IR
 
@@ -162,15 +165,14 @@ for reuse), `ZappyElement`, `LetheRenderPipelines.ZAPPY`.
 
 ## client/editor — the sigil editor
 
-**`EditorShell<T : RootNode>`** (abstract) is the shared sigil-editing shell — lifecycle, input routing,
+**`EditorShell<T : RootNode>`** (abstract) is the sigil-editing shell — lifecycle, input routing,
 model mutation (`place`/`deleteTarget`/`revalidate`/`select`), the camera/mandala/render compose, and all
-the helpers below. `SpellEditorScreen` (**G** keybind, ~110 LoC) and `MacroEditorScreen` (the Runic
-Tablet's user-glyph editor) subclass it; the two differ **only at the root**, supplied through ~13 `open`
-hooks (default no-op): `loadContent`/`persistOnClose`, `begin/drag/releaseRootGesture` (spell = the
-`CommitGesture` arc), `drawRootChrome`/`drawMetricsHud`/`drawTopBar`, `handleKeyPre/Post`/`handleCharPre`/
-`handleClickPre` (book bar), `deleteRootGlyph`. The spell root = effect ring + embed/activation +
-arc-close commit + μ/ξ/φ; a macro root = a drawn-form circle + one body child + ξ-only (see
-docs/user-glyphs.md). **Canvas selection:** a
+the helpers below. `SpellEditorScreen` (**G** keybind, ~130 LoC) is its only subclass; root-specific
+behaviour rides ~13 `open` hooks (default no-op): `loadContent`/`persistOnClose`,
+`begin/drag/releaseRootGesture` (the `CommitGesture` arc), `drawRootChrome`/`drawMetricsHud`/`drawTopBar`,
+`handleKeyPre/Post`/`handleCharPre`/`handleClickPre` (book bar), `deleteRootGlyph`. The spell root =
+effect ring + embed/activation + arc-close commit + μ/ξ/φ. (The shell stayed generic over `T` after the
+user-glyph editor was removed in the Runic-Tablet rework; see "Runic Tablet" below.) **Canvas selection:** a
 single LMB selects the hit element (no canvas highlight before — now an edge-bloom, below); a real
 **double-click** toggles collapse (the only canvas collapse path; the tree-panel arrow is the other);
 re-clicking a selected element no longer does anything special. Everything cohesive was
@@ -308,3 +310,15 @@ Networking base in `net/LethePackets` (silk-network, CBOR `@Serializable`): C2S 
   `SpellbookItem` component (opaque payload), right-click to open; rename by clicking the spell
   name. M5.3.7 casting paper removed; role-personality animations dropped; metrics-driven ambient
   done.
+- **Runic Tablet (subtree record/read)** — reuse common logic without a per-player macro store (the
+  earlier reference-model "user glyphs" were torn out). The tablet item holds one recorded subtree in a
+  network-synced `RECORDED_SUBTREE: SigilNode` data component. **Write:** cast `write_runic_tablet`
+  (target-less inner-ring effect, one ANY value child → `Step.Record`); `SpellSubmission.recordSubtree`
+  intercepts it at submit (raw `SigilNode` in hand), compiles the subtree standalone (rejecting holes +
+  gambits defined outside it = gambit-closure), then gates on severe mana + a φ/drift roll over the
+  subtree's own ξ before writing to the held tablet (off-hand→main). A slipped roll spends mana, no
+  write. **Read:** draw `read_runic_tablet` (value role) into a value slot — `EditorShell.place`
+  reconstructs the held tablet's subtree via `EditorReconstructor` (the `SigilNode→Node` inverse of
+  `EditorSerializer`, two-pass gambit re-bind), `clearIds`, splices it in; the read glyph never enters
+  the IR. Baked nodes gate/type normally; comments/layout aren't stored. Proof: `/lethe reconstructtest`
+  (lower→reconstruct→lower round-trip). In-game verified. Design doc: `docs/user-glyphs.md`.

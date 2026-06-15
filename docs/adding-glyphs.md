@@ -49,7 +49,10 @@ A form is a single stroke as a hex string of 16-neighbour moves, **radial CCW**,
 translation/reverse-tolerant (`docs/spell-editor.md` §8a). Authoring loop: draw it in the
 editor (zoom in, LMB-drag), read the logged code (`LetheGlyphForm` logger), paste into
 `GlyphForms`. `GlyphForms` fails loudly at class-load if two forms collide (identical or
-reverse), so each must be unique. Prove a code round-trips with `/lethe formtest`.
+reverse) **or if a form isn't single-stroke drawable** — its figure must be Euler-traceable
+(connected, ≤2 odd-degree vertices: don't retrace a segment), else no player stroke can match it
+(`GlyphForm.isDrawable`). Hand-writing a code is error-prone on both counts — draw it instead.
+Prove a code round-trips with `/lethe formtest`.
 
 ---
 
