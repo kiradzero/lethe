@@ -70,6 +70,23 @@ data class GlyphForm(val moves: List<Int>) {
   /** Same shape iff same [figure] — see [figure] for exactly what is and isn't tolerated. */
   fun matches(other: GlyphForm): Boolean = figure() == other.figure()
 
+  /**
+   * Whether the [figure] can be drawn in one stroke without retracing — an Eulerian path. A player's
+   * input is always a single stroke (its repeated segments collapse in [figure]), so a glyph whose
+   * figure is *not* Euler-traceable can never be matched: no one can draw it. The figure is connected by
+   * construction (one walk), so this reduces to "at most two vertices of odd degree". An asymmetric
+   * authored form that retraces a segment fails this — catch it at load, not as a silent no-match.
+   */
+  val isDrawable: Boolean
+    get() {
+      val degree = HashMap<Cell, Int>()
+      for ((a, b) in figure()) {
+        degree[a] = (degree[a] ?: 0) + 1
+        degree[b] = (degree[b] ?: 0) + 1
+      }
+      return degree.values.count { it % 2 == 1 } <= 2
+    }
+
   companion object {
     // (dx,dy) per move index; y up. Radial CCW: index i = direction at i·22.5°.
     //          0°     22.5°  45°    67.5°  90°    112.5° 135°   157.5° 180°   202.5° 225°   247.5° 270°   292.5° 315°   337.5°

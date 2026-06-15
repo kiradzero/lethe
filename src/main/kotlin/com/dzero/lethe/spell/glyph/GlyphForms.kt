@@ -28,7 +28,7 @@ object GlyphForms {
           "lethe:effect_remove_liquid" to GlyphForm.parse("26ae36ad"),
           "lethe:timer" to GlyphForm.parse("6ae28c"),
           "lethe:write_runic_tablet" to GlyphForm.parse("6266aae22"),
-          "lethe:read_runic_tablet" to GlyphForm.parse("2622aae66"),
+          "lethe:read_runic_tablet" to GlyphForm.parse("2466aae"),
           // VALUE — arithmetic operators and accessors.
           "lethe:plus" to GlyphForm.parse("006a"),
           "lethe:minus" to GlyphForm.parse("600a4"),
@@ -93,6 +93,9 @@ object GlyphForms {
         "glyph forms collide: ${ids[i]} and ${ids[j]} both = ${forms.getValue(ids[i]).code}"
       }
     }
+    // Every form must be single-stroke drawable (Eulerian); a non-traceable figure can never be matched
+    // by a player's stroke, so it's a silent dead glyph — fail loudly at load instead.
+    for ((id, form) in forms) require(form.isDrawable) { "glyph form not single-stroke drawable: $id = ${form.code}" }
   }
 
   fun formOf(id: String): GlyphForm? = forms[id]
