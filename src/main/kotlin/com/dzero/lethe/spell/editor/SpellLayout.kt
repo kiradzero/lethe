@@ -35,7 +35,6 @@ object SpellLayout {
   // ── tuning (world units; mirror the editor grid CELL=6.25; tuned for real during render) ──────────
   private const val CELL = 6.25f
   private const val R_ARG1 = 27f * CELL                 // depth-2 ring floor, just outside the root (= 168.75)
-  private const val MACRO_R_ARG1 = 13f * CELL           // macro body ring: just outside the small macro circle (= 81.25)
   private const val RING_MIN_STEP = 11f * CELL          // minimum radial gap between consecutive depths (= 68.75)
   private const val NODE_SPAN = 90f                     // approx node diameter + gap; the per-node arc budget
   private const val JITTER_AMP = 0.18f * RING_MIN_STEP  // max radial wobble off a ring (both signs)
@@ -85,9 +84,8 @@ object SpellLayout {
   }
 
   /**
-   * Lay out a [RootNode]'s argument subtrees. For a spell root each effect's arguments fan within its
-   * own ring slice ([effectAngles] holds each effect's eased ring angle, same order as `root.glyphs`);
-   * for a [MacroRoot] the single body child fans around the circle, centred straight up. [cx],[cy] is
+   * Lay out a [RootNode]'s argument subtrees: each effect's arguments fan within its own ring slice
+   * ([effectAngles] holds each effect's eased ring angle, same order as `root.glyphs`). [cx],[cy] is
    * the root centre.
    */
   fun compute(
@@ -99,13 +97,6 @@ object SpellLayout {
   ): Result {
     val nodes = IdentityHashMap<Node, Pos>()
     val ghosts = IdentityHashMap<Slot, Pos>()
-
-    if (root is MacroRoot) {
-      // A macro has no effect ring: its one body child fans straight up with the full slice budget,
-      // and its first ring sits just outside the small macro circle (not the big spell-root radius).
-      layoutFan(listOf(slotVertex(root.body)), -PI / 2f, PI * SLICE_FILL, cx, cy, isCollapsed, "body", nodes, ghosts, MACRO_R_ARG1)
-      return Result(nodes, ghosts)
-    }
 
     val n = root.glyphs.size
     val sliceHalf = if (n <= 0) 0f else (PI / n) * SLICE_FILL   // half an effect's angular slice

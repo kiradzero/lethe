@@ -28,15 +28,6 @@ sealed class Expr {
 
   data class Arith(val op: Op, val lhs: Expr, val rhs: Expr, override val type: ValueType) : Expr()
 
-  /**
-   * An unexpanded call to a user macro (`lethe:u/<id>`). Opaque in the editor: carries the macro's
-   * return [type] and its body's structural footprint ([width]/[depthSum]) so ξ counts it as if the body
-   * were inlined here, without holding the body. Replaced by the body at cast (expansion); the runtime
-   * never sees a MacroCall. Phase-1 nullary: no argument children. See docs/user-glyphs.md.
-   */
-  data class MacroCall(val id: String, override val type: ValueType, val width: Int, val depthSum: Int) :
-      Expr()
-
   /** Euclidean length (magnitude) of a [vector]; always [ValueType.NUMBER]. */
   data class Length(val vector: Expr) : Expr() {
     override val type
@@ -183,7 +174,6 @@ sealed class Expr {
         is If -> null
         is Skip -> null
         is Gambit -> null // depends on runtime state; never folded
-        is MacroCall -> null // opaque until expansion; never folds to a constant
         is Length -> null // depends on a runtime vec3
         is Arith -> {
           if (type != ValueType.NUMBER) null
@@ -221,7 +211,6 @@ sealed class Expr {
         is If -> "if(${cond.describe()}, ${then.describe()}, ${otherwise.describe()})"
         is Skip -> "continue"
         is Gambit -> "gambit#${id.raw}"
-        is MacroCall -> "macro($id)"
         is Length -> "length(${vector.describe()})"
       }
 }

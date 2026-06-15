@@ -28,17 +28,12 @@ import net.minecraft.network.chat.Component
 import org.lwjgl.glfw.GLFW
 
 /**
- * The shared sigil-editing shell behind [SpellEditorScreen] and [MacroEditorScreen]. It owns everything
- * the two screens have in common — the camera/pan, the mandala [layout], glyph-stroke capture and the
- * Node/Slot mutation (`place`/`deleteTarget`/`revalidate`/`select`), the tree panel, comment/error
- * overlays, gambit/arg-swap gestures, metrics, and all input routing + the render compose.
- *
- * The two screens differ **only at the root** (the user's two-line summary): a spell root is an effect
- * ring + activation glyphs committed by closing an arc (and shows μ/ξ/φ); a macro root is a single
- * circle the user draws any form into, deletable without losing its child (and shows ξ only). Those
- * differences are the `open` hooks below — each defaults to a no-op so the base is inert about the root,
- * and the subclass supplies the spell-/macro-specific behaviour. [T] is the concrete root type so a
- * subclass gets typed access to its own root API.
+ * The sigil-editing shell behind [SpellEditorScreen] — the camera/pan, the mandala [layout],
+ * glyph-stroke capture and the Node/Slot mutation (`place`/`deleteTarget`/`revalidate`/`select`), the
+ * tree panel, comment/error overlays, gambit/arg-swap gestures, metrics, and all input routing + the
+ * render compose. Root-specific behaviour (the effect ring + activation glyphs, the commit arc, the
+ * μ/ξ/φ HUD) lives in `open` hooks the subclass supplies — each defaults to a no-op so the base is inert
+ * about the root. [T] is the concrete root type so a subclass gets typed access to its own root API.
  */
 abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component) : Screen(title) {
 
@@ -400,7 +395,6 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
         is GlyphHit.NodeToken -> deleteToken(hit.node, hit.index)
         is GlyphHit.NodeHead -> deleteTarget(hit.node, null)
         is GlyphHit.GapGlyph -> deleteRootGlyph(hit) // root-specific (spell embed/activation)
-        is GlyphHit.MacroForm -> deleteRootGlyph(hit) // root-specific (macro identity form)
         null -> false
       }
 

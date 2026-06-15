@@ -4,7 +4,6 @@ import com.dzero.lethe.spell.editor.EditorDiagnostics
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.NumberNode
-import com.dzero.lethe.spell.editor.MacroRoot
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.client.render.Zappy
 import com.dzero.lethe.client.render.ZappyElement
@@ -250,14 +249,7 @@ object EditorRenderer {
       t: Float,
       dragging: Boolean,
   ) {
-    if (node is MacroRoot) {
-      // A macro has one body child wired straight from the circle (its circumradius is the fade origin).
-      val rp = layout.pos(node)
-      node.body.child?.let { c ->
-        if (drawn(layout, c))
-            connectAndRecurse(g, layout, rp.x, rp.y, EditorLayout.MACRO_ROOT_R, c, node.body.type, false, 1, 0, t, dragging)
-      }
-    } else if (node is RootNode) {
+    if (node is RootNode) {
       val rp = layout.pos(node)
       node.glyphs.forEachIndexed { ei, eff ->
         val a = layout.effectAnchor(node, rp, ei)
@@ -496,10 +488,7 @@ object EditorRenderer {
       t: Float,
       diag: EditorDiagnostics,
   ) {
-    if (node is MacroRoot) {
-      drawMacroRootShape(g, layout, node, t)
-      node.body.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) }
-    } else if (node is RootNode) {
+    if (node is RootNode) {
       drawRootShape(g, layout, node, t, diag)
       node.glyphs.forEach { eff ->
         if (layout.isCollapsed(eff)) {   // 2b: collapsed effect — fan hidden, badge instead.
@@ -574,18 +563,6 @@ object EditorRenderer {
       // (no edge-bloom on root effect glyphs for now — they share the inner circle, no own container)
       glyph(g, a.x, a.y, eff.id, GLYPH_RING, t, seed(root) + 100.0 + i, atan2(a.y - p.y, a.x - p.x) - TOP, key = eff)
     }
-  }
-
-  /**
-   * A macro root: a single drawn-form circle — no outer commit arc, gap embed/activation, or effect
-   * ring (those are spell-only). The macro's [MacroRoot.form] glyph drawn inside the circle is wired
-   * with the form-capture editor (step 4); for now the circle alone marks the hub.
-   */
-  private fun drawMacroRootShape(g: GuiGraphicsExtractor, layout: EditorLayout, root: MacroRoot, t: Float) {
-    val p = layout.pos(root)
-    zappyCircle(g, p.x, p.y, EditorLayout.MACRO_ROOT_R, INK, t, seed(root).toDouble())
-    // The macro's identity form fills the circle, upright (it's the hub, not a ring glyph facing centre).
-    root.form?.let { glyphForm(g, p.x, p.y, it, EditorLayout.MACRO_ROOT_R * 0.82f, t, seed(root) + 50.0, key = root) }
   }
 
   private fun drawNodeShape(
@@ -748,8 +725,7 @@ object EditorRenderer {
       faceAngle: Float = 0f,
       key: Any? = null,
   ) {
-    // Mod glyphs carry their form in GlyphForms; a user macro (lethe:u/*) carries it in the synced overlay.
-    val form = GlyphForms.formOf(id) ?: ClientMacroRegistry.byGlyphId(id)?.form ?: return label(g, cx, cy, shortId(id))
+    val form = GlyphForms.formOf(id) ?: return label(g, cx, cy, shortId(id))
     glyphForm(g, cx, cy, form, displayR, t, seed, faceAngle, key)
   }
 

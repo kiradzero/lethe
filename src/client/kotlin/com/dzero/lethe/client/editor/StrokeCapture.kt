@@ -73,8 +73,7 @@ class StrokeCapture(
    * why (T3.3). On a successful placement, seed the recognized-glyph fly-in from the drawn centre [from].
    */
   private fun commitStroke(form: GlyphForm, anchor: Pair<Int, Int>, from: EditorLayout.P, target: DropTarget) {
-    // Resolve against (mod glyphs) ∪ (this caster's macros); mod glyphs take priority (collision order).
-    val def = GlyphForms.match(form)?.let { GlyphRegistry.getById(it) } ?: ClientMacroRegistry.match(form)?.toDef()
+    val def = GlyphForms.match(form)?.let { GlyphRegistry.getById(it) }
     // Dev aid (glyph authoring): log the drawn 0x0–0xf move sequence and what it matched.
     log.info("drawn form: \"{}\" ({} moves) -> {}", form.code, form.code.length, def?.id ?: "no match")
     val (text, rgb) =

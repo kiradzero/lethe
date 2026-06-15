@@ -111,34 +111,6 @@ fun RootNode.toValidationNodeTraced(): LoweredForValidation {
   return LoweredForValidation(root, trace)
 }
 
-/**
- * **Strict** lowering of a macro body (subtask 2b): the single body child as a standalone value/list
- * [SigilNode], used at commit. [SerializeResult.Err] if the body is empty or has any hole. Gambit
- * sources within the body are labelled as in a spell, so in-body value reuse lowers correctly.
- */
-fun MacroRoot.bodyToSigilNode(): SerializeResult =
-    try {
-      val child = body.child ?: throw Incomplete("the macro has no body")
-      SerializeResult.Ok(buildExpr(child, Low(lenient = false, trace = null, labels = collectGambitSources(this))))
-    } catch (e: Incomplete) {
-      SerializeResult.Err(e.message ?: "incomplete macro")
-    }
-
-/**
- * **Lenient** lowering of a macro body for live validation: the body child with holes for empties (an
- * empty body itself lowers to a [SigilNode.HOLE] anchored on the body slot), plus the origin trace so
- * the validator can badge each error onto its body node.
- */
-fun MacroRoot.bodyToValidationNodeTraced(): LoweredForValidation {
-  val trace: Trace = IdentityHashMap()
-  val low = Low(lenient = true, trace = trace, labels = collectGambitSources(this))
-  val child = body.child
-  val root =
-      if (child != null) buildExpr(child, low)
-      else SigilNode(SigilNode.HOLE).from(trace, EditorOrigin.OfSlot(body))
-  return LoweredForValidation(root, trace)
-}
-
 private val SPELL_ID = normalizeGlyph("spell")
 
 private fun buildRoot(root: RootNode, low: Low): SigilNode {

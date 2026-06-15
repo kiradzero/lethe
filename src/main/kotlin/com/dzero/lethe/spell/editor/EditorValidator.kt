@@ -3,9 +3,6 @@ package com.dzero.lethe.spell.editor
 import com.dzero.lethe.spell.compiler.CompileError
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.SigilCompiler
-import com.dzero.lethe.spell.compiler.Step
-import com.dzero.lethe.spell.glyph.GlyphForm
-import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.ir.SigilNode
 import java.util.Collections
 import java.util.IdentityHashMap
@@ -49,49 +46,6 @@ fun RootNode.validate(): EditorDiagnostics {
       mapped.unanchored,
       result is SigilCompiler.Result.Ok && !mapped.hasStructuralExtras,
       (result as? SigilCompiler.Result.Ok)?.sigil)
-}
-
-/**
- * Live validation of a **macro body** (subtask 2b): lower the body on its own, type-check it as a
- * value/list expression ([SigilCompiler.compileValue]), and map the errors onto its nodes exactly as
- * for a spell. The macro shows ξ only, so on success the typed body is wrapped as a [Step.Hold] in a
- * synthetic [CompiledSigil] — the existing ξ_struct pipeline then counts the body for free.
- */
-fun MacroRoot.validateMacro(others: List<Pair<String, GlyphForm>> = emptyList()): EditorDiagnostics {
-  val empties = collectEmpties(this)
-  val lowered = bodyToValidationNodeTraced()
-  val errorOrigins = IdentityHashMap<CompileError, SigilNode>()
-  val result = SigilCompiler.compileValue(lowered.root, errorOrigins)
-  val baseErrors = (result as? SigilCompiler.ValueResult.Err)?.errors ?: emptyList()
-  val mapped = mapErrors(this, lowered, baseErrors, errorOrigins)
-  val sigil =
-      (result as? SigilCompiler.ValueResult.Ok)?.let {
-        CompiledSigil(listOf(Step.Hold(it.expr)), emptyList(), it.bindings)
-      }
-
-  // Form check (figure-based, the cast-time recognizer): the macro needs a drawn form, and one that
-  // doesn't already match an existing glyph. Surfaced as a normal root-anchored error → ErrorOverlay
-  // badge + the tree "!" + blocks Save (ready=false). Mod glyphs take priority; a collision with one of
-  // the player's [others] macros reuses the same error with that macro's name as the label.
-  val formError =
-      when (val f = form) {
-        null -> CompileError.MacroNoForm
-        else ->
-            GlyphForms.match(f)?.let { CompileError.MacroFormTaken(it.substringAfterLast(':')) }
-                ?: others.firstOrNull { it.second.matches(f) }?.let { CompileError.MacroFormTaken(it.first) }
-      }
-  val byOrigin =
-      if (formError == null) mapped.byOrigin
-      else mapped.byOrigin + (EditorOrigin.OfRoot to
-          ((mapped.byOrigin[EditorOrigin.OfRoot] ?: emptyList()) + formError))
-
-  return EditorDiagnostics(
-      empties,
-      mapped.errors + listOfNotNull(formError),
-      byOrigin,
-      mapped.unanchored,
-      result is SigilCompiler.ValueResult.Ok && !mapped.hasStructuralExtras && formError == null,
-      sigil)
 }
 
 /** Every empty (unfilled) [Slot] reachable from [root] — the inline ghost markers. */

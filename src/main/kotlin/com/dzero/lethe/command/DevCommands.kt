@@ -25,8 +25,6 @@ import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.ir.SigilNode
-import com.dzero.lethe.spell.macro.MacroStore
-import com.dzero.lethe.spell.macro.UserGlyph
 import com.dzero.lethe.spell.metrics.SpellMetrics
 import java.util.UUID
 import com.dzero.lethe.spell.parser.SigilParser
@@ -65,71 +63,7 @@ object DevCommands {
       literal("interruptiontest") { runs { interruptionTest(source) } }
       literal("manatest") { runs { manaTest(source) } }
       literal("resisttest") { runs { resistTest(source) } }
-      literal("macrotest") { runs { macroTest(source) } }
-      literal("macroseed") { runs { macroSeed(source) } }
     }
-  }
-
-  // Dev helper: seed the caster's macro store with a few user glyphs (real forms so the tablet's
-  // GlyphPicture traces render) and open the Runic Tablet — lets subtask 2a's grid be exercised before
-  // the macro editor exists. Re-runnable (upsert replaces by id).
-  private fun macroSeed(source: CommandSourceStack) {
-    val player = source.player ?: return
-    val store = com.dzero.lethe.spell.macro.MacroStore.of(player.level().server)
-    val forms = GlyphForms.all().toList().take(6)
-    forms.forEachIndexed { i, (_, form) ->
-      store.upsert(player.uuid, UserGlyph("seed_$i", "macro ${i + 1}", form, SigilNode("lethe:self")))
-    }
-    com.dzero.lethe.net.LethePackets.openTabletFor(player)
-    source.sendSuccess({ literalText("seeded ${forms.size} macros + opened tablet") }, false)
-  }
-
-  // Phase-1 subtask-1 proof: the per-player macro store. UserGlyph + MacroStore are pure (codec + map
-  // CRUD), so the whole thing runs headless before any Runic Tablet UI exists.
-  private fun macroTest(source: CommandSourceStack) {
-    val checks = mutableListOf<Pair<String, Boolean>>()
-    val pa = UUID.fromString("00000000-0000-0000-0000-0000000000aa")
-    val pb = UUID.fromString("00000000-0000-0000-0000-0000000000bb")
-    // A realistic body: (get_entity_health self); stable ids set so the round-trip also exercises them.
-    val body = SigilNode("lethe:get_entity_health", listOf(SigilNode("lethe:self", id = 2)), id = 1)
-    val g1 = UserGlyph("m1", "look-ray block", GlyphForm.parse("38633d"), body)
-    val g2 = UserGlyph("m2", "my health", GlyphForm.parse("0123"), SigilNode("lethe:self"))
-
-    // 1. UserGlyph codec round-trips (incl. the GlyphForm hex + the body SigilNode with ids).
-    val enc = UserGlyph.CODEC.encodeStart(JsonOps.INSTANCE, g1).result().orElse(null)
-    val dec = enc?.let { UserGlyph.CODEC.parse(JsonOps.INSTANCE, it).result().orElse(null) }
-    checks += "UserGlyph codec round-trip" to (dec == g1)
-
-    // 2. CRUD: per-player isolation, upsert-replaces-by-id, delete.
-    val store = MacroStore()
-    store.upsert(pa, g1)
-    store.upsert(pa, g2)
-    store.upsert(pb, g1)
-    checks += "per-player isolation (a=2, b=1)" to (store.list(pa).size == 2 && store.list(pb).size == 1)
-    checks += "get by id" to (store.get(pa, "m1") == g1)
-    store.upsert(pa, g1.copy(name = "renamed"))
-    checks += "upsert replaces by id (still 2, renamed)" to
-        (store.list(pa).size == 2 && store.get(pa, "m1")?.name == "renamed")
-    checks += "delete removes" to (store.delete(pa, "m2") && store.list(pa).size == 1)
-    checks += "delete missing is false" to !store.delete(pa, "m2")
-
-    // 3. MacroStore codec round-trips the whole map.
-    val senc = MacroStore.CODEC.encodeStart(JsonOps.INSTANCE, store).result().orElse(null)
-    val sdec = senc?.let { MacroStore.CODEC.parse(JsonOps.INSTANCE, it).result().orElse(null) }
-    checks += "MacroStore codec round-trip" to
-        (sdec != null && sdec.list(pa) == store.list(pa) && sdec.list(pb) == store.list(pb))
-
-    val msg =
-        literalText("") {
-          text("User-glyph store") { color = GOLD }
-          newLine()
-          for ((label, ok) in checks) {
-            text(if (ok) "  + " else "  x ") { color = if (ok) GREEN else RED }
-            text(label)
-            newLine()
-          }
-        }
-    source.sendSuccess({ msg }, false)
   }
 
   // Task-E proof. Headless compiler checks (the stagger node's effect/period partition + its three

@@ -3,7 +3,6 @@ package com.dzero.lethe.client.editor
 import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.GambitNode
 import com.dzero.lethe.spell.editor.GlyphInstance
-import com.dzero.lethe.spell.editor.MacroRoot
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
@@ -65,16 +64,6 @@ object EditorDraft {
       val gambits: List<GambitDto>?,
   )
 
-  // A saved macro's authoring tree: just the single body child (+ ids) plus comments/gambits — the
-  // [MacroRoot] counterpart of [SpellDto]. Reuses the same NodeDto/restore path.
-  private class MacroDto(
-      val body: NodeDto?,
-      val nextStableId: Int? = null,
-      val rootId: Int? = null,
-      val gambits: List<GambitDto>? = null,
-      val comments: List<CommentDto>? = null,
-  )
-
   private val gson = GsonBuilder().setPrettyPrinting().create()
   private val path get() = FabricLoader.getInstance().configDir.resolve("lethe_editor_draft.json")
 
@@ -90,39 +79,6 @@ object EditorDraft {
             },
         )
     return gson.toJson(dto)
-  }
-
-  /** Serialise a macro's authoring tree ([root].body + comments + gambits) to the opaque payload
-   *  [UserGlyph][com.dzero.lethe.spell.macro.UserGlyph] stores for re-editing. */
-  fun serializeMacro(root: MacroRoot, comments: Map<Any, String>): String {
-    val dto =
-        MacroDto(
-            root.body.child?.let { serializeNode(it) },
-            root.nextStableId,
-            root.stableId.idOrNull(),
-            collectGambits(root).mapNotNull { g ->
-              pathOf(root, g)?.let { gp -> GambitDto(gp, g.source?.let { pathOf(root, it) }) }
-            },
-            comments.mapNotNull { (target, text) -> pathOf(root, target)?.let { CommentDto(it, text) } },
-        )
-    return gson.toJson(dto)
-  }
-
-  /** Rebuild a macro payload into [root] (must be empty); returns notes as (anchor → text). */
-  fun loadMacro(root: MacroRoot, json: String): List<Pair<Any, String>> {
-    val dto = try {
-      gson.fromJson(json, MacroDto::class.java)
-    } catch (e: Exception) {
-      return emptyList()
-    } ?: return emptyList()
-    dto.body?.let { restoreNode(root.body, it) }
-    root.nextStableId = dto.nextStableId ?: 0
-    root.stableId = dto.rootId ?: UNSET_ID
-    root.assignIds()
-    dto.gambits.orEmpty().forEach { gd ->
-      (resolve(root, gd.path) as? GambitNode)?.source = gd.source?.let { resolve(root, it) as? Node }
-    }
-    return dto.comments.orEmpty().mapNotNull { cd -> resolve(root, cd.path)?.let { it to cd.text } }
   }
 
   /** Rebuild a spell payload into [root] (must be empty); returns notes as (anchor → text). */
@@ -170,7 +126,6 @@ object EditorDraft {
   // ── comment anchor paths (mirror the serialize traversal) ────────────────────
   /** Structural path to [target] (a node / effect / subject [GlyphInstance]) from [root], or null. */
   private fun pathOf(root: RootNode, target: Any): List<String>? {
-    if (root is MacroRoot) return root.body.child?.let { inNode(it, listOf("b"), target) }
     root.glyphs.forEachIndexed { e, eff -> inGlyph(eff, listOf("e$e"), target)?.let { return it } }
     return null
   }
@@ -197,8 +152,7 @@ object EditorDraft {
   private fun resolve(root: RootNode, path: List<String>): Any? {
     val first = path.firstOrNull() ?: return null
     var cur: Any =
-        if (first == "b") (root as? MacroRoot)?.body?.child ?: return null // macro body root
-        else {
+        run {
           if (!first.startsWith("e")) return null
           root.glyphs.getOrNull(first.drop(1).toIntOrNull() ?: return null) ?: return null
         }

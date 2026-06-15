@@ -4,7 +4,6 @@ import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.NumberNode
-import com.dzero.lethe.spell.editor.MacroRoot
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
 import com.dzero.lethe.spell.editor.SpellLayout
@@ -70,7 +69,6 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         const val K = 32                       // cells across the root inner-circle diameter
         const val ROOT_R = 100f                // = (K/2)·CELL by construction (the anchor size)
         const val CELL = 2f * ROOT_R / K       // world units per grid cell (= 6.25)
-        const val MACRO_ROOT_R = 7f * CELL     // macro circle radius (d=14 cells holds a ≤10×10 form) (43.75)
 
         const val NODE_BASE_R = 4 * CELL      // number-node minimum radius floor (25)
         const val SINGLE_NODE_R = 4 * CELL    // 1.6: single-glyph rhombus/hex circumradius (25) — roomier so a pointy glyph reads centred
@@ -282,7 +280,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
      * digit ring fits (3.0). The root keeps its fixed [ROOT_R].
      */
     fun radiusOf(node: Node): Float {
-        if (node === root) return if (root is MacroRoot) MACRO_ROOT_R else ROOT_R
+        if (node === root) return ROOT_R
         // if_else container: a circle sized to hold its condition-token ring (like a number circle).
         if (node is ConditionNode)
             return conditionRingR(node.tokens.size) + NUM_DIGIT_R + 0.5f * CELL
@@ -445,10 +443,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         }
         for (node in visibleNodes()) {
             val p = pos(node)
-            if (node is MacroRoot) {
-                // The drawn identity form fills the circle — the whole interior is its hit (RMB clears it).
-                if (node.form != null) consider(GlyphHit.MacroForm(node), p.x, p.y, MACRO_ROOT_R)
-            } else if (node is RootNode) {
+            if (node is RootNode) {
                 node.glyphs.forEachIndexed { i, _ ->
                     val a = effectAnchor(node, p, i)
                     consider(GlyphHit.EffectGlyph(node, i), a.x, a.y, GLYPH_HIT_R)
@@ -501,13 +496,10 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
             if (hypot(px - p.x, py - p.y) <= radiusOf(node)) return DropTarget.IfCircle(node)
         }
 
-        // 3. root interior → effect ring; surrounding band → gap. A macro root has neither: its circle
-        //    interior is the form-draw gesture, and its body drops into the sprouted ghost (step above).
-        if (root !is MacroRoot) {
-            val d = hypot(px - rootP.x, py - rootP.y)
-            if (d <= ROOT_R) return DropTarget.EffectRing(root)
-            if (d <= ROOT_R + GAP_W) return DropTarget.Gap(root)
-        }
+        // 3. root interior → effect ring; surrounding band → gap.
+        val d = hypot(px - rootP.x, py - rootP.y)
+        if (d <= ROOT_R) return DropTarget.EffectRing(root)
+        if (d <= ROOT_R + GAP_W) return DropTarget.Gap(root)
         return null
     }
 
@@ -515,11 +507,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     fun emptyGhosts(): List<SlotGhost> {
         val out = mutableListOf<SlotGhost>()
         for (node in visibleNodes()) {
-            if (node is MacroRoot) {   // a macro's single body ghost stubs from the circle centre
-                node.slots().forEach { slot ->
-                    if (!slot.filled) { val g = ghostP(slot); out += SlotGhost(slot, rootP.x, rootP.y, MACRO_ROOT_R, g.x, g.y) }
-                }
-            } else if (node is RootNode) {
+            if (node is RootNode) {
                 node.glyphs.forEachIndexed { i, eff ->
                     if (isCollapsed(eff)) return@forEachIndexed   // collapsed effect: no argument ghosts
                     val anchor = effectAnchor(node, rootP, i)
@@ -556,8 +544,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     // ── graph helpers ──────────────────────────────────────────────────────────
 
     private fun childrenOf(node: Node): List<Node> =
-        if (node is MacroRoot) node.slots().mapNotNull { it.child } // body child (no effect ring)
-        else if (node is RootNode) effectChildren(node)
+        if (node is RootNode) effectChildren(node)
         else node.slots().mapNotNull { it.child } + operandChildren(node)
 
     /** A ConditionNode's compound-operand children (length/plus inputs) — sprouted mandala children
@@ -579,9 +566,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
      *  contributes none of its argument children (2b). The node/effect itself stays visible; only its
      *  subtree is hidden. */
     private fun visibleChildrenOf(node: Node): List<Node> =
-        if (node is MacroRoot)
-            if (isCollapsed(node)) emptyList() else node.slots().mapNotNull { it.child }
-        else if (node is RootNode)
+        if (node is RootNode)
             root.glyphs.flatMap { eff -> if (isCollapsed(eff)) emptyList() else eff.inputs.mapNotNull { it.child } }
         else if (isCollapsed(node)) emptyList()
         else node.slots().mapNotNull { it.child } + operandChildren(node)
