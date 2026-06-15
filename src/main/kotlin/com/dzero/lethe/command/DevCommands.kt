@@ -170,10 +170,6 @@ object DevCommands {
         hasError<CompileError.StaggerTooManyEffects>(
             compile(
                 "(spell (stagger (number val_5) (effect_ignite self (number val_1)) (effect_heal self (number val_1))))"))
-    checks += "condition child rejected (UnexpectedChildType)" to
-        hasError<CompileError.UnexpectedChildType>(
-            compile(
-                "(spell (stagger (number val_5) (effect_ignite self (number val_1)) (if_night)))"))
     checks += "missing period errors (WrongArity)" to
         hasError<CompileError.WrongArity>(
             compile("(spell (stagger (effect_ignite self (number val_1))))"))
@@ -924,8 +920,6 @@ object DevCommands {
                 "(spell (effect_heal self (minus (get_entity_max_health self) (get_entity_health self))))",
             "teleport ahead 10" to
                 "(spell (effect_teleport self (plus (get_entity_feet self) (mul (number val_1 val_0) (get_entity_view_direction self)))))",
-            "damage look 10 @night" to
-                "(spell (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)) (if_night))",
             "heal5 + damage10" to
                 "(spell (effect_heal self (number val_5)) (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)))",
             "break 1 block" to "(spell (effect_break_block $VEC0))",

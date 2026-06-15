@@ -280,7 +280,7 @@ object EditorRenderer {
           )
         }
       }
-      // Type-2: a ConditionNode's compound-operand wires originate at the *token glyph*, not the
+      // a ConditionNode's compound-operand wires originate at the *token glyph*, not the
       // condition centre, so each length/plus input visibly hangs off its own token.
       if (node is ConditionNode) node.operandSlots().forEach { (ti, slot) ->
         slot.child?.let { c ->
@@ -510,7 +510,7 @@ object EditorRenderer {
       }
       alphaMul = prev
       node.slots().forEach { it.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) } }
-      // Type-2: a ConditionNode's compound-operand subtrees (length/plus inputs) render like any node.
+      // a ConditionNode's compound-operand subtrees (length/plus inputs) render like any node.
       if (node is ConditionNode)
           node.operandSlots().forEach { it.second.child?.let { c -> if (drawn(layout, c)) drawCircles(g, layout, c, t, diag) } }
     }
@@ -594,7 +594,7 @@ object EditorRenderer {
 
     val head = node.head
 
-    // Type-2: a ConditionNode is a headless container circle with a flat ring of comparison tokens
+    // a ConditionNode is a headless container circle with a flat ring of comparison tokens
     // (bare glyphs, like number digits) inside; its then/otherwise branches fan outside (normal
     // recursion). It is itself the single child of an if_else node.
     if (node is ConditionNode) {
@@ -616,7 +616,7 @@ object EditorRenderer {
   }
 
   /**
-   * Type-2 condition container: a headless circle with the comparison token list on a ring inside it —
+   * condition container: a headless circle with the comparison token list on a ring inside it —
    * each token a *bare* glyph (no outline) eased + faded like a number digit, an accessor token also
    * drawing its subject just outside the circle. then/otherwise (this node's two slots) are drawn by
    * the normal recursion.

@@ -53,7 +53,7 @@ object GlyphForms {
           // stagger: a three-step descending staircase — elements spaced out in time.
           "lethe:stagger" to GlyphForm.parse("0c0c0c"),
           // get_entity_health / get_entity_max_health have no forms yet.
-          // Comparisons + branching (Type-2). `if` (ca006) lands with the statement-level glyph.
+          // Comparisons + branching. `if` (ca006) lands with the statement-level glyph.
           "lethe:gt" to GlyphForm.parse("44d4e88"),
           "lethe:ge" to GlyphForm.parse("6c05c"),
           "lethe:lt" to GlyphForm.parse("2c3cc88"),

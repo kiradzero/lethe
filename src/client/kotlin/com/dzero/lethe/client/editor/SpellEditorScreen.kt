@@ -51,10 +51,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
   }
 
   private fun hasContent(): Boolean =
-      tree.glyphs.isNotEmpty() ||
-          tree.embed != null ||
-          tree.spellConditions.isNotEmpty() ||
-          commentLayer.hasComments()
+      tree.glyphs.isNotEmpty() || tree.embed != null || commentLayer.hasComments()
 
   /** Serialise the tree and save it to the server library, then reopen the book with fresh data. */
   private fun saveToBook(name: String) {

@@ -43,7 +43,7 @@ sealed interface DropTarget {
   }
 
   /**
-   * An if_else circle (Type-2): a stroke anywhere inside appends a condition token (a comparator,
+   * An if_else circle: a stroke anywhere inside appends a condition token (a comparator,
    * value glyph, or digit) to [node]'s flat condition list — the whole circle is the working area.
    */
   data class IfCircle(val node: ConditionNode) : DropTarget {

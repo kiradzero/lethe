@@ -1,7 +1,6 @@
 package com.dzero.lethe.spell.metrics
 
 import com.dzero.lethe.spell.compiler.BindingId
-import com.dzero.lethe.spell.compiler.CompiledCondition
 import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
@@ -61,12 +60,10 @@ object SpellMetrics {
 
   fun compute(sigil: CompiledSigil): Metrics = Metrics(xiStruct(sigil), mana(sigil))
 
-  // ξ_struct = structural complexity of the whole tree = (b·w + a·Σ depth) / Π_conds (1+sel_c).
-  //   w  = node count (effects + their target/arg expr subtrees; conditions are NOT counted),
-  //   Σ depth = path-length sum (each node weighted by its depth → deep nesting costs more, smoothly),
-  //   Π (1+sel_c) = limiting-condition discount: a gate (if_night, …) narrows the spell's scope, so it
-  //                 lowers complexity. (Type-2 control-flow conditions, when added, will instead add
-  //                 structural nodes.)
+  // ξ_struct = structural complexity of the whole tree = b·w + a·Σ depth. There is no discount:
+  //   w  = node count (effects + their target/arg expr subtrees),
+  //   Σ depth = path-length sum (each node weighted by its depth → deep nesting costs more, smoothly).
+  // if_else is plain control flow — its nodes count like any other; conditions earn no ξ reduction.
   private class XiAcc {
     var w = 0
     var sumDepth = 0
@@ -147,9 +144,7 @@ object SpellMetrics {
       walkXi(step.period, 2, sigil.bindings, acc)
     }
 
-    val base = Tuning.XI_WIDTH * acc.w + Tuning.XI_DEPTH * acc.sumDepth
-    val allConds = sigil.conditions + sigil.effects.flatMap { it.conditions }
-    return base / selectivity(allConds)
+    return Tuning.XI_WIDTH * acc.w + Tuning.XI_DEPTH * acc.sumDepth
   }
 
   // μ (rev 2): structural glyph cost charged once (perCast) + each effect's own mana charged once per
@@ -224,9 +219,6 @@ object SpellMetrics {
     for (step in sigil.steps) if (step is Step.Record) walk(step.value)
     // The stagger wrapper itself is free (default Const(0)); its period expr prices its glyphs.
     for (step in sigil.steps) if (step is Step.Stagger) walk(step.period)
-    for (c in sigil.conditions + sigil.effects.flatMap { it.conditions }) {
-      perCast += c.glyph.mana.eval(c.threshold?.let { estimate(it) })
-    }
 
     val scope =
         if (sigil.effects.isNotEmpty() && sigil.effects.all { selfTargeted(it.target, sigil.bindings) })
@@ -327,10 +319,6 @@ object SpellMetrics {
           }
         }
       }
-
-  // Π_c (1 + sel_c): each condition's selectivity (stored in GlyphDef.xi) discounts ξ.
-  private fun selectivity(conditions: List<CompiledCondition>): Double =
-      conditions.fold(1.0) { acc, c -> acc * (1.0 + c.glyph.xi) }
 
   // ── drift bands (§6 musical readout) ───────────────────────────────────────
   // φ maps to a named consonance band (rev 1, retained): the single φ's band labels the HUD and tints

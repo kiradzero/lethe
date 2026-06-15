@@ -32,12 +32,12 @@ object EditorDraft {
       val glyph: String,
       val inputs: List<NodeDto?>,
       val digits: List<String>? = null, // non-null → a number circle (3.0); other fields unused
-      val tokens: List<NodeDto>? = null, // non-null → a ConditionNode (Type-2); inputs = [then, else]
+      val tokens: List<NodeDto>? = null, // non-null → a ConditionNode; inputs = [then, else]
       val id: Int? = null, // stable node id (step 5); null = unassigned (see GlyphDto)
   )
   private class RootDto(
       val effects: List<GlyphDto>,
-      val embed: String?, val activation: String?, val conditions: List<String>,
+      val embed: String?, val activation: String?,
       val nextStableId: Int? = null, // the spell's stable-id counter (step 5); null on pre-id drafts
       val embedId: Int? = null, // the embed glyph's stable id
       val rootId: Int? = null, // the RootNode's own stable id (whole-spell anchor)
@@ -179,7 +179,7 @@ object EditorDraft {
   private fun serializeRoot(root: RootNode): RootDto =
       RootDto(
           root.glyphs.map { serializeGlyph(it) },
-          root.embed?.id, root.activation, root.spellConditions.toList(),
+          root.embed?.id, root.activation,
           nextStableId = root.nextStableId,
           embedId = root.embed?.stableId?.idOrNull(),
           rootId = root.stableId.idOrNull(),
@@ -191,7 +191,7 @@ object EditorDraft {
   private fun serializeNode(node: Node): NodeDto = when (node) {
     is NumberNode -> // 3.0: store the ordered digit ids; no head/inputs
         NodeDto("lethe:number", emptyList(), digits = node.glyphs.map { it.id }, id = node.stableId.idOrNull())
-    is ConditionNode -> // Type-2: store the comparison tokens + the two branch slots (inputs)
+    is ConditionNode -> // store the comparison tokens + the two branch slots (inputs)
         NodeDto(
             "lethe:condition",
             listOf(node.thenSlot, node.elseSlot).map { it.child?.let { c -> serializeNode(c) } },
@@ -236,7 +236,6 @@ object EditorDraft {
     }
     dto.embed?.let { root.embed = GlyphInstance(it).apply { stableId = dto.embedId ?: UNSET_ID } }
     dto.activation?.let { root.activation = it }
-    dto.conditions.forEach { root.addSpellCondition(it) }
     root.stableId = dto.rootId ?: UNSET_ID
     // Restore the id counter, then fill any UNSET unit (a pre-id draft has none stored) so load always
     // yields a fully-id'd, consistent tree. Idempotent: a post-id draft restored its ids exactly above,
@@ -261,7 +260,7 @@ object EditorDraft {
       slot.dropNumber(*dto.digits.toTypedArray()).stableId = id
       return
     }
-    if (dto.tokens != null) { // Type-2: a ConditionNode — tokens + the two branch slots (inputs)
+    if (dto.tokens != null) { // a ConditionNode — tokens + the two branch slots (inputs)
       val cond = slot.dropCondition().apply { stableId = id }
       dto.inputs.getOrNull(0)?.let { restoreNode(cond.thenSlot, it) }
       dto.inputs.getOrNull(1)?.let { restoreNode(cond.elseSlot, it) }

@@ -43,7 +43,7 @@ class Slot(val type: ValueType, val role: String) {
   fun dropNumber(vararg digitGlyphs: String): NumberNode =
       NumberNode().also { n -> digitGlyphs.forEach { n.addDigit(it) }; child = n }
 
-  /** Fill this slot with an empty condition circle (Type-2) — the single child of an `if_else` node. */
+  /** Fill this slot with an empty condition circle — the single child of an `if_else` node. */
   fun dropCondition(): ConditionNode = ConditionNode().also { child = it }
 
   /** Fill this slot with a gambit reference reusing [source]'s value (or unbound — wired up later via
@@ -106,13 +106,12 @@ open class Node(headGlyph: String?) {
 /**
  * The spell root, drawn as a double circle. [glyphs] is the ordered EFFECT list (inner area); each
  * effect carries its own target as its first input slot (1.1 — the root no longer has a target).
- * The gap holds [embed] + [activation]; [spellConditions] are root-only Type-1 gates; [outerClosed]
- * is the commit state (closing the outer arc = finalize).
+ * The gap holds [embed] + [activation]; [outerClosed] is the commit state (closing the outer arc =
+ * finalize).
  */
 open class RootNode : Node(null) {
   var embed: GlyphInstance? = null
   var activation: String? = null
-  val spellConditions: MutableList<String> = mutableListOf()
   var outerClosed: Boolean = false
 
   /** Monotonic id source for [assignIds]; persisted with the spell so freed ids are never reused. */
@@ -140,10 +139,6 @@ open class RootNode : Node(null) {
   fun setEmbed(embedGlyph: String, activationGlyph: String) {
     embed = GlyphInstance(embedGlyph)
     activation = normalizeGlyph(activationGlyph)
-  }
-
-  fun addSpellCondition(glyph: String) {
-    spellConditions += normalizeGlyph(glyph)
   }
 
   override fun slots(): List<Slot> = glyphs.flatMap { it.inputs }

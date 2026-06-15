@@ -16,14 +16,13 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.META,
               returns = ValueType.NONE,
-              xi = 0.0,
               description = "The spell root: an ordered list of effects",
           )
       )
 
   // ── Selectors (entity targets) ───────────────────────────────────────────────
   // Value glyphs returning a set of entities (ValueType.ENTITY). They fill each effect's leading
-  // `target` slot. xi = breadth (used by metrics; suppressed for now).
+  // `target` slot.
 
   val SELF =
       register(
@@ -32,7 +31,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
-              xi = 1.0,
               description = "The caster",
           )
       )
@@ -43,7 +41,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.LIST_ENTITY,
-              xi = 3.0,
               inputs =
                   listOf(
                       InputSlot(ValueType.NUMBER, "radius"),
@@ -55,7 +52,7 @@ object GlyphRegistry {
       )
 
   // ── EFFECT ────────────────────────────────────────────────────────────────
-  // xi = base weight base_e used in ξ formula (M2). role EFFECT → root inner ordered list.
+  // role EFFECT → root inner ordered list.
   // Input slot 0 is always the ENTITY `target` the effect acts on.
 
   val EFFECT_HEAL =
@@ -65,7 +62,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 1.0,
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
@@ -83,7 +79,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 1.5,
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
@@ -101,7 +96,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 0.8,
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
@@ -119,7 +113,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 0.8,
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
@@ -137,7 +130,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 1.0,
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
@@ -156,7 +148,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 2.0,
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
@@ -179,7 +170,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 2.0,
               returnKind = GlyphReturnKind.VOID,
               inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               // No scalar magnitude (slot 0 is a position), so price flat like teleport.
@@ -197,7 +187,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 3.0,
               returnKind = GlyphReturnKind.VOID,
               inputs =
                   listOf(
@@ -217,7 +206,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 1.5,
               returnKind = GlyphReturnKind.VOID,
               inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               // No scalar magnitude (slot 0 is a position), so price flat like break_block.
@@ -232,7 +220,6 @@ object GlyphRegistry {
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 1.5,
               returnKind = GlyphReturnKind.VOID,
               inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               mana = ManaCost.Const(2.0),
@@ -243,7 +230,7 @@ object GlyphRegistry {
   // ── TIMER ───────────────────────────────────────────────────────────────────
   // An inner-ring item (role EFFECT, so it sits among the effects and drag-reorders) that carries no
   // entity target and applies no effect: it pauses execution for `ticks` before the steps after it
-  // run. TECHNICAL / xi 0 / free mana — delays are uncounted in v1 (see metrics-redesign decision).
+  // run. TECHNICAL / free mana — delays are uncounted in v1 (see metrics-redesign decision).
   val TIMER =
       register(
           GlyphDef(
@@ -251,7 +238,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.NUMBER, "ticks")),
               description = "Delays the following effects by a number of ticks",
           )
@@ -263,7 +249,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.ANY, "value")),
               description = "Computes a value and does nothing — an anchor to reuse (gambit) it",
           )
@@ -278,7 +263,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.ANY, "subtree")),
               description = "Records the drawn subtree onto a held Runic Tablet (costs mana; φ limits size)",
           )
@@ -293,7 +277,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ANY,
-              xi = 0.0,
               description = "Pastes the subtree recorded on a held Runic Tablet into this slot",
           )
       )
@@ -310,7 +293,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NONE,
-              xi = 0.0,
               inputs =
                   listOf(
                       InputSlot(ValueType.ANY, "values"),
@@ -320,65 +302,10 @@ object GlyphRegistry {
           )
       )
 
-  // ── SPELL_CONDITION (Type 1) ───────────────────────────────────────────────
-  // Root-only gates. xi = selectivity sel_c: discount factor in ξ denominator (M2).
-
-  val IF_NIGHT =
-      register(
-          GlyphDef(
-              id = id("if_night"),
-              type = GlyphType.CONDITION,
-              role = GlyphRole.SPELL_CONDITION,
-              returns = ValueType.BOOL,
-              xi = 0.5,
-              returnKind = GlyphReturnKind.GATE,
-              description = "Gates the spell; passes only at night",
-          )
-      )
-  // NOTE: the spec says SPELL_CONDITION is arity 0, but if_low_health carries a threshold scalar.
-  // Kept as an input for now (non-breaking); reshape to a fixed-threshold gate is a later call.
-  val IF_LOW_HEALTH =
-      register(
-          GlyphDef(
-              id = id("if_low_health"),
-              type = GlyphType.CONDITION,
-              role = GlyphRole.SPELL_CONDITION,
-              returns = ValueType.BOOL,
-              xi = 0.8,
-              returnKind = GlyphReturnKind.GATE,
-              inputs = listOf(InputSlot(ValueType.NUMBER, "threshold")),
-              description = "Gates the spell; passes when caster HP is below threshold",
-          )
-      )
-  val IF_SNEAKING =
-      register(
-          GlyphDef(
-              id = id("if_sneaking"),
-              type = GlyphType.CONDITION,
-              role = GlyphRole.SPELL_CONDITION,
-              returns = ValueType.BOOL,
-              xi = 0.5,
-              returnKind = GlyphReturnKind.GATE,
-              description = "Gates the spell; passes while caster is sneaking",
-          )
-      )
-  val IF_ENEMY =
-      register(
-          GlyphDef(
-              id = id("if_enemy"),
-              type = GlyphType.CONDITION,
-              role = GlyphRole.SPELL_CONDITION,
-              returns = ValueType.BOOL,
-              xi = 0.6,
-              returnKind = GlyphReturnKind.GATE,
-              description = "Gates the spell; passes when the target is hostile",
-          )
-      )
-
   // ── TECHNICAL — number values (3.0) ──────────────────────────────────────────
   // Numbers are written digit-by-digit inside a `number` circle (positional decimal). Each digit /
   // sign / point is its own glyph; the compiler folds the ordered sequence into one literal.
-  // xi = 0.0 for all technical glyphs (they do not contribute to ξ). role VALUE → fills a slot.
+  // role VALUE → fills a slot.
 
   /** Synthetic container: its ordered args are digit/sign/point glyphs, folded to one literal. */
   val NUMBER =
@@ -388,7 +315,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               description = "A decimal number written digit-by-digit",
           )
       )
@@ -402,7 +328,6 @@ object GlyphRegistry {
                 type = GlyphType.TECHNICAL,
                 role = GlyphRole.VALUE,
                 returns = ValueType.NUMBER,
-                xi = 0.0,
                 description = "Digit $d",
             )
         )
@@ -414,7 +339,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               description = "Negative sign (leading)",
           )
       )
@@ -425,7 +349,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               description = "Decimal point",
           )
       )
@@ -437,7 +360,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               returnKind = GlyphReturnKind.SCALAR,
               commutative = true,
               inputs = listOf(InputSlot(ValueType.NUMBER, "a"), InputSlot(ValueType.NUMBER, "b")),
@@ -451,7 +373,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               returnKind = GlyphReturnKind.SCALAR,
               inputs =
                   listOf(
@@ -468,7 +389,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               returnKind = GlyphReturnKind.SCALAR,
               commutative = true,
               inputs = listOf(InputSlot(ValueType.NUMBER, "a"), InputSlot(ValueType.NUMBER, "b")),
@@ -482,7 +402,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               returnKind = GlyphReturnKind.SCALAR,
               inputs =
                   listOf(
@@ -499,7 +418,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               returnKind = GlyphReturnKind.SCALAR,
               inputs = listOf(InputSlot(ValueType.VEC3, "vector")),
               description = "The length (magnitude) of a vector",
@@ -515,15 +433,14 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ANY,
-              xi = 0.0,
               description = "Reuses the value of another node — bind it to a source",
           )
       )
 
-  // ── TECHNICAL — comparisons (Type-2) ────────────────────────────────────────
+  // ── TECHNICAL — comparisons ────────────────────────────────────────
   // Operators taking two NUMBER operands and returning a BOOL. Ordered ones (lt/gt/le/ge) are
   // non-commutative → the editor shows ordinal markers; eq/neq are commutative. Feed an `if_else`
-  // condition slot. xi 0.0 (technical); the comparison's structure still counts in ξ via its operands.
+  // condition slot (technical); the comparison's structure still counts in ξ via its operands.
 
   val LT =
       register(
@@ -532,7 +449,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.NUMBER, "left"), InputSlot(ValueType.NUMBER, "right")),
               description = "True when left < right",
           )
@@ -544,7 +460,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.NUMBER, "left"), InputSlot(ValueType.NUMBER, "right")),
               description = "True when left > right",
           )
@@ -556,7 +471,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.NUMBER, "left"), InputSlot(ValueType.NUMBER, "right")),
               description = "True when left ≤ right",
           )
@@ -568,7 +482,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.NUMBER, "left"), InputSlot(ValueType.NUMBER, "right")),
               description = "True when left ≥ right",
           )
@@ -580,7 +493,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
-              xi = 0.0,
               commutative = true,
               inputs = listOf(InputSlot(ValueType.NUMBER, "a"), InputSlot(ValueType.NUMBER, "b")),
               description = "True when a equals b",
@@ -593,14 +505,13 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
-              xi = 0.0,
               commutative = true,
               inputs = listOf(InputSlot(ValueType.NUMBER, "a"), InputSlot(ValueType.NUMBER, "b")),
               description = "True when a does not equal b",
           )
       )
 
-  // ── TECHNICAL — branching (Type-2) ──────────────────────────────────────────
+  // ── TECHNICAL — branching ──────────────────────────────────────────
   // Expression-level conditional: yields `then` when the condition holds, else `otherwise`. The
   // condition is the container's own content (a flat comparator+operand glyph list edited like number
   // digits — see ConditionNode), so it is NOT a sprouted slot; only the two branches sprout outward. Polymorphic
@@ -614,9 +525,8 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER, // placeholder: SigilCompiler overrides from the branch type
-              xi = 0.0,
               // One child: the condition circle (a ConditionNode). The then/otherwise branch slots hang
-              // off that ConditionNode, not off this glyph (Type-2 topology).
+              // off that ConditionNode, not off this glyph (topology).
               inputs = listOf(InputSlot(ValueType.BOOL, "condition")),
               description = "Yields 'then' when the condition holds, else 'otherwise'",
           )
@@ -632,7 +542,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NEVER,
-              xi = 0.0,
               description = "Skips the enclosing effect (use in an if_else branch)",
           )
       )
@@ -648,7 +557,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
               description = "An entity's feet position",
           )
@@ -660,7 +568,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
               description = "An entity's eye position",
           )
@@ -672,7 +579,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
               description = "An entity's look direction",
           )
@@ -684,7 +590,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
               description = "An entity's current health",
           )
@@ -696,7 +601,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
-              xi = 0.0,
               inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
               description = "An entity's maximum health",
           )
@@ -711,7 +615,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               inputs =
                   listOf(
                       InputSlot(ValueType.VEC3, "origin"),
@@ -729,7 +632,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               inputs =
                   listOf(
                       InputSlot(ValueType.NUMBER, "x"),
@@ -749,7 +651,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               description = "The unit vector ⟨1, 0, 0⟩",
           )
       )
@@ -760,7 +661,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               description = "The unit vector ⟨0, 1, 0⟩",
           )
       )
@@ -771,7 +671,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               description = "The unit vector ⟨0, 0, 1⟩",
           )
       )
@@ -782,7 +681,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               description = "The vector ⟨1, 1, 1⟩",
           )
       )
@@ -796,7 +694,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
-              xi = 0.0,
               inputs =
                   listOf(
                       InputSlot(ValueType.VEC3, "origin"),
@@ -815,7 +712,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
-              xi = 0.0,
               inputs =
                   listOf(
                       InputSlot(ValueType.VEC3, "origin"),
@@ -840,7 +736,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.LIST_VEC3,
-              xi = 0.0,
               inputs =
                   listOf(
                       InputSlot(ValueType.VEC3, "corner_a"),
@@ -859,7 +754,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.META,
               returns = ValueType.NONE,
-              xi = 0.0,
               returnKind = GlyphReturnKind.META,
               description = "Stores the sigil on the item in hand instead of casting it",
           )
@@ -871,7 +765,6 @@ object GlyphRegistry {
               type = GlyphType.TECHNICAL,
               role = GlyphRole.META,
               returns = ValueType.NONE,
-              xi = 0.0,
               returnKind = GlyphReturnKind.ACTIVATION,
               description =
                   "Activation: fires the embedded sigil when the focus is used (right-click)",

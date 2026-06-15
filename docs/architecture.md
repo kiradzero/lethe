@@ -8,8 +8,8 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
 
 ## spell/glyph — dictionary & drawn forms
 
-`GlyphRegistry` is the v1 dictionary. `GlyphDef.xi`: EFFECT=base weight, CONDITION=selectivity
-(sel_c), TECHNICAL=0. Editor metadata: `inputs` (typed sprouted slots — an **effect's slot 0 is its
+`GlyphRegistry` is the v1 dictionary. ξ is purely structural, so a `GlyphDef` carries no per-glyph
+weight. Editor metadata: `inputs` (typed sprouted slots — an **effect's slot 0 is its
 `ENTITY` target**, 1.1), `returns`, `commutative`, `subject`. No `get`/companion and **no TARGET
 role** and **no `subject` concept** — an accessor is a head with an `ENTITY` input like any other
 glyph: accessors are standalone selector-as-head, named by domain convention
@@ -35,21 +35,22 @@ drawability for every form at load. `/lethe formtest` proves match.
 nesting; helpers `isList`/`element`/`asList`), `InputSlot.iterable` slots also accept
 `type.asList` and the effect maps over the elements; `area` returns LIST_ENTITY, `cube(a,b)` →
 LIST_VEC3 (`Expr.Cube`).
-Type-2: `Compare`(BOOL, two NUMBER operands) + `If`(cond,then,else; polymorphic, branch-inferred).
+Conditionals: `Compare`(BOOL, two NUMBER operands) + `If`(cond,then,else; polymorphic, branch-inferred)
+— **`if_else` is the only conditional** (the old root/per-effect gate glyphs were removed).
 **`Skip` = the `continue` glyph** = bottom type (`ValueType.NEVER`): coerces to any expected slot
 type (`compileExpr`/`ifElse` absorb it), and at cast its evaluator **throws `SkipEffect`** (caught
 in `SigilRuntime.applyStep`) to abandon the enclosing effect — **mana not refunded** (it's the only
 way to "no value" a position/target slot, e.g. `if_else(cond, ray_block, continue)`).
 
 IR (1.1): root is a synthetic `lethe:spell` head over an ordered list; `CompiledSigil(steps,
-conditions)` where `Step = Effect(CompiledEffect) | Delay(ticks:Expr) | Hold(value) |
+bindings)` where `Step = Effect(CompiledEffect) | Delay(ticks:Expr) | Hold(value) | Record(value) |
 Stagger(body:CompiledEffect, period:Expr)` — the inner-ring order is the cast order, so a `Delay`
 (the `timer` glyph) sits exactly between the effects it separates. **Stagger surface form (G2
 lift):** the `stagger(values, period)` VALUE node drawn into an effect's *iterable* slot is lifted
 by `compileEffect` into `Step.Stagger` (its list child takes the slot); the `(stagger period
 (effect …))` text form also compiles (`compileStagger`); anywhere else → `StaggerBadSlot`.
 `CompiledSigil.effects` is a computed getter (effects only, **stagger bodies included**) so
-metrics/describe/drift read it; **delays are uncounted in ξ/μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args, conditions)`
+metrics/describe/drift read it; **delays are uncounted in ξ/μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args)`
 — each effect owns its target (set-valued ENTITY expr: `Expr.Targets` self/area, or `Expr.RayEntity`). `Num`
 literals are folded from a `number(val_…)` digit sequence (3.0). Arithmetic polymorphic (vec3
 inferred). `SigilRuntime` evals per cast.
@@ -62,10 +63,11 @@ headroom ladder, cast-time `resolveListCardinality`/`computeAt`) is **deleted** 
 no longer perturb ξ, so it's always statically decidable.
 
 Pure functions over the tree. **ξ = ξ_struct = tree complexity** (`Metrics(xi, mana)`) =
-`(b·w + a·Σdepth) / Π(1+sel_c)` (w=node count, Σdepth=path-length sum over effects+expr subtrees;
-conditions are NOT counted, they only *discount* — limiting gates narrow scope). **μ = `ManaProfile`**
+`b·w + a·Σdepth` (w=node count, Σdepth=path-length sum over effects+expr subtrees). **There is no
+discount** — `if_else` is plain control flow whose nodes count like any other (the old condition
+`selectivity()` divide and `GlyphDef.xi` are gone). **μ = `ManaProfile`**
 `(perCast, perTarget, scope)`: structural glyphs (selectors/accessors/numbers/operators, baked into
-exprs, + conditions) sum once into `perCast`; each effect's own `GlyphDef.mana` (a `ManaCost`:
+exprs) sum once into `perCast`; each effect's own `GlyphDef.mana` (a `ManaCost`:
 Const/Power/Linear, evaluated at its magnitude estimate) sums once into `perTarget` — **no cardinality
 multiply**, the real target count is a runtime fact. `scope` is `SELF` when every effect targets the
 caster (one known target, a single total), else `PER_TARGET` (a per-target rate; a future `RANGED`
@@ -91,14 +93,14 @@ tritone/dissonance) the HUD names. Constants in `Tuning` + on glyphs are first-p
 **Delayed execution (timer glyph):** `SigilRuntime.execute` checks root gates once then `runFrom`
 walks `steps` — effects apply inline; a `Delay` with steps after it evaluates `ticks`, parks the
 remainder via `SpellScheduler.schedule { runFrom(next) }`, and returns `Cast` (spell underway even
-if the inline segment hit nothing). Consecutive delays sum; a trailing delay is a no-op; root
-conditions are **not** re-checked on resume. `SpellScheduler` = in-memory pending list on
+if the inline segment hit nothing). Consecutive delays sum; a trailing delay is a no-op.
+`SpellScheduler` = in-memory pending list on
 `ServerTickEvents.END_SERVER_TICK` (registered in `Lethe.onInitialize`), keyed to
 `server.tickCount`; **transient** (a restart drops pending delays, like `ManaPool`) and **aborts** a
 parked segment if the caster died/despawned/changed dimension (mana was spent up front). `Drift`
 scales magnitudes only (stagger bodies included), leaving `Delay` steps and periods untouched.
 
-**Stagger execution:** `runFrom` snapshots the body's resolved targets+conditions into one thunk
+**Stagger execution:** `runFrom` snapshots the body's resolved targets into one thunk
 per element (`staggerThunks`; magnitudes stay live), fires element 0 inline, parks the rest
 one-per-`period` via `SpellScheduler`, and resumes the spell after the last element (**blocking**).
 **List budget:** `SpellContext.listBudget` (1-elem IntArray holder, survives `copy()`/delays) caps
@@ -135,7 +137,7 @@ sink (player chat), so a post-delay overdraw is reported honestly. This hook + p
 The editor's *pure mutable* authoring tree (`Node`/`GlyphInstance`/`Slot`/`RootNode` + sprouting).
 Two **headless containers** (no head glyph, flat ring of inner glyphs): `NumberNode` = ordered digit
 glyphs (3.0); `ConditionNode` = comparison tokens `[A op B]` **plus** its own `then`/`else` branch
-slots (Type-2). **Topology:** an `if_else` is a plain `Node` (GlyphDef inputs `[condition:BOOL]`)
+slots (the `if_else` circle). **Topology:** an `if_else` is a plain `Node` (GlyphDef inputs `[condition:BOOL]`)
 whose one child is a `ConditionNode`, and the branches hang off the ConditionNode (two nested
 circles). **`Node.slots()`** (open) is the single child-slot source — default `head.inputs`;
 `RootNode`→effects' inputs, `NumberNode`→none, `ConditionNode`→`[then,else]`; **all child-traversal
@@ -289,11 +291,11 @@ Networking base in `net/LethePackets` (silk-network, CBOR `@Serializable`): C2S 
 - **Timer glyph** — delayed execution via `CompiledSigil.steps` (Effect|Delay), the `timer` glyph
   (inner-ring, NUMBER `ticks`), `SpellScheduler`, `SigilRuntime.runFrom`. Delays free in ξ/μ (v1).
   In-game verified.
-- **Type-2 conditions** — `if_else` + comparisons (`lt`/…) + the `continue` ⊥ sentinel. `if_else`
+- **Conditionals** — `if_else` + comparisons (`lt`/…) + the `continue` ⊥ sentinel. `if_else`
   node → one `ConditionNode` child (flat `[A op B]` ring) → `then`/`else` branches; `continue` skips
   an effect (no mana refund). Statement-level `if`/`Step.Conditional` **dropped** (use
-  `if_else`-of-value + `continue`). **Type-1 gates frozen** (root + per-effect CONDITION glyphs; may
-  be removed — don't build on them).
+  `if_else`-of-value + `continue`). `if_else` is the **only** conditional and is pure control flow —
+  the old root/per-effect gate glyphs and the condition ξ-discount were obliterated (2026-06).
 - **Gambit value-reuse** — reuse a value across the tree without duplicating its subtree.
   `SigilNode.label` in-tree DAG spine (Option A; the sibling `SigilNode.id` field is the unrelated
   step-5 stable node id). A source node carries label N, a `lethe:gambit`

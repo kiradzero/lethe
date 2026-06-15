@@ -86,8 +86,6 @@ Glyph names follow a **coding convention only** (no enforcement): `effect_`,
 - **Gap**: empty → bare castable; drop `embed` + an activation (`on_use`) → the
   spell is written to the held focus.
 - **Outer arc**: open while editing; closing it commits (gated on validation).
-- **Spell-conditions** (Type 1, addendum): root-only zero-arity gates in a
-  dedicated ring.
 
 ---
 
@@ -270,18 +268,11 @@ against the rebuilt tree on load (unresolved → dropped).
 
 # Conditions — addendum
 
-Two condition types; do not conflate.
+## Conditionals — comparisons + `if_else`
 
-## Type 1 — spell-level gate (FROZEN)
-
-Root-only boolean predicates with no inputs (`if_night`, `if_low_health`, …) in a
-dedicated ring, ANDed; they fed the ξ selectivity discount. Metadata: role
-`SPELL_CONDITION`, returns `BOOL`, arity 0; model field `root.spellConditions`.
-**Frozen as of 2026-06** — they served one game-design feature that is on hold; the
-code remains but no new work depends on it, and it may be removed. Narrowing-as-discount
-is therefore not currently available via comparators (those are *computation*, see below).
-
-## Type 2 — comparisons + `if_else` (implemented)
+`if_else` is the **only** conditional. (The old root-only spell-level gate glyphs —
+`if_night`/`if_low_health`/… and the ξ selectivity discount they fed — were obliterated
+in 2026-06; there is no longer a "Type-N" taxonomy and conditions earn no ξ reduction.)
 
 Comparison glyphs `lt`/`gt`/`le`/`ge`/`eq`/`neq` (BOOL, two NUMBER operands) and an
 **`if_else`** that yields one of two branches. Topology: an `if_else` node has exactly

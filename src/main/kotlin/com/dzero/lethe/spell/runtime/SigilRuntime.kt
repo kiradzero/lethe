@@ -3,7 +3,6 @@ package com.dzero.lethe.spell.runtime
 import com.dzero.lethe.config.ModConfig
 import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.compiler.BindingId
-import com.dzero.lethe.spell.compiler.CompiledCondition
 import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
@@ -16,7 +15,6 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.entity.LivingEntity
-import net.minecraft.world.entity.monster.Monster
 import net.minecraft.world.entity.projectile.ProjectileUtil
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
@@ -58,9 +56,6 @@ object SigilRuntime {
     // Baseline for the interruption accumulator: damage taken from now on (e.g. during a timer delay)
     // is captured by the first parked sample.
     c.interrupt.lastHealth = c.caster.health
-    // Root (Type-1) gates are checked once, at cast — not re-checked when a delayed segment resumes.
-    if (!checkAll(sigil.conditions, c.caster, c))
-        return CastResult.Suppressed("spell conditions not met")
     return runFrom(sigil, 0, c)
   }
 
@@ -209,28 +204,23 @@ object SigilRuntime {
             val base = manaPerTarget(effect, ctx)
             for (entity in entities) {
               if (ctx.caster.isDeadOrDying) break
-              if (checkAll(effect.conditions, entity, ctx)) {
-                if (!chargeMetered(base * MagicResist.entity(entity, ctx.caster), ctx)) break
-                applyEffect(effect, entity, ctx)
-              }
+              if (!chargeMetered(base * MagicResist.entity(entity, ctx.caster), ctx)) break
+              applyEffect(effect, entity, ctx)
             }
             true
           }
         } else {
           // Position-targeted effect: slot 0 is a single VEC3, or a LIST_VEC3 (a `cube` generator)
-          // mapped over each block position. Conditions resolve once against the caster; a ZERO
-          // position is the ray-miss sentinel and is skipped (so a list acts on its valid elements).
-          if (!checkAll(effect.conditions, ctx.caster, ctx)) false
-          else {
-            val positions = resolvePositions(effect.target, ctx)
-            val base = manaPerTarget(effect, ctx)
-            for (pos in positions) {
-              if (ctx.caster.isDeadOrDying) break
-              if (!chargeMetered(base * blockResist(effect, ctx, pos), ctx)) break
-              applyBlockEffect(effect, pos, ctx)
-            }
-            positions.isNotEmpty()
+          // mapped over each block position. A ZERO position is the ray-miss sentinel and is skipped
+          // (so a list acts on its valid elements).
+          val positions = resolvePositions(effect.target, ctx)
+          val base = manaPerTarget(effect, ctx)
+          for (pos in positions) {
+            if (ctx.caster.isDeadOrDying) break
+            if (!chargeMetered(base * blockResist(effect, ctx, pos), ctx)) break
+            applyBlockEffect(effect, pos, ctx)
           }
+          positions.isNotEmpty()
         }
       } catch (_: SkipEffect) {
         // A `continue` in this effect's target/args fired: abandon the effect (mana already spent).
@@ -245,24 +235,22 @@ object SigilRuntime {
           .filter { it != Vec3.ZERO }
 
   // ── Stagger (time-spreading) ───────────────────────────────────────────────
-  // Snapshots a body effect's resolved targets (and their conditions) at cast order, returning one
-  // thunk per surviving element — each applies the effect to that single target. Magnitude args stay
-  // live (evaluated when the thunk fires); only the target/condition *set* is frozen here. A whole-set
-  // `continue` (e.g. a skipped target expr) yields no elements, mirroring applyStep's abandon.
+  // Snapshots a body effect's resolved targets at cast order, returning one thunk per element — each
+  // applies the effect to that single target. Magnitude args stay live (evaluated when the thunk fires);
+  // only the target *set* is frozen here. A whole-set `continue` (e.g. a skipped target expr) yields no
+  // elements, mirroring applyStep's abandon.
   private fun staggerThunks(effect: CompiledEffect, ctx: SpellContext): List<() -> Unit> =
       try {
         val t = effect.target.type
         if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY)
-            evalEntities(effect.target, ctx)
-                .filter { checkAll(effect.conditions, it, ctx) }
-                .map { entity ->
-                  val resist = MagicResist.entity(entity, ctx.caster)
-                  val thunk: () -> Unit = {
-                    meteredFire(effect, ctx, resist) { applyEffect(effect, entity, ctx) }
-                  }
-                  thunk
-                }
-        else if (checkAll(effect.conditions, ctx.caster, ctx))
+            evalEntities(effect.target, ctx).map { entity ->
+              val resist = MagicResist.entity(entity, ctx.caster)
+              val thunk: () -> Unit = {
+                meteredFire(effect, ctx, resist) { applyEffect(effect, entity, ctx) }
+              }
+              thunk
+            }
+        else
             resolvePositions(effect.target, ctx).map { pos ->
               val resist = blockResist(effect, ctx, pos)
               val thunk: () -> Unit = {
@@ -270,7 +258,6 @@ object SigilRuntime {
               }
               thunk
             }
-        else emptyList()
       } catch (_: SkipEffect) {
         emptyList()
       }
@@ -448,28 +435,6 @@ object SigilRuntime {
     ctx.listBudget[0] = remaining - out.size
     return out
   }
-
-  // ── Conditions ───────────────────────────────────────────────────────────
-
-  private fun checkAll(conds: List<CompiledCondition>, entity: LivingEntity, ctx: SpellContext) =
-      conds.all { checkCondition(it, entity, ctx) }
-
-  private fun checkCondition(
-      cond: CompiledCondition,
-      entity: LivingEntity,
-      ctx: SpellContext,
-  ): Boolean =
-      when (cond.glyph.id) {
-        "lethe:if_night" -> ctx.level.getOverworldClockTime() % 24000L >= 13000L
-        "lethe:if_low_health" -> {
-          val t = cond.threshold?.let { evalNumber(it, ctx) } ?: 0.0
-          val threshold = if (t > 0) t.toFloat() else entity.maxHealth * 0.5f
-          entity.health < threshold
-        }
-        "lethe:if_sneaking" -> ctx.caster.isCrouching
-        "lethe:if_enemy" -> entity is Monster
-        else -> true
-      }
 
   // ── Effects ──────────────────────────────────────────────────────────────
 

@@ -5,8 +5,6 @@ enum class GlyphReturnKind {
   SCOPE,
   /** A side-effectful action; no value returned (EFFECT glyphs). */
   VOID,
-  /** A boolean gate (CONDITION glyphs). */
-  GATE,
   /** A numeric value (TECHNICAL value glyphs: constants, math). */
   SCALAR,
   /** Marks that the sigil should be stored on an item rather than cast (embedding meta-glyph). */

@@ -122,10 +122,6 @@ private fun buildRoot(root: RootNode, low: Low): SigilNode {
       SigilNode(effect.id, effect.inputs.map { buildSlot(it, low) }, id = effect.stableId.idOrNull())
           .from(low.trace, EditorOrigin.OfEffect(effect))
 
-  // Root-only Type-1 spell conditions (arity-0 gates).
-  for (condition in root.spellConditions) children +=
-      SigilNode(condition).from(low.trace, EditorOrigin.OfRoot)
-
   val spellNode = SigilNode(SPELL_ID, children, id = root.stableId.idOrNull()).from(low.trace, EditorOrigin.OfRoot)
 
   val embed = root.embed ?: return spellNode

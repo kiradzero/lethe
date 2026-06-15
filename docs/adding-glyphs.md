@@ -30,18 +30,19 @@ below as it needs. A pure additive glyph touches 3 files; one that introduces a 
 - **`id`** = `id("effect_foo")` → `"lethe:effect_foo"`. Naming is a **convention only**
   (`effect_`/`get_`/`block_`/`player_`/`entity_`, `get` before `entity_`) — it does not
   drive behaviour, but keep it consistent.
-- **`type`** — `EFFECT` (counts toward ξ base weight), `CONDITION` (selectivity discount),
-  `TECHNICAL` (ξ 0: values, accessors, numbers, meta).
+- **`type`** — `EFFECT` (root inner ring action) or `TECHNICAL` (values, accessors, numbers, meta).
+  (There is no `CONDITION` type — `if_else` is `TECHNICAL`/`VALUE`.)
 - **`role`** — where it may be placed: `EFFECT` (root inner ring), `VALUE` (fills a slot),
-  `SPELL_CONDITION` (root gate), `META` (root gap embed/activation).
+  `META` (root gap embed/activation).
 - **`returns`** — the `ValueType` the node yields (authoritative typing for slots).
 - **`inputs`** — ordered `InputSlot(type, label)` list; the editor **auto-sprouts** one
   empty child per slot. **Order is the argument source of truth** (drag never reorders).
   For an `EFFECT`, slot 0 is conventionally the `ENTITY` `target` (see the example caveat).
+  An accessor declares a normal `ENTITY` input (the entity it reads) — there is no `subject` concept.
 - **`commutative`** — false + >1 input → the editor shows ordinal pips.
-- **`subject`** — true → the node grows its own subject triangle (accessors: the entity read from).
 - **`mana`** — `ManaCost.Const/Linear/Power` evaluated at the glyph's magnitude; μ sums it.
-- **`xi`** — the ξ parameter (base weight / selectivity); `0.0` for technical glyphs.
+
+ξ is purely structural (node count + depth), so a glyph carries **no** per-glyph weight field.
 
 ### Forms
 

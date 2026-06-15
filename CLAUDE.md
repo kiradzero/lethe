@@ -64,8 +64,11 @@ server-authoritative; the editor submits via C2S and the server re-compiles + re
 
 - `SigilParser.Result` must be a direct nested class, NOT companion-nested — Kotlin can't resolve
   companion-nested types in `is` checks.
-- **Type-1 gates are frozen** (root/per-effect CONDITION glyphs) and may be removed — don't build
-  on them; conditions = Type-2 `if_else`.
+- **There is no "Type-N condition" taxonomy.** The only conditional is the **`if_else`** node (its
+  `ConditionNode` circle folds a comparator + operands to `(op A B)`). The old root/per-effect gate
+  glyphs (`if_night`/…) and everything they implied — `GlyphType.CONDITION`, `GlyphRole.SPELL_CONDITION`,
+  `CompiledCondition`, the ξ `selectivity()` discount, `GlyphDef.xi` — were obliterated. `if_else` is
+  pure control flow with **no ξ effect** (ξ is purely structural); its nodes count like any other.
 - Editor **placement is stroke-drawing only**; the still-formless glyphs (`get_entity_health`,
   `get_entity_max_health`) are currently **unplaceable** until forms are authored.
 - Book/editor text: every `Component` needs `.withoutShadow()`; `g.text()` doesn't work in

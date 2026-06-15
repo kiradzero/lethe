@@ -77,10 +77,6 @@ sealed class CompileError {
     override fun toString() = "a technical glyph cannot be the sigil root"
   }
 
-  object ConditionAtRoot : CompileError() {
-    override fun toString() = "a condition glyph cannot be the sigil root"
-  }
-
   object EffectAtRoot : CompileError() {
     override fun toString() = "an effect glyph cannot be the sigil root — wrap it in a target"
   }

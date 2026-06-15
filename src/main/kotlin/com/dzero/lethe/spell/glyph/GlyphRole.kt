@@ -9,8 +9,6 @@ enum class GlyphRole {
   EFFECT,
   /** Fills a sprouted child slot; returns a value (the spec's "head"). */
   VALUE,
-  /** Root-only zero-input gate placed in the spell-conditions ring; feeds ξ selectivity. */
-  SPELL_CONDITION,
   /** Root gap: the embedding meta-glyph and the activation glyph. */
   META,
 }

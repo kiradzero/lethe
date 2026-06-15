@@ -84,7 +84,6 @@ object SigilCompiler {
     if (def.id != nid("spell")) {
       diag.report(
           when (def.type) {
-            GlyphType.CONDITION -> CompileError.ConditionAtRoot
             GlyphType.EFFECT -> CompileError.EffectAtRoot
             GlyphType.TECHNICAL -> CompileError.TechnicalAtRoot
           })
@@ -94,12 +93,10 @@ object SigilCompiler {
   }
 
   // ── Spell (root) ────────────────────────────────────────────────────────────
-  // Children are EFFECT glyphs (the ordered list) and root-only CONDITION gates. A spell with no
-  // effects is invalid.
+  // Children are EFFECT glyphs (the ordered list). A spell with no effects is invalid.
 
   private fun compileSpell(node: SigilNode, diag: Diag): CompiledSigil? {
     val steps = mutableListOf<Step>()
-    val conditions = mutableListOf<CompiledCondition>()
     var ok = true
 
     for (child in node.args) diag.at(child) {
@@ -143,8 +140,6 @@ object SigilCompiler {
             compileEffect(child, cd, diag)?.let { (effect, period) ->
               steps += if (period != null) Step.Stagger(effect, period) else Step.Effect(effect)
             } ?: run { ok = false }
-        GlyphType.CONDITION ->
-            compileCondition(child, cd, diag)?.let { conditions += it } ?: run { ok = false }
         GlyphType.TECHNICAL -> {
           diag.report(CompileError.UnexpectedChildType(node.glyph, child.glyph, cd.type))
           ok = false
@@ -159,7 +154,7 @@ object SigilCompiler {
       ok = false
     }
     // Every label occurrence compiled above into one Expr.Gambit; carry the accumulated table along.
-    return if (ok) CompiledSigil(steps, conditions, diag.gambits.bindings.toMap()) else null
+    return if (ok) CompiledSigil(steps, diag.gambits.bindings.toMap()) else null
   }
 
   // ── Delay (timer) ──────────────────────────────────────────────────────────
@@ -207,12 +202,6 @@ object SigilCompiler {
           diag.at(child) { compileEffect(child, cd, diag, allowStagger = false) }?.let {
             if (body == null) body = it.effect
           } ?: run { ok = false }
-        }
-        GlyphType.CONDITION -> {
-          diag.at(child) {
-            diag.report(CompileError.UnexpectedChildType(node.glyph, child.glyph, cd.type))
-          }
-          ok = false
         }
         // A value child (number/accessor/…) for the period slot; a misplaced technical step gets a
         // "not a value expression" error downstream in compileInputs.
@@ -301,8 +290,7 @@ object SigilCompiler {
   }
 
   // ── Effect ───────────────────────────────────────────────────────────────
-  // Input slot 0 is the ENTITY target; the rest are the effect's value args. CONDITION children
-  // are per-effect gates.
+  // Input slot 0 is the ENTITY target; the rest are the effect's value args.
 
   /** One compiled effect child plus, when its iterable slot held a `stagger(values, period)` node,
    * the lifted period — the nested surface form of [Step.Stagger] (stability-system G2). */
@@ -314,28 +302,18 @@ object SigilCompiler {
       diag: Diag,
       allowStagger: Boolean = true,
   ): EffectStep? {
-    val conditions = mutableListOf<CompiledCondition>()
     val values = mutableListOf<SigilNode>()
     var ok = true
 
     for (child in node.args) {
-      if (child.glyph == SigilNode.HOLE) {
-        values += child
-        continue
-      } // empty value slot → typed in compileInputs
-      if (child.glyph == SigilNode.GAMBIT) {
-        values += child
-        continue
-      } // a gambit reference is always a value slot → resolved in compileInputs/compileExpr
-      val cd = diag.at(child) { lookup(child.glyph, diag) }
-      if (cd == null) {
-        ok = false
-        continue
+      // Every child is a value (empty slot, gambit ref, or a real value glyph) — typed in compileInputs.
+      if (child.glyph != SigilNode.HOLE && child.glyph != SigilNode.GAMBIT) {
+        if (diag.at(child) { lookup(child.glyph, diag) } == null) {
+          ok = false
+          continue
+        }
       }
-      if (cd.type == GlyphType.CONDITION)
-          diag.at(child) { compileCondition(child, cd, diag) }?.let { conditions += it }
-              ?: run { ok = false }
-      else values += child
+      values += child
     }
 
     // The nested stagger form (G2 lift): `stagger(values, period)` drawn into an *iterable* slot
@@ -364,15 +342,7 @@ object SigilCompiler {
     val inputs = compileInputs(def, values, diag)
     if (inputs == null) return null
     val target = inputs.firstOrNull() ?: return null // slot 0 is always the target by metadata
-    return if (ok) EffectStep(CompiledEffect(def, target, inputs.drop(1), conditions), period)
-    else null
-  }
-
-  // ── Condition ────────────────────────────────────────────────────────────
-
-  private fun compileCondition(node: SigilNode, def: GlyphDef, diag: Diag): CompiledCondition? {
-    val args = compileInputs(def, node.args, diag) ?: return null
-    return CompiledCondition(def, args.getOrNull(0))
+    return if (ok) EffectStep(CompiledEffect(def, target, inputs.drop(1)), period) else null
   }
 
   // ── Input slots → typed exprs ─────────────────────────────────────────────

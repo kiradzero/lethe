@@ -3,7 +3,7 @@ package com.dzero.lethe.spell.editor
 import com.dzero.lethe.spell.glyph.ValueType
 
 /**
- * The condition container of an `if_else` (Type-2). Topology: the `if_else` node has exactly one child
+ * The condition container of an `if_else`. Topology: the `if_else` node has exactly one child
  * — this [ConditionNode] — and the two branch slots [thenSlot]/[elseSlot] hang off *it* (not off the
  * `if_else` glyph). So a branch fans out from the decision point.
  *

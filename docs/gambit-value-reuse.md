@@ -98,7 +98,7 @@ Read `SigilRuntime`, `Expr`, `CompiledSigil`, `SpellContext`, `EditorModel`.
 
    ```kotlin
    data class CompiledSigil(
-       val steps: List<Step>, val conditions: List<CompiledCondition>,
+       val steps: List<Step>,
        val bindings: Map<BindingId, Expr>,   // the shared subtrees
    )
    data class Expr.Gambit(val id: BindingId, override val type: ValueType) : Expr()

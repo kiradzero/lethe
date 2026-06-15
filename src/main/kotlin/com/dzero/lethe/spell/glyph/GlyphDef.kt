@@ -1,13 +1,8 @@
 package com.dzero.lethe.spell.glyph
 
 /**
- * Declares a glyph in the Lethe language.
- *
- * [xi] is the primary ξ-formula parameter for this glyph (M2 interprets it per [type]):
- * - EFFECT → base weight base_e
- * - TARGET → breadth multiplier breadth(target)
- * - CONDITION → selectivity sel_c (discount factor)
- * - TECHNICAL → always 0.0
+ * Declares a glyph in the Lethe language. ξ is purely structural (node count + depth), so a glyph
+ * carries no per-glyph weight.
  *
  * Editor metadata (M5, drives sprouting + live type checking):
  * - [role] where the glyph may be placed and how it behaves when dropped.
@@ -24,7 +19,6 @@ data class GlyphDef(
     val type: GlyphType,
     val role: GlyphRole,
     val returns: ValueType,
-    val xi: Double,
     val inputs: List<InputSlot> = emptyList(),
     val commutative: Boolean = false,
     val returnKind: GlyphReturnKind? = null,

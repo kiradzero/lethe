@@ -5,21 +5,15 @@ import com.dzero.lethe.spell.glyph.GlyphDef
 /** Stable identifier for a shared sub-expression (Gambit binding) within one [CompiledSigil]. */
 @JvmInline value class BindingId(val raw: Int)
 
-data class CompiledCondition(
-    val glyph: GlyphDef,
-    val threshold: Expr? = null,
-)
-
 /**
  * One effect application. [target] is an [ValueType.ENTITY][com.dzero.lethe.spell.glyph.ValueType]
  * expression (the first input slot) resolving the entities this effect acts on; [args] are the
- * remaining typed inputs (magnitude, destination, …); [conditions] gate it per resolved entity.
+ * remaining typed inputs (magnitude, destination, …).
  */
 data class CompiledEffect(
     val glyph: GlyphDef,
     val target: Expr,
     val args: List<Expr> = emptyList(),
-    val conditions: List<CompiledCondition> = emptyList(),
 )
 
 /**
@@ -59,11 +53,10 @@ sealed interface Step {
 
 /**
  * A compiled spell: an ordered, non-empty list of [steps] (the root inner ring — effects interleaved
- * with delays) plus root-level [conditions] (Type-1 gates) checked once before any effect applies.
+ * with delays).
  */
 data class CompiledSigil(
     val steps: List<Step>,
-    val conditions: List<CompiledCondition> = emptyList(),
     /** Shared sub-expressions reused via [Expr.Gambit]; evaluated once per cast (memoized). */
     val bindings: Map<BindingId, Expr> = emptyMap(),
 ) {
@@ -83,8 +76,6 @@ data class CompiledSigil(
 
   fun describe(): String =
       buildString {
-            if (conditions.isNotEmpty())
-                appendLine("conditions: ${conditions.joinToString { it.glyph.id }}")
             if (bindings.isNotEmpty())
                 appendLine("bindings: ${bindings.entries.joinToString { "#${it.key.raw}=${it.value.describe()}" }}")
             for (step in steps) when (step) {
@@ -95,16 +86,12 @@ data class CompiledSigil(
                 val e = step.body
                 append("stagger every ${step.period.describe()}: ${e.glyph.id} @ ${e.target.describe()}")
                 if (e.args.isNotEmpty()) append(" (${e.args.joinToString { it.describe() }})")
-                if (e.conditions.isNotEmpty())
-                    append(" | if: ${e.conditions.joinToString { it.glyph.id }}")
                 appendLine()
               }
               is Step.Effect -> {
                 val e = step.effect
                 append("effect: ${e.glyph.id} @ ${e.target.describe()}")
                 if (e.args.isNotEmpty()) append(" (${e.args.joinToString { it.describe() }})")
-                if (e.conditions.isNotEmpty())
-                    append(" | if: ${e.conditions.joinToString { it.glyph.id }}")
                 appendLine()
               }
             }
