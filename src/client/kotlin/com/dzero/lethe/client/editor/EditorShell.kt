@@ -1,15 +1,21 @@
 package com.dzero.lethe.client.editor
 
+import com.dzero.lethe.item.ModDataComponents
+import com.dzero.lethe.item.RunicTabletItem
 import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.EditorDiagnostics
+import com.dzero.lethe.spell.editor.EditorReconstructor
 import com.dzero.lethe.spell.editor.GambitNode
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
+import com.dzero.lethe.spell.editor.clearIds
 import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.validate
+import com.dzero.lethe.spell.ir.SigilNode
+import net.minecraft.world.InteractionHand
 import com.dzero.lethe.spell.glyph.GlyphDef
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphReturnKind
@@ -87,7 +93,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   private var ambient = Ambient.CALM
 
   // Glyph-stroke capture (T3.2c/T3.3) — see [StrokeCapture].
-  private val strokeCapture = StrokeCapture(camera, ::place, ::revalidate, ::isDigitGlyph)
+  private val strokeCapture = StrokeCapture(camera, ::place, ::revalidate, ::isDigitGlyph, ::heldRecordedSubtree)
 
   private var lastT = -1f // previous frame's wall-clock seconds, for dt (S2)
   private val AUTO_RECENTER = true // idea 2: glide the camera to frame a freshly-sprouted working area
@@ -477,9 +483,33 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   }
 
   /** Apply a recognized stroke: gate by role, call the matching model mutator; returns the placed glyph. */
+  /** The subtree recorded on the held Runic Tablet (off-hand first, then main), or null if none/blank. */
+  private fun heldRecordedSubtree(): SigilNode? {
+    val player = Minecraft.getInstance().player ?: return null
+    for (hand in listOf(InteractionHand.OFF_HAND, InteractionHand.MAIN_HAND)) {
+      val stack = player.getItemInHand(hand)
+      if (stack.item is RunicTabletItem) stack.get(ModDataComponents.RECORDED_SUBTREE)?.let { return it }
+    }
+    return null
+  }
+
   private fun place(target: DropTarget, def: GlyphDef): GlyphInstance? {
     if (def.role !in target.acceptedRoles) return null
     if (def.id == GlyphRegistry.GAMBIT.id && target !is DropTarget.ValueSlot) return null
+    // read_runic_tablet is replaced in place by the held tablet's recorded subtree — it never becomes a
+    // node. Reconstruct, clear ids (the host renumbers on commit), and splice into the value slot.
+    if (def.id == GlyphRegistry.READ_RUNIC_TABLET.id) {
+      if (target !is DropTarget.ValueSlot) return null
+      val subtree = heldRecordedSubtree() ?: return null
+      val node = EditorReconstructor.reconstruct(subtree).also { clearIds(it) }
+      val ghost = layout.ghostPos(target.slot)
+      target.slot.child = node
+      if (ghost != null) layout.seedAt(node, ghost.x, ghost.y)
+      layout.refresh()
+      val p = layout.pos(node)
+      recenter(p.x, p.y, node.head?.inputs ?: emptyList())
+      return node.head
+    }
     return when (target) {
       is DropTarget.EffectRing -> {
         target.root.addEffect(def.id)

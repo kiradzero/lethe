@@ -8,6 +8,7 @@ import com.dzero.lethe.spell.glyph.GlyphDef
 import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.glyph.GlyphRegistry
+import com.dzero.lethe.spell.ir.SigilNode
 import kotlin.math.roundToInt
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.TextAlignment
@@ -31,6 +32,7 @@ class StrokeCapture(
     private val place: (DropTarget, GlyphDef) -> GlyphInstance?,
     private val revalidate: () -> Unit,
     private val isDigit: (String) -> Boolean,
+    private val readSubtree: () -> SigilNode?,
 ) {
   private val log = LoggerFactory.getLogger("LetheGlyphForm")
 
@@ -84,11 +86,16 @@ class StrokeCapture(
               "${shortId(def.id)} isn't a digit" to FB_ROLE
           def.id == GlyphRegistry.GAMBIT.id && target !is DropTarget.ValueSlot ->
               "gambit only fills a value slot" to FB_ROLE
+          def.id == GlyphRegistry.READ_RUNIC_TABLET.id && target !is DropTarget.ValueSlot ->
+              "tablet fills a value slot" to FB_ROLE
+          def.id == GlyphRegistry.READ_RUNIC_TABLET.id && readSubtree() == null ->
+              "no recorded tablet" to FB_MISS
           else -> {
             val placed = place(target, def)
             revalidate()
             placed?.let { EditorRenderer.flyIn(it, from.x, from.y) }
-            "+${shortId(def.id)}" to FB_OK
+            val label = if (def.id == GlyphRegistry.READ_RUNIC_TABLET.id) "recorded subtree" else shortId(def.id)
+            "+$label" to FB_OK
           }
         }
     feedback = Feedback(text, rgb, anchor.first, anchor.second, System.currentTimeMillis() + FEEDBACK_MS)

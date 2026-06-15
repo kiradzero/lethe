@@ -283,6 +283,20 @@ object GlyphRegistry {
               description = "Records the drawn subtree onto a held Runic Tablet (costs mana; φ limits size)",
           )
       )
+  // Editor-only paste glyph: drawn into a value slot, it is replaced in place by the subtree recorded on
+  // the held Runic Tablet (off-hand first, then main) — it never enters the IR. role VALUE / returns ANY
+  // so it fits any value slot; the spliced subtree's real type is checked after it expands.
+  val READ_RUNIC_TABLET =
+      register(
+          GlyphDef(
+              id = id("read_runic_tablet"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.ANY,
+              xi = 0.0,
+              description = "Pastes the subtree recorded on a held Runic Tablet into this slot",
+          )
+      )
   // Spreads an effect's resolved targets over time: the target set is snapshotted at cast order and
   // one element fires every `period` ticks (blocking — later steps resume after the last element).
   // Surface form (G2 lift): a VALUE node drawn into an effect's *iterable* slot, wrapping the list —
