@@ -69,11 +69,6 @@ dependencies {
   implementation("net.silkmc:silk-igui:${providers.gradleProperty("silk_version").get()}")
   implementation("net.silkmc:silk-network:${providers.gradleProperty("silk_version").get()}")
   implementation("net.silkmc:silk-persistence:${providers.gradleProperty("silk_version").get()}")
-  implementation("io.wispforest:owo-lib:${providers.gradleProperty("owo_version").get()}")
-  kapt("io.wispforest:owo-lib:${providers.gradleProperty("owo_version").get()}") // for owo-config
-  // include this if you don't want force your users to install owo
-  // sentinel will warn them and give the option to download it automatically
-  include("io.wispforest:owo-sentinel:${providers.gradleProperty("owo_version").get()}")
 }
 
 tasks.processResources {

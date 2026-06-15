@@ -45,7 +45,6 @@
     "java": ">=25",
     "fabric-api": "*",
     "fabric-language-kotlin": "*",
-    "silk-core": ">=1.11.6",
-    "owo-lib": ">=0.13.0"
+    "silk-core": ">=1.11.6"
   }
 }
