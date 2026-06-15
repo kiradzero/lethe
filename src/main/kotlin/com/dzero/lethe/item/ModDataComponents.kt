@@ -2,6 +2,7 @@ package com.dzero.lethe.item
 
 import com.dzero.lethe.Lethe
 import com.dzero.lethe.spell.ir.Sigil
+import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.library.SpellbookContent
 import net.minecraft.core.Registry
 import net.minecraft.core.component.DataComponentType
@@ -27,6 +28,17 @@ object ModDataComponents {
       register(
           "spellbook",
           DataComponentType.builder<SpellbookContent>().persistent(SpellbookContent.CODEC).build(),
+      )
+
+  /** The subtree recorded on a Runic Tablet (absent = blank). Network-synchronized so the editor's
+   *  read_runic_tablet can bake the held tablet's subtree client-side. Written by write_runic_tablet. */
+  val RECORDED_SUBTREE: DataComponentType<SigilNode> =
+      register(
+          "recorded_subtree",
+          DataComponentType.builder<SigilNode>()
+              .persistent(SigilNode.CODEC)
+              .networkSynchronized(ByteBufCodecs.fromCodec(SigilNode.CODEC))
+              .build(),
       )
 
   fun initialize() {

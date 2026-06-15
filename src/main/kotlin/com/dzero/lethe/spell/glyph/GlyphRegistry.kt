@@ -268,6 +268,21 @@ object GlyphRegistry {
               description = "Computes a value and does nothing — an anchor to reuse (gambit) it",
           )
       )
+  // Records its value-subtree child onto the held Runic Tablet (off-hand first, then main). Like
+  // no_effect it is a target-less inner-ring step (compiles to a held value); the actual write is a
+  // submit-time directive (SpellSubmission), gated by severe mana and a φ/drift roll on the subtree's ξ.
+  val WRITE_RUNIC_TABLET =
+      register(
+          GlyphDef(
+              id = id("write_runic_tablet"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              xi = 0.0,
+              inputs = listOf(InputSlot(ValueType.ANY, "subtree")),
+              description = "Records the drawn subtree onto a held Runic Tablet (costs mana; φ limits size)",
+          )
+      )
   // Spreads an effect's resolved targets over time: the target set is snapshotted at cast order and
   // one element fires every `period` ticks (blocking — later steps resume after the last element).
   // Surface form (G2 lift): a VALUE node drawn into an effect's *iterable* slot, wrapping the list —

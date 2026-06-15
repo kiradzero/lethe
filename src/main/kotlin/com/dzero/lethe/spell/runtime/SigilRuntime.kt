@@ -83,6 +83,7 @@ object SigilRuntime {
       when (val step = sigil.steps[i]) {
         is Step.Effect -> if (applyStep(step.effect, ctx)) anyTarget = true
         is Step.Hold -> forceValue(step.value, ctx) // evaluate (memoize/snapshot), apply nothing
+        is Step.Record -> {} // write happened at submission; never reached (submit short-circuits)
         is Step.Stagger -> {
           // Snapshot the body's targets. With >1 element AND a positive period, spread them one per
           // period (blocking the rest of the spell until drained) and meter each element amortised over

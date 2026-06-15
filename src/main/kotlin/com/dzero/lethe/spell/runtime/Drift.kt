@@ -80,6 +80,8 @@ object Drift {
                   is Step.Delay -> step
                   // A held value is a snapshot source; drift leaves it as-is (v1).
                   is Step.Hold -> step
+                  // A record directive never reaches the runtime (submit short-circuits); leave as-is.
+                  is Step.Record -> step
                   // A staggered body drifts like any effect; the period is timing, left untouched.
                   is Step.Stagger -> step.copy(body = scaleEffect(step.body, factor))
                   is Step.Effect -> Step.Effect(scaleEffect(step.effect, factor))

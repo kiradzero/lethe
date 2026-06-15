@@ -138,6 +138,8 @@ object SpellMetrics {
     }
     // The no_effect anchor glyph is free, but its held value is a real computation — count it.
     for (step in sigil.steps) if (step is Step.Hold) walkXi(step.value, 1, sigil.bindings, acc)
+    // A record directive's subtree counts like a held value — its ξ is what the editor HUD shows.
+    for (step in sigil.steps) if (step is Step.Record) walkXi(step.value, 1, sigil.bindings, acc)
     // A stagger wrapper is a drawn node (its body already counts via `effects`); its period too.
     for (step in sigil.steps) if (step is Step.Stagger) {
       acc.w++
@@ -219,6 +221,7 @@ object SpellMetrics {
       effect.args.forEach { walk(it) }
     }
     for (step in sigil.steps) if (step is Step.Hold) walk(step.value)
+    for (step in sigil.steps) if (step is Step.Record) walk(step.value)
     // The stagger wrapper itself is free (default Const(0)); its period expr prices its glyphs.
     for (step in sigil.steps) if (step is Step.Stagger) walk(step.period)
     for (c in sigil.conditions + sigil.effects.flatMap { it.conditions }) {

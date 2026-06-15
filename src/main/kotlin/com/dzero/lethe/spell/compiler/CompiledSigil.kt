@@ -47,6 +47,14 @@ sealed interface Step {
    * has fired (the delay-window discount of §2). A non-list body collapses to a single emission.
    */
   data class Stagger(val body: CompiledEffect, val period: Expr) : Step
+
+  /**
+   * The `write_runic_tablet` directive: records [value]'s subtree onto a held Runic Tablet. The write
+   * itself is performed at submission (where the raw [com.dzero.lethe.spell.ir.SigilNode] is available)
+   * and short-circuits the cast, so this step never reaches the runtime; it exists so the spell compiles
+   * (counts as a "real" step) and so its subtree's ξ/μ show in the editor HUD.
+   */
+  data class Record(val value: Expr) : Step
 }
 
 /**
@@ -68,7 +76,8 @@ data class CompiledSigil(
             is Step.Effect -> it.effect
             is Step.Stagger -> it.body
             is Step.Delay,
-            is Step.Hold -> null
+            is Step.Hold,
+            is Step.Record -> null
           }
         }
 
@@ -81,6 +90,7 @@ data class CompiledSigil(
             for (step in steps) when (step) {
               is Step.Delay -> appendLine("delay: ${step.ticks.describe()} ticks")
               is Step.Hold -> appendLine("hold: ${step.value.describe()}")
+              is Step.Record -> appendLine("record: ${step.value.describe()}")
               is Step.Stagger -> {
                 val e = step.body
                 append("stagger every ${step.period.describe()}: ${e.glyph.id} @ ${e.target.describe()}")

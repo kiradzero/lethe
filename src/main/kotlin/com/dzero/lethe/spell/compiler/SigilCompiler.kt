@@ -125,6 +125,13 @@ object SigilCompiler {
         compileNoEffect(child, cd, diag)?.let { steps += it } ?: run { ok = false }
         return@at
       }
+      // write_runic_tablet has the same shape (one held value-subtree, no target) but compiles to a
+      // Step.Record so it counts as a real step (a record-only spell is valid); the write is a
+      // submit-time directive (SpellSubmission), never reaching the runtime.
+      if (cd.id == nid("write_runic_tablet")) {
+        compileInputs(cd, child.args, diag)?.firstOrNull()?.let { steps += Step.Record(it) } ?: run { ok = false }
+        return@at
+      }
       // stagger wraps a child effect plus a period value — a mixed child set neither the effect nor
       // value dispatch handles, so (like timer) it is special-cased ahead of the type dispatch.
       if (cd.id == nid("stagger")) {
@@ -147,7 +154,7 @@ object SigilCompiler {
 
     // A spell needs at least one real effect; a body of only delays (or empty) is meaningless. A
     // stagger carries an effect body, so it counts.
-    if (steps.none { it is Step.Effect || it is Step.Stagger }) {
+    if (steps.none { it is Step.Effect || it is Step.Stagger || it is Step.Record }) {
       diag.report(CompileError.NoEffect)
       ok = false
     }
