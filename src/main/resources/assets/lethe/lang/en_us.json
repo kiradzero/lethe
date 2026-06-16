@@ -6,5 +6,17 @@
   "subtitles.lethe.add_segment": "Sigil resonates",
   "key.lethe.custom_category": "Lethe",
   "key.lethe.open_sigil_editor": "Open Sigil Editor (debug)",
-  "key.lethe.open_macro_editor": "Open Macro Editor (debug)"
+  "key.lethe.open_macro_editor": "Open Macro Editor (debug)",
+
+  "lethe.midnightconfig.title": "Lethe",
+  "lethe.midnightconfig.category.client": "Client",
+  "lethe.midnightconfig.category.limits": "Limits",
+  "lethe.midnightconfig.category.storage": "Storage",
+  "lethe.midnightconfig.category.costs": "Costs",
+  "lethe.midnightconfig.easterEggEnabled": "Editor easter egg",
+  "lethe.midnightconfig.easterEggEnabled.tooltip": "Rare chance that drawing a glyph plays a hidden melody instead of the generative tones.",
+  "lethe.midnightconfig.easterEggProbability": "Easter egg chance",
+  "lethe.midnightconfig.easterEggProbability.tooltip": "Per-stroke probability the melody easter egg arms (0 = never, 1 = always).",
+  "lethe.midnightconfig.editorSoundVolume": "Editor sound volume",
+  "lethe.midnightconfig.editorSoundVolume.tooltip": "Volume multiplier for the spell editor's per-snap tones (0 = mute, 2 = double)."
 }

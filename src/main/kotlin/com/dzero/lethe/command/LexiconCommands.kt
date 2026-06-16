@@ -26,6 +26,7 @@ object LexiconCommands {
       }
       literal("reset") { runs { reset(source) } }
       literal("lexicon") { runs { list(source) } }
+      ConfigCommands.attach(this)
       DevCommands.attach(this)
     }
   }

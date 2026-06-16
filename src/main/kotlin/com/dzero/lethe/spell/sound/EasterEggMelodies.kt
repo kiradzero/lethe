@@ -1,5 +1,6 @@
 package com.dzero.lethe.spell.sound
 
+import com.dzero.lethe.config.LetheTunables
 import kotlin.random.Random
 
 /**
@@ -14,8 +15,8 @@ import kotlin.random.Random
  * 1.0 to sit mid-range.
  */
 object EasterEggMelodies {
-  /** Per-stroke chance the easter egg arms on [StrokePad.begin]. */
-  const val PROBABILITY = 0.025
+  /** Per-stroke chance the easter egg arms on [StrokePad.begin] (config-backed, [LetheTunables]). */
+  val PROBABILITY get() = LetheTunables.easterEggProbability
 
   /** Letter → semitone within an octave (C = 0). Accidentals applied in [semitone]. */
   private val LETTER = mapOf('C' to 0, 'D' to 2, 'E' to 4, 'F' to 5, 'G' to 7, 'A' to 9, 'B' to 11)
@@ -73,7 +74,9 @@ object EasterEggMelodies {
           ),
       )
 
-  /** Roll [PROBABILITY]; on a hit return a random melody to arm, else null. */
+  /** Roll [PROBABILITY] (when enabled); on a hit return a random melody to arm, else null. */
   fun pick(rng: Random): FloatArray? =
-      if (MELODIES.isNotEmpty() && rng.nextDouble() < PROBABILITY) MELODIES.random(rng) else null
+      if (LetheTunables.easterEggEnabled && MELODIES.isNotEmpty() && rng.nextDouble() < PROBABILITY)
+          MELODIES.random(rng)
+      else null
 }

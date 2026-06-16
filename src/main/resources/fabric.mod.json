@@ -45,6 +45,7 @@
     "java": ">=25",
     "fabric-api": "*",
     "fabric-language-kotlin": "*",
-    "silk-core": ">=1.11.6"
+    "silk-core": ">=1.11.6",
+    "midnightlib": ">=1.9"
   }
 }

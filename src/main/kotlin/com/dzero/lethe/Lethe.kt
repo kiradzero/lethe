@@ -2,6 +2,7 @@ package com.dzero.lethe
 
 import com.dzero.lethe.command.LexiconCommands
 import com.dzero.lethe.command.SpellCommands
+import com.dzero.lethe.config.LetheConfig
 import com.dzero.lethe.item.ModDataComponents
 import com.dzero.lethe.item.ModItems
 import com.dzero.lethe.net.LethePackets
@@ -15,6 +16,7 @@ object Lethe : ModInitializer {
   const val MOD_ID = "lethe"
 
   override fun onInitialize() {
+    LetheConfig.register() // load config + mirror into LetheTunables before anything reads a tunable
     ModDataComponents.initialize()
     ModItems.initialize()
     ModAttributes.initialize()

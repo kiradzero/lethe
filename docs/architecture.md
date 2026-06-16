@@ -131,7 +131,36 @@ sink (player chat), so a post-delay overdraw is reported honestly. This hook + p
   capped fifth-register (contained glyphs low, long strokes plateau), `rootShift` key-drift per
   stroke. `ModSounds` registers `ADD_SEGMENT` (baked `add_segment.ogg`); `SpellEditorScreen` plays
   it via `forUI` (local, non-positional) on each snap + start tonic + soft undo tone,
-  volume-humanized.
+  volume-humanized. Easter egg: `EasterEggMelodies` (pure, `EasterEggMelodiesTest`) — low-probability
+  (config) override where the Nth stroke segment plays the Nth note of a fixed melody (direction
+  ignored, looped); `melody("A#7, G7, …")` parses note names → MC pitch ratios, centering each melody's
+  span on ratio 1.0 (contour preserved, absolute octave not — MC's pitch clamp is one octave).
+
+## config — tweakables (MidnightLib)
+
+`config/LetheTunables` (**pure Kotlin object**, no MidnightLib/MC imports) is the single source of truth
+the game logic and the **headless JUnit suite** read — defaults mirror the original `const val`s
+(`LetheTunablesTest` guards against drift). `config/LetheConfig` (**Java**, `extends MidnightConfig`) is
+the UI/persistence adapter: `public static` `@Entry` fields grouped into **tabs** by `category`
+(`client` editable; `limits`/`storage`/`costs` server). Server caps/costs are `@Server`
+(server-authoritative, hidden from the client screen by MidnightLib) and surfaced **read-only** in their
+tabs via `@Comment` supplier lines (`transient` → not serialized). `@Client` = editor easter egg + sound
+volume (editable in the screen). `LetheConfig.register()` (first line of `Lethe.onInitialize`) runs
+`MidnightConfig.init` then mirrors fields into `LetheTunables`; the `writeChanges()` override re-mirrors
+after every in-game edit; `reload()` re-reads the file for the command below.
+
+**Server-config editing** (no cross-network sync — server enforces its own file): the `config/lethe.json`
+file, the op-gated `/midnightconfig lethe <field>` (MidnightLib, **dedicated servers only**), or our
+gamemaster `command/ConfigCommands` `/lethe config [reload]` (prints active tunables / re-reads the file
+in-world — works in singleplayer too). The menu can't gate edit-by-op/cheats: MidnightLib's `@Condition`
+resolves its driver only from registered (visible) entries, so a `@Hidden` runtime flag can't drive a
+`visibleButLocked` — hence read-only display + command/file editing rather than bespoke menu widgets.
+**Cancelled (not deferred):** the per-file `config/lethe/<name>.jsonc` layout + JSONC comments — MidnightLib
+is one-file-per-modid and config lives in the single `config/lethe.json`. `SigilLimits`/`SpellbookContent`/`SpellSubmission`/`EasterEggMelodies`
+expose their old constant names as `get()` accessors over `LetheTunables`, so call-sites and tests are
+unchanged. Dep: `eu.midnightdust:midnightlib` (maven.midnightdust.eu, `…+<mc-minor>-fabric`); ModMenu is
+optional (MidnightLib's `ModMenuInit` provides the screen if ModMenu is present, else `/config`). No
+cross-network sync — a dedicated server enforces its own file (matches the host/singleplayer-edit model).
 
 ## spell/editor — authoring tree (model, server-safe)
 
@@ -300,6 +329,16 @@ that check stays a dev command (`resisttest`), the surrounding pure math is unit
 Networking base in `net/LethePackets` (silk-network, CBOR `@Serializable`): C2S `submitSpell`
 (server re-compiles + re-gates the untrusted client, casts/inscribes via shared `SpellSubmission`),
 `saveSpell`, `openBook`; `LibrarySync` rides server→client.
+
+**M7 hardening (server-side, against a hostile/buggy client):** every C2S handler runs inside
+`LethePackets.guard` (try/catch on the server thread — a crafted packet is logged + dropped, never
+propagated). `submitSpell` runs `SigilLimits.check` *before* the recursive compiler (caps in
+`spell/ir/SigilLimits`: depth 48 / 512 nodes / 32 args/node / 64-char glyph; iterative DFS so the
+validator can't itself overflow) → `SubmitResult.Rejected`. Storage caps in `SpellbookContent`
+(`MAX_NAME_LEN` 64 / `MAX_PAYLOAD_LEN` 16384 / `MAX_SPELLS` 64): the save receiver truncates names
+(`clampName`) and rejects an oversized payload or a full book. Proofs: `SigilLimitsTest`,
+`SpellbookContentTest`. Out of scope: a malformed *raw CBOR* packet could overflow the deserializer
+before `check` runs — bounded by Netty's transport packet-size limit, not solved here.
 
 ## Feature notes (as-built decisions)
 

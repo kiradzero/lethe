@@ -35,6 +35,11 @@ repositories {
     name = "JitPack"
     url = uri("https://jitpack.io")
   }
+
+  maven {
+    name = "MidnightDustReleases"
+    url = uri("https://maven.midnightdust.eu/releases/")
+  }
 }
 
 loom {
@@ -69,6 +74,19 @@ dependencies {
   implementation("net.silkmc:silk-igui:${providers.gradleProperty("silk_version").get()}")
   implementation("net.silkmc:silk-network:${providers.gradleProperty("silk_version").get()}")
   implementation("net.silkmc:silk-persistence:${providers.gradleProperty("silk_version").get()}")
+
+  // MidnightLib — config library (server/client tweakables + ModMenu-provided screen + /config).
+  // Coordinate is `<lib>+<mc-minor>-fabric`; MidnightLib publishes per MC minor (26.1), not patch.
+  val midnightlibVersion = providers.gradleProperty("midnightlib_version").get()
+  val mcMinor =
+      providers.gradleProperty("minecraft_version").get().split(".").take(2).joinToString(".")
+  val midnightlib =
+      if (midnightlibVersion.contains("+")) "eu.midnightdust:midnightlib:$midnightlibVersion"
+      else "eu.midnightdust:midnightlib:$midnightlibVersion+$mcMinor-fabric"
+  implementation(midnightlib) {
+    exclude(group = "net.fabricmc.fabric-api")
+    exclude(group = "com.terraformersmc") // ModMenu is optional; picked up at runtime if present.
+  }
 
   testImplementation("org.junit.jupiter:junit-jupiter-api:5.11.4")
   testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:5.11.4")

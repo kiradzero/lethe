@@ -3,6 +3,7 @@ package com.dzero.lethe.client.editor
 import com.dzero.lethe.client.render.Zappy
 import com.dzero.lethe.client.render.ZappyElement
 import com.dzero.lethe.client.render.ZappyMesh
+import com.dzero.lethe.config.LetheTunables
 import com.dzero.lethe.spell.glyph.GlyphForm
 import com.dzero.lethe.spell.sound.EasterEggMelodies
 import com.dzero.lethe.spell.sound.GlyphTone
@@ -164,7 +165,8 @@ class StrokePad {
   }
 
   private fun playTone(tone: GlyphTone.Note, volume: Float = 0.25f) {
-    val v = volume * (0.9f + Random.nextFloat() * 0.2f) // ±10% humanization so repeats aren't mechanical
+    // ±10% humanization so repeats aren't mechanical, scaled by the configured editor sound volume.
+    val v = volume * (0.9f + Random.nextFloat() * 0.2f) * LetheTunables.editorSoundVolume
     Minecraft.getInstance()
         .soundManager
         .play(SimpleSoundInstance.forUI(ModSounds.ADD_SEGMENT, tone.pitch, v))
