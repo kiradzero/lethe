@@ -8,27 +8,17 @@ import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.editor.ConditionNode
 import com.dzero.lethe.spell.editor.EditorFixtures
 import com.dzero.lethe.spell.editor.EditorOrigin
-import com.dzero.lethe.spell.editor.EditorReconstructor
-import com.dzero.lethe.spell.editor.GambitNode
 import com.dzero.lethe.spell.editor.Node
-import com.dzero.lethe.spell.editor.nodeFor
-import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.SerializeResult
-import com.dzero.lethe.spell.editor.Slot
-import com.dzero.lethe.spell.editor.SpellLayout
 import com.dzero.lethe.spell.editor.UNSET_ID
-import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.stableIds
 import com.dzero.lethe.spell.editor.toSigilNode
 import com.mojang.serialization.JsonOps
 import kotlinx.serialization.json.Json
 import com.dzero.lethe.spell.editor.toValidationNodeTraced
 import com.dzero.lethe.spell.editor.validate
-import com.dzero.lethe.spell.glyph.GlyphForm
-import com.dzero.lethe.spell.glyph.GlyphForms
 import com.dzero.lethe.spell.ir.SigilNode
-import com.dzero.lethe.spell.metrics.SpellMetrics
 import java.util.UUID
 import com.dzero.lethe.spell.parser.SigilParser
 import com.dzero.lethe.spell.runtime.Drift
@@ -39,7 +29,6 @@ import com.dzero.lethe.spell.runtime.SigilRuntime
 import com.dzero.lethe.spell.runtime.SpellContext
 import kotlin.math.abs
 import net.minecraft.util.RandomSource
-import com.dzero.lethe.spell.sound.GlyphTone
 import net.minecraft.commands.CommandSourceStack
 import net.silkmc.silk.commands.LiteralCommandBuilder
 import net.silkmc.silk.core.text.literalText
@@ -57,166 +46,28 @@ object DevCommands {
   fun attach(root: LiteralCommandBuilder<CommandSourceStack>) {
     root.apply {
       literal("editortest") { runs { editorTest(source) } }
-      literal("formtest") { runs { formTest(source) } }
-      literal("layouttest") { runs { layoutTest(source) } }
-      literal("soundtest") { runs { soundTest(source) } }
-      literal("metricstest") { runs { metricsTest(source) } }
       literal("gambittest") { runs { gambitTest(source) } }
       literal("staggertest") { runs { staggerTest(source) } }
       literal("interruptiontest") { runs { interruptionTest(source) } }
       literal("manatest") { runs { manaTest(source) } }
       literal("resisttest") { runs { resistTest(source) } }
-      literal("reconstructtest") { runs { reconstructTest(source) } }
     }
   }
 
-  // Proof for SigilNode → Node reconstruction (rework step 4): lower a built subtree, reconstruct it,
-  // lower again — both lowerings share code (same id/label scheme), so a faithful inverse round-trips to
-  // an identical SigilNode. Covers each branch: leaf, accessor inputs, number, arith, if_else+condition,
-  // and a gambit reuse (the two-pass label→source bind).
-  private fun reconstructTest(source: CommandSourceStack) {
-    // Lower a bare value [node] by wrapping it as write_runic_tablet's subtree under a spell root, then
-    // pulling the subtree back out of the strict lowering.
-    fun lower(node: Node): SigilNode? {
-      val root = RootNode()
-      root.addEffect("lethe:write_runic_tablet")
-      root.glyphs[0].input(0).child = node
-      return (root.toSigilNode() as? SerializeResult.Ok)?.node?.args?.getOrNull(0)?.args?.getOrNull(0)
-    }
-    fun roundTrips(name: String, build: () -> Node): Pair<String, Boolean> {
-      val s1 = lower(build()) ?: return name to false
-      val s2 = lower(EditorReconstructor.reconstruct(s1)) ?: return name to false
-      return name to (s1 == s2)
-    }
-
-    val checks =
-        listOf(
-            roundTrips("leaf selector") { nodeFor("lethe:self") },
-            roundTrips("accessor + entity input") {
-              nodeFor("lethe:get_entity_feet").also { it.input(0).child = nodeFor("lethe:self") }
-            },
-            roundTrips("number circle") { NumberNode().also { it.addDigit("lethe:val_1"); it.addDigit("lethe:val_2") } },
-            roundTrips("arith (plus)") {
-              nodeFor("lethe:plus").also { n ->
-                n.input(0).child = NumberNode().also { it.addDigit("lethe:val_1") }
-                n.input(1).child = NumberNode().also { it.addDigit("lethe:val_2") }
-              }
-            },
-            roundTrips("if_else + condition") {
-              nodeFor("lethe:if_else").also { ifn ->
-                val cond = ConditionNode()
-                ifn.input(0).child = cond
-                cond.addToken("lethe:get_entity_feet").input(0).child = nodeFor("lethe:self")
-                cond.addToken("lethe:lt")
-                cond.addToken("lethe:val_5")
-                cond.thenSlot.child = nodeFor("lethe:self")
-                cond.elseSlot.child = nodeFor("lethe:self")
-              }
-            },
-            roundTrips("gambit reuse") {
-              val src = NumberNode().also { it.addDigit("lethe:val_3") }
-              nodeFor("lethe:plus").also { n ->
-                n.input(0).child = src
-                n.input(1).child = GambitNode().also { it.source = src }
-              }
-            },
-        )
-
-    val msg =
-        literalText("") {
-          text("Reconstruction round-trip") { color = GOLD }
-          newLine()
-          for ((label, ok) in checks) {
-            text(if (ok) "  + " else "  x ") { color = if (ok) GREEN else RED }
-            text(label)
-            newLine()
-          }
-        }
-    source.sendSuccess({ msg }, false)
-  }
-
-  // Task-E proof. Headless compiler checks (the stagger node's effect/period partition + its three
-  // reject cases) always run; the runtime staggerThunks cardinality proof appends for a player.
+  // Task-E proof. The pure stagger compiler checks moved to SigilCompilerTest; only the runtime
+  // staggerThunks cardinality proof stays here — it needs a player + world.
   private fun staggerTest(source: CommandSourceStack) {
-    fun compile(src: String): SigilCompiler.Result =
-        when (val p = SigilParser.parse(src)) {
-          is SigilParser.Result.Err -> SigilCompiler.Result.Err(emptyList()) // parse failure → empty
-          is SigilParser.Result.Ok -> SigilCompiler.compile(p.node)
-        }
-
-    val checks = mutableListOf<Pair<String, Boolean>>()
-
-    // 1. A valid stagger lowers to a Step.Stagger carrying the body effect + the period literal.
-    val ok = compile("(spell (stagger (number val_5) (effect_ignite self (number val_2))))")
-    checks += "stagger compiles" to (ok is SigilCompiler.Result.Ok)
-    if (ok is SigilCompiler.Result.Ok) {
-      val st = ok.sigil.steps.filterIsInstance<Step.Stagger>().firstOrNull()
-      checks += "single step is a Stagger" to (ok.sigil.steps.size == 1 && st != null)
-      checks += "body = effect_ignite @ self" to
-          (st?.body?.glyph?.id == "lethe:effect_ignite" &&
-              (st.body.target as? Expr.Targets)?.kind == Expr.TargetKind.SELF)
-      checks += "period = 5" to ((st?.period as? Expr.Num)?.value == 5.0)
-    }
-
-    // 2. A stagger is the spell's only step yet still satisfies the "needs an effect" guard.
-    checks += "lone stagger satisfies NoEffect guard" to
-        (compile("(spell (stagger (number val_1) (effect_ignite self (number val_2))))")
-            is SigilCompiler.Result.Ok)
-
-    // 3-6. Each malformed stagger reports its dedicated error.
-    checks += "no body errors (StaggerNeedsEffect)" to
-        hasError<CompileError.StaggerNeedsEffect>(compile("(spell (stagger (number val_5)))"))
-    checks += "two bodies error (StaggerTooManyEffects)" to
-        hasError<CompileError.StaggerTooManyEffects>(
-            compile(
-                "(spell (stagger (number val_5) (effect_ignite self (number val_1)) (effect_heal self (number val_1))))"))
-    checks += "missing period errors (WrongArity)" to
-        hasError<CompileError.WrongArity>(
-            compile("(spell (stagger (effect_ignite self (number val_1))))"))
-
-    // 7-11. The nested surface form (G2 lift): stagger(values, period) in an effect's iterable slot.
-    val nested = compile("(spell (effect_break_block (stagger (cube $VEC0 $VEC2) (number val_5))))")
-    checks += "nested form lifts to Step.Stagger" to
-        (nested is SigilCompiler.Result.Ok &&
-            (nested.sigil.steps.singleOrNull() as? Step.Stagger)?.let { st ->
-              st.body.glyph.id == "lethe:effect_break_block" &&
-                  st.body.target is Expr.Cube &&
-                  (st.period as? Expr.Num)?.value == 5.0
-            } == true)
-    checks += "nested entity-list form lifts too" to
-        (compile(
-            "(spell (effect_ignite (stagger (area (number val_3) (get_entity_feet self)) (number val_5)) (number val_2)))")
-            .let { it is SigilCompiler.Result.Ok && it.sigil.steps.singleOrNull() is Step.Stagger })
-    checks += "nested in a non-iterable slot rejected (StaggerBadSlot)" to
-        hasError<CompileError.StaggerBadSlot>(
-            compile("(spell (effect_ignite self (stagger (number val_1) (number val_5))))"))
-    checks += "nested deep in a value tree rejected (StaggerBadSlot)" to
-        hasError<CompileError.StaggerBadSlot>(
-            compile(
-                "(spell (effect_ignite self (plus (stagger (number val_1) (number val_2)) (number val_1))))"))
-    checks += "nested inside a wrapper body rejected (StaggerBadSlot)" to
-        hasError<CompileError.StaggerBadSlot>(
-            compile(
-                "(spell (stagger (number val_5) (effect_break_block (stagger (cube $VEC0 $VEC2) (number val_5)))))"))
-    checks += "nested missing period errors (WrongArity)" to
-        hasError<CompileError.WrongArity>(
-            compile("(spell (effect_break_block (stagger (cube $VEC0 $VEC2))))"))
-
+    val player = source.player
     val msg =
         literalText("") {
-          text("Stagger compiler") { color = GOLD }
+          text("Stagger runtime") { color = GOLD }
           newLine()
-          for ((label, pass) in checks) {
-            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
-            text(label)
-            newLine()
-          }
-          source.player?.let {
-            emptyLine()
-            text("Stagger runtime") { color = GOLD }
-            newLine()
-            text("  " + SigilRuntime.staggerProof(SpellContext(it, source.level)).replace("\n", "\n  "))
-          }
+          if (player == null) text("  (run as a player)") { color = RED }
+          else
+              text(
+                  "  " +
+                      SigilRuntime.staggerProof(SpellContext(player, source.level))
+                          .replace("\n", "\n  "))
         }
     source.sendSuccess({ msg }, false)
   }
@@ -369,120 +220,23 @@ object DevCommands {
     source.sendSuccess({ msg }, false)
   }
 
-  // Gambit proof. Headless compiler checks (subtask 2: label resolution + the four guard errors)
-  // always run; the runtime memoization/snapshot proof (subtask 1) appends when a player runs it.
+  // Gambit proof. The pure compiler + editor-validation checks moved to SigilCompilerTest; only the
+  // runtime memoization/snapshot proof stays here — it needs a player + world.
   private fun gambitTest(source: CommandSourceStack) {
-    fun nd(g: String, vararg a: SigilNode, label: Int? = null) = SigilNode(g, a.toList(), label)
-    val self = nd("self")
-    fun digit(d: Int) = nd("number", nd("val_$d"))
-    fun health(label: Int? = null) = nd("get_entity_health", self, label = label)
-    fun gref(l: Int) = SigilNode(SigilNode.GAMBIT, label = l)
-    fun heal(mag: SigilNode) = nd("effect_heal", self, mag)
-    fun damage(mag: SigilNode) = nd("effect_damage", self, mag)
-    fun compile(root: SigilNode) = SigilCompiler.compile(root)
-
-    val checks = mutableListOf<Pair<String, Boolean>>()
-
-    // 1. Resolution: a labeled source (home use) and a `gambit` leaf lower to the SAME binding.
-    val resolved = compile(nd("spell", heal(health(1)), damage(gref(1))))
-    checks += "resolution compiles" to (resolved is SigilCompiler.Result.Ok)
-    if (resolved is SigilCompiler.Result.Ok) {
-      val s = resolved.sigil
-      val a = s.effects.getOrNull(0)?.args?.getOrNull(0) as? Expr.Gambit
-      val b = s.effects.getOrNull(1)?.args?.getOrNull(0) as? Expr.Gambit
-      checks += "home + reference share one binding" to
-          (s.bindings.size == 1 && a != null && b != null && a.id == b.id)
-    }
-
-    // 2-5. Each guard rejects its case.
-    checks += "dangling reference errors" to
-        hasError<CompileError.GambitDangling>(compile(nd("spell", heal(gref(99)))))
-    val branchSrc = nd("if_else", nd("lt", digit(1), digit(2)), health(2), digit(0))
-    checks += "source-in-branch errors" to
-        hasError<CompileError.GambitSourceInBranch>(
-            compile(nd("spell", heal(branchSrc), damage(gref(2)))))
-    checks += "cyclic binding errors" to
-        hasError<CompileError.GambitCycle>(
-            compile(nd("spell", heal(nd("plus", gref(3), digit(1), label = 3)))))
-    checks += "duplicate label errors" to
-        hasError<CompileError.GambitDuplicate>(
-            compile(nd("spell", heal(health(4)), damage(health(4)))))
-    // Reference in an earlier effect than its source → forward reference (would compute early). The
-    // reverse order (source first) is check #1, which compiles — so this proves the order, not the wiring.
-    checks += "forward reference errors" to
-        hasError<CompileError.GambitForwardReference>(
-            compile(nd("spell", damage(gref(7)), heal(health(7)))))
-
-    // 6. length(vec3) -> NUMBER lowers to Expr.Length.
-    val lenRes = compile(nd("spell", heal(nd("length", nd("get_entity_view_direction", self)))))
-    checks += "length lowers to Expr.Length" to
-        (lenRes is SigilCompiler.Result.Ok && lenRes.sigil.effects[0].args[0] is Expr.Length)
-
-    // 7. no_effect anchor on the main path holds a labeled source; a gambit reuses it.
-    val anchorRes = compile(nd("spell", nd("no_effect", health(5)), heal(gref(5))))
-    checks += "no_effect anchor + gambit reuse" to
-        (anchorRes is SigilCompiler.Result.Ok &&
-            run {
-              val s = anchorRes.sigil
-              val hold = s.steps.filterIsInstance<Step.Hold>().firstOrNull()?.value as? Expr.Gambit
-              val healArg = s.effects.getOrNull(0)?.args?.getOrNull(0) as? Expr.Gambit
-              s.bindings.size == 1 && hold != null && healArg != null && hold.id == healArg.id
-            })
-
-    // 8-11. Editor-model validation (subtask 4): each gambit fault badges the right element + blocks ready.
-    run { // unbound gambit → GambitUnbound on the gambit, not ready
-      val root = RootNode()
-      val heal = root.addEffect("effect_heal"); heal.input(0).drop("self")
-      val gb = heal.input(1).dropGambit()
-      val d = root.validate()
-      checks += "unbound gambit badged + blocks" to
-          (!d.ready && d.errorsByOrigin[EditorOrigin.OfNode(gb)]?.any { it is CompileError.GambitUnbound } == true)
-    }
-    run { // bound source then deleted → GambitDangling on the gambit
-      val root = RootNode()
-      val heal = root.addEffect("effect_heal"); heal.input(0).drop("self")
-      val source = heal.input(1).drop("get_entity_health").also { it.input(0).drop("self") }
-      val dmg = root.addEffect("effect_damage"); dmg.input(0).drop("self")
-      val gb = dmg.input(1).dropGambit(source)
-      root.detach(source) // source removed; gb.source now dangles
-      checks += "dangling gambit badged" to
-          (root.validate().errorsByOrigin[EditorOrigin.OfNode(gb)]?.any { it is CompileError.GambitDangling } == true)
-    }
-    run { // source inside an if_else branch → GambitSourceInBranch on the source
-      val root = RootNode()
-      val heal = root.addEffect("effect_heal"); heal.input(0).drop("self")
-      val cond = heal.input(1).drop("if_else").input(0).dropCondition()
-      cond.addToken("get_entity_health").input(0).drop("self"); cond.addToken("lt"); cond.addToken("val_6")
-      val source = cond.thenSlot.drop("get_entity_health").also { it.input(0).drop("self") }
-      cond.elseSlot.dropNumber("val_0")
-      val dmg = root.addEffect("effect_damage"); dmg.input(0).drop("self")
-      dmg.input(1).dropGambit(source)
-      checks += "source-in-branch badged on source" to
-          (root.validate().errorsByOrigin[EditorOrigin.OfNode(source)]?.any { it is CompileError.GambitSourceInBranch } == true)
-    }
-    checks += "valid gambit reuse ready" to EditorFixtures.exampleE().validate().ready
-
+    val player = source.player
     val msg =
         literalText("") {
-          text("Gambit compiler") { color = GOLD }
+          text("Gambit runtime") { color = GOLD }
           newLine()
-          for ((label, ok) in checks) {
-            text(if (ok) "  + " else "  x ") { color = if (ok) GREEN else RED }
-            text(label)
-            newLine()
-          }
-          source.player?.let {
-            emptyLine()
-            text("Gambit runtime") { color = GOLD }
-            newLine()
-            text("  " + SigilRuntime.gambitProof(SpellContext(it, source.level)).replace("\n", "\n  "))
-          }
+          if (player == null) text("  (run as a player)") { color = RED }
+          else
+              text(
+                  "  " +
+                      SigilRuntime.gambitProof(SpellContext(player, source.level))
+                          .replace("\n", "\n  "))
         }
     source.sendSuccess({ msg }, false)
   }
-
-  private inline fun <reified E : CompileError> hasError(r: SigilCompiler.Result): Boolean =
-      r is SigilCompiler.Result.Err && r.errors.any { it is E }
 
   // M5.3.1 proof: reproduce the spec's worked examples by simulated glyph drops (exercising
   // sprouting), lower each editor tree to SigilNode, then compile — confirming toSigilNode()
@@ -688,328 +442,6 @@ object DevCommands {
           }
         }
     source.sendSuccess({ msg }, false)
-  }
-
-  // T3.1 proof: glyph-form encoding + matcher. Self-match, reverse-match, exact strictness, and the
-  // revisits-origin case all run headless before any drawing UI exists.
-  private fun formTest(source: CommandSourceStack) {
-    data class Check(val label: String, val ok: Boolean, val detail: String = "")
-    val checks = mutableListOf<Check>()
-    // Every authored form must self-match and (since recognition is direction-agnostic)
-    // reverse-match.
-    for ((id, f) in GlyphForms.all()) {
-      checks += Check("$id (${f.code}) self-match", GlyphForms.match(f) == id)
-      checks +=
-          Check(
-              "$id reverse-match",
-              GlyphForms.match(f.reversed()) == id,
-              "rev=${f.reversed().code}",
-          )
-    }
-    // No two forms may collide (identical or reverse) — the GlyphForms init guard enforces this;
-    // report it.
-    val entries = GlyphForms.all().entries.toList()
-    val collisions =
-        entries.indices.flatMap { i ->
-          (i + 1 until entries.size).mapNotNull { j ->
-            if (entries[i].value.matches(entries[j].value)) "${entries[i].key}~${entries[j].key}"
-            else null
-          }
-        }
-    checks += Check("no form collisions", collisions.isEmpty(), collisions.joinToString())
-    // Strictness: an unknown stroke and a superset of a known stroke both fail to match.
-    checks += Check("unknown stroke → null", GlyphForms.match(GlyphForm.parse("11")) == null)
-    checks += Check("exact: self+extra → null", GlyphForms.match(GlyphForm.parse("2745")) == null)
-
-    val msg =
-        literalText("") {
-          text("Glyph form tests") { color = GOLD }
-          newLine()
-          checks.forEach { c ->
-            text(if (c.ok) "  + " else "  x ") { color = if (c.ok) GREEN else RED }
-            text(c.label + if (c.detail.isNotEmpty()) "  (${c.detail})" else "")
-            newLine()
-          }
-          val passed = checks.count { it.ok }
-          text("$passed/${checks.size} passed") {
-            color = if (passed == checks.size) GREEN else RED
-          }
-        }
-    source.sendSuccess({ msg }, false)
-  }
-
-  // Sound-core proof: GlyphTone is a pure (dir, radius) -> Note mapping. Assert every snap lands a
-  // pitch inside MC's [0.5, 2.0] clamp, on the just-intonation pentatonic grid, with degree rising
-  // monotonically in direction and deterministic output; then print the pitch table to eyeball the
-  // melody before any audio is wired.
-  private fun soundTest(source: CommandSourceStack) {
-    data class Check(val label: String, val ok: Boolean, val detail: String = "")
-    val checks = mutableListOf<Check>()
-    val tol = 1e-4
-
-    val radii = listOf(0.0, 1.0, 3.0, 4.0, 7.0, 12.0, 40.0)
-
-    // Allowed pitches: each register (a fifth apart, capped) over the pentatonic scale, plus the
-    // start tonic (lowest register's root in some key — already a subset of register 0).
-    val grid =
-        (0 until GlyphTone.REGISTERS).flatMap { reg ->
-          GlyphTone.PENTATONIC.map { GlyphTone.BASE * Math.pow(GlyphTone.REGISTER_STEP, reg.toDouble()) * it }
-        }
-    fun onGrid(p: Float) = grid.any { kotlin.math.abs(it - p) < tol }
-
-    var clampOk = true
-    var gridOk = true
-    var detOk = true
-    // Every direction, radius, and key must stay in-scale and in-clamp, and be deterministic.
-    for (shift in 0 until GlyphTone.PENTATONIC.size) for (dir in 0..15) for (r in radii) {
-      val n = GlyphTone.note(dir, r, shift)
-      if (n.pitch < 0.5f - tol || n.pitch > 2.0f + tol) clampOk = false
-      if (!onGrid(n.pitch)) gridOk = false
-      if (n != GlyphTone.note(dir, r, shift)) detOk = false
-    }
-    checks += Check("all pitches in [0.5, 2.0]", clampOk)
-    checks += Check("all pitches on the JI register grid", gridOk)
-    checks += Check("deterministic", detOk)
-
-    // Degree rises monotonically as direction sweeps CCW (contained register, base key).
-    val degrees = (0..15).map { GlyphTone.note(it, 0.0, 0).pitch }
-    checks += Check("degree monotonic in direction", degrees.zipWithNext().all { (a, b) -> b >= a - tol })
-
-    // The climb caps: a far stroke is exactly one fifth above the contained note, and a very long
-    // stroke is no higher than that (register saturates at REGISTERS-1).
-    var capOk = true
-    for (dir in 0..15) {
-      val near = GlyphTone.note(dir, 0.0).pitch
-      val far = GlyphTone.note(dir, GlyphTone.RING).pitch
-      val veryFar = GlyphTone.note(dir, 1000.0).pitch
-      if (kotlin.math.abs(far - GlyphTone.REGISTER_STEP.toFloat() * near) > tol) capOk = false
-      if (veryFar > far + tol) capOk = false
-    }
-    checks += Check("climb steps a fifth and caps", capOk)
-
-    val msg =
-        literalText("") {
-          text("Glyph tone tests") { color = GOLD }
-          newLine()
-          checks.forEach { c ->
-            text(if (c.ok) "  + " else "  x ") { color = if (c.ok) GREEN else RED }
-            text(c.label + if (c.detail.isNotEmpty()) "  (${c.detail})" else "")
-            newLine()
-          }
-          val passed = checks.count { it.ok }
-          text("$passed/${checks.size} passed") { color = if (passed == checks.size) GREEN else RED }
-          newLine()
-          // Pitch table (base key): one row per register, the 16 directions across.
-          text("pitch table (dir 0..15 across, register down, key 0):") { color = GOLD }
-          newLine()
-          for (reg in 0 until GlyphTone.REGISTERS) {
-            val r = reg * GlyphTone.RING
-            text("  r=%.0f  ".format(r))
-            text((0..15).joinToString(" ") { "%.2f".format(GlyphTone.note(it, r, 0).pitch) })
-            newLine()
-          }
-        }
-    source.sendSuccess({ msg }, false)
-  }
-
-  // Subtask 1 proof: SpellLayout is a pure graph -> positions function for the argument subtrees.
-  // Lay out the fixtures and assert the structural invariants headlessly: every argument node and
-  // empty-slot ghost (depth >= 2) gets a position, depths equal BFS depth from the effect, no two
-  // vertices coincide, and a lone effect's arguments centre on the effect's angle. The root and
-  // effects are positioned by EditorLayout, not here. No UI / camera involved.
-  private fun layoutTest(source: CommandSourceStack) {
-    data class Check(val label: String, val ok: Boolean, val detail: String = "")
-    val checks = mutableListOf<Check>()
-
-    // Effects' fixed ring angles, mirroring EditorLayout.ringTarget (UP + 2π·i/N, clockwise from top).
-    fun ringAngles(root: RootNode): List<Float> {
-      val n = root.glyphs.size.coerceAtLeast(1)
-      return root.glyphs.indices.map { (-Math.PI / 2.0 + 2.0 * Math.PI * it / n).toFloat() }
-    }
-
-    fun verify(label: String, root: RootNode) {
-      val res = SpellLayout.compute(root, 0f, 0f, ringAngles(root))
-
-      val missing = mutableListOf<String>()
-      val depthBad = mutableListOf<String>()
-      fun walk(slots: List<Slot>, childDepth: Int) {
-        for (s in slots) {
-          val c = s.child
-          if (c == null) {
-            if (res.ghosts[s] == null) missing += "ghost(${s.role})"
-          } else {
-            val p = res.nodes[c]
-            if (p == null) missing += "node(${c.head?.id ?: "num"})"
-            else if (p.depth != childDepth) depthBad += "${c.head?.id ?: "num"}=${p.depth}≠$childDepth"
-            val sub = if (c is NumberNode) emptyList() else c.head?.inputs ?: emptyList()
-            walk(sub, childDepth + 1)
-          }
-        }
-      }
-      root.glyphs.forEach { walk(it.inputs, 2) }   // an effect's direct arguments are depth 2
-      checks += Check("$label: all nodes & ghosts placed", missing.isEmpty(), missing.joinToString())
-      checks += Check("$label: depths = BFS", depthBad.isEmpty(), depthBad.joinToString())
-
-      val all = res.nodes.values + res.ghosts.values
-      var dup = 0
-      for (i in all.indices) for (j in i + 1 until all.size)
-        if (Math.hypot((all[i].x - all[j].x).toDouble(), (all[i].y - all[j].y).toDouble()) < 0.5) dup++
-      checks += Check("$label: ${all.size} positions distinct", dup == 0, "$dup coincident")
-    }
-
-    verify("A", EditorFixtures.exampleA())
-    verify("B", EditorFixtures.exampleB())
-
-    // Single effect: its depth-2 arguments must centre on the effect's angle (UP = -π/2), per decision 3.
-    val single = RootNode().apply { addEffect("effect_teleport").input(0).drop("self") }
-    val res = SpellLayout.compute(single, 0f, 0f, listOf((-Math.PI / 2.0).toFloat()))
-    val d2 = (res.nodes.values + res.ghosts.values).filter { it.depth == 2 }
-    val mean = d2.map { it.angle.toDouble() }.average()
-    checks += Check("single effect args centre on it", Math.abs(mean - (-Math.PI / 2.0)) < 0.01,
-        "mean=${"%.3f".format(mean)}")
-
-    // Adaptive-radius (option C) stress test: 12 identical teleport branches. No two circles may
-    // overlap — assert the minimum centre-to-centre distance clears a circle's diameter.
-    val stress = RootNode().apply {
-      repeat(12) {
-        val tp = addEffect("effect_teleport")
-        tp.input(0).drop("self")
-        val plus = tp.input(1).drop("plus")
-        plus.input(0).drop("get_entity_feet").input(0).drop("self")
-        val mul = plus.input(1).drop("mul")
-        mul.input(0).dropNumber("val_1", "val_0")
-        mul.input(1).drop("get_entity_view_direction").input(0).drop("self")
-      }
-    }
-    val sres = SpellLayout.compute(stress, 0f, 0f, ringAngles(stress))
-    val pts = sres.nodes.values + sres.ghosts.values
-    var minD = Double.MAX_VALUE
-    for (i in pts.indices) for (j in i + 1 until pts.size)
-      minD = minOf(minD, Math.hypot((pts[i].x - pts[j].x).toDouble(), (pts[i].y - pts[j].y).toDouble()))
-    checks += Check("12-effect stress: no overlap (${pts.size} circles)", minD >= 44.0,
-        "min gap=${"%.1f".format(minD)}")
-
-    val msg = literalText("") {
-      text("Spell layout tests") { color = GOLD }
-      newLine()
-      checks.forEach { c ->
-        text(if (c.ok) "  + " else "  x ") { color = if (c.ok) GREEN else RED }
-        text(c.label + if (c.detail.isNotEmpty()) "  (${c.detail})" else "")
-        newLine()
-      }
-      val passed = checks.count { it.ok }
-      text("$passed/${checks.size} passed") { color = if (passed == checks.size) GREEN else RED }
-    }
-    source.sendSuccess({ msg }, false)
-  }
-
-  // Subtask 4 harness: compute ξ/μ/φ/P(drift) for a battery of representative spells so the metric
-  // constants (SpellMetrics.Tuning, GlyphDef.mana, Drift bands) can be calibrated against real numbers.
-  // Pure: parse → compile → SpellMetrics; no world state. Drift% is swept across a few θ values.
-  private fun metricsTest(source: CommandSourceStack) {
-    val thetas = listOf(1.0, 2.0, 5.0, 10.0, 20.0)
-    val battery =
-        listOf(
-            "heal self 5" to "(spell (effect_heal self (number val_5)))",
-            "damage look 10" to "(spell (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)))",
-            "AoE damage r5 m8" to
-                "(spell (effect_damage (area (number val_5) (get_entity_feet self)) (number val_8)))",
-            "AoE damage r15 m8" to
-                "(spell (effect_damage (area (number val_1 val_5) (get_entity_feet self)) (number val_8)))",
-            "heal self (maxHP-HP)" to
-                "(spell (effect_heal self (minus (get_entity_max_health self) (get_entity_health self))))",
-            "teleport ahead 10" to
-                "(spell (effect_teleport self (plus (get_entity_feet self) (mul (number val_1 val_0) (get_entity_view_direction self)))))",
-            "heal5 + damage10" to
-                "(spell (effect_heal self (number val_5)) (effect_damage (get_raycast_entity (get_entity_eyes self) (get_entity_view_direction self)) (number val_1 val_0)))",
-            "break 1 block" to "(spell (effect_break_block $VEC0))",
-            "cube 10³ instant" to "(spell (effect_break_block (cube $VEC0 $VEC9)))",
-            "cube 10³ stagger p20" to
-                "(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))",
-        )
-    val checks = loadChecks()
-
-    val msg =
-        literalText("") {
-          text("Spell metrics — calibration battery") { color = GOLD }
-          newLine()
-          text("  %-22s %6s %6s   drift%% @ θ=%s".format("spell", "ξ", "μ", thetas.joinToString("/") { "%.0f".format(it) })) {
-            color = YELLOW
-          }
-          newLine()
-          for ((label, src) in battery) {
-            when (val p = SigilParser.parse(src)) {
-              is SigilParser.Result.Err -> {
-                text("  %-22s parse: %s".format(label, p.message)) { color = RED }
-                newLine()
-              }
-              is SigilParser.Result.Ok ->
-                  when (val c = SigilCompiler.compile(p.node)) {
-                    is SigilCompiler.Result.Err -> {
-                      text("  %-22s compile: %s".format(label, c.errors.joinToString())) { color = RED }
-                      newLine()
-                    }
-                    is SigilCompiler.Result.Ok -> {
-                      val m = SpellMetrics.compute(c.sigil)
-                      val drifts =
-                          thetas.joinToString(" ") { "%3.0f".format(m.driftProbability(it) * 100.0) }
-                      text("  %-22s %6.1f %6.1f   %s".format(label, m.xi, m.mana.nominal(), drifts))
-                      newLine()
-                    }
-                  }
-            }
-          }
-          emptyLine()
-          text("ξ (structural) / μ proofs (stability-system rev 2)") { color = GOLD }
-          newLine()
-          for ((label, pass) in checks) {
-            text(if (pass) "  + " else "  x ") { color = if (pass) GREEN else RED }
-            text(label)
-            newLine()
-          }
-        }
-    source.sendSuccess({ msg }, false)
-  }
-
-  // Literal corners for cube proofs: 0³..9³ spans 10×10×10 = 1000 blocks, 0³..2³ spans 27.
-  private const val VEC0 = "(make_vec3 (number val_0) (number val_0) (number val_0))"
-  private const val VEC2 = "(make_vec3 (number val_2) (number val_2) (number val_2))"
-  private const val VEC9 = "(make_vec3 (number val_9) (number val_9) (number val_9))"
-
-  // rev-2 proofs: ξ is structural only (cube span never inflates it) and μ carries no cardinality
-  // multiply (world impact is a runtime fact, not a static cap). Phrased relationally so retuning the
-  // weights never breaks them — only a structural regression does.
-  private fun loadChecks(): List<Pair<String, Boolean>> {
-    fun metricsOf(src: String): SpellMetrics.Metrics? {
-      val p = SigilParser.parse(src) as? SigilParser.Result.Ok ?: return null
-      val c = SigilCompiler.compile(p.node) as? SigilCompiler.Result.Ok ?: return null
-      return SpellMetrics.compute(c.sigil)
-    }
-    fun eq(a: Double?, b: Double?) = a != null && b != null && abs(a - b) < 1e-6
-
-    val single = metricsOf("(spell (effect_break_block $VEC0))")
-    val cube27 = metricsOf("(spell (effect_break_block (cube $VEC0 $VEC2)))")
-    val cube1000 = metricsOf("(spell (effect_break_block (cube $VEC0 $VEC9)))")
-    val healSelf = metricsOf("(spell (effect_heal self (number val_5)))")
-    val igniteArea =
-        metricsOf("(spell (effect_ignite (area (number val_1) (get_entity_feet self)) (number val_1)))")
-    val staggered =
-        metricsOf("(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))")
-
-    return listOf(
-        // 3³ and 10³ cubes share node structure → identical ξ_struct: span no longer touches stability.
-        "ξ is structural only (cube 10³ ξ = cube 3³ ξ, not 1000×)" to eq(cube1000?.xi, cube27?.xi),
-        "μ has no cardinality multiply (cube 10³ μ = cube 3³ μ)" to
-            eq(cube1000?.mana?.nominal(), cube27?.mana?.nominal()),
-        "self target → scope SELF" to
-            (healSelf?.mana?.scope == SpellMetrics.ManaProfile.Scope.SELF),
-        "block/area target → scope PER_TARGET" to
-            (cube1000?.mana?.scope == SpellMetrics.ManaProfile.Scope.PER_TARGET &&
-                igniteArea?.mana?.scope == SpellMetrics.ManaProfile.Scope.PER_TARGET),
-        "effect cost lands in perTarget" to ((single?.mana?.perTarget ?: 0.0) > 0.0),
-        "stagger leaves the per-target cost unchanged" to
-            eq(staggered?.mana?.perTarget, cube1000?.mana?.perTarget),
-    )
   }
 
   private fun sexpr(node: SigilNode): String =

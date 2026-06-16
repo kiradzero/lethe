@@ -69,7 +69,13 @@ dependencies {
   implementation("net.silkmc:silk-igui:${providers.gradleProperty("silk_version").get()}")
   implementation("net.silkmc:silk-network:${providers.gradleProperty("silk_version").get()}")
   implementation("net.silkmc:silk-persistence:${providers.gradleProperty("silk_version").get()}")
+
+  testImplementation("org.junit.jupiter:junit-jupiter-api:5.11.4")
+  testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:5.11.4")
+  testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
+
+tasks.test { useJUnitPlatform() }
 
 tasks.processResources {
   inputs.property("version", version)

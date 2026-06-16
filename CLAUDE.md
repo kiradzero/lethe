@@ -81,7 +81,10 @@ server-authoritative; the editor submits via C2S and the server re-compiles + re
 - Glyph names (convention only, no lint): `effect_`, `get_`, `block_`, `player_`, `entity_`
   (`get` before `entity_`). A regular node holds one glyph; the root effect ring and a `number`
   circle are the multi-glyph containers; no `get`/companion mechanic.
-- Headless proofs over manual testing: `/lethe formtest|layouttest|soundtest|metricstest|gambittest|editortest`.
+- Pure-logic proofs are JUnit5 under `src/test/kotlin` — run `./gradlew test` (GlyphForm, GlyphTone,
+  SpellLayout, SpellMetrics, SigilCompiler stagger+gambit, EditorReconstructor). World-needing proofs
+  stay as dev commands: `/lethe editortest|gambittest|staggertest|interruptiontest|manatest|resisttest`
+  (gambit/stagger keep only their runtime tail; the compiler checks moved to JUnit).
 
 ## Status (2026-06)
 
