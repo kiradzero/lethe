@@ -4,6 +4,7 @@ import com.dzero.lethe.client.render.Zappy
 import com.dzero.lethe.client.render.ZappyElement
 import com.dzero.lethe.client.render.ZappyMesh
 import com.dzero.lethe.spell.glyph.GlyphForm
+import com.dzero.lethe.spell.sound.EasterEggMelodies
 import com.dzero.lethe.spell.sound.GlyphTone
 import com.dzero.lethe.spell.sound.ModSounds
 import kotlin.math.abs
@@ -43,6 +44,10 @@ class StrokePad {
   // Key-drift (sound system): rotates the scale; advanced once per completed stroke.
   private var toneRoot = 0
 
+  // Easter egg (sound system): when armed, line N plays melody note N (direction ignored), looped.
+  private var eggMelody: FloatArray? = null
+  private var eggIndex = 0
+
   /** A completed stroke's result: the built [form], its [anchor] grid cell, and the drawn pose
    *  [centroid] (world) — the fly-in / feedback origin. */
   class Built(val form: GlyphForm, val anchor: Pair<Int, Int>, val centroid: EditorLayout.P)
@@ -57,7 +62,12 @@ class StrokePad {
     drawnEdges.clear()
     strokeCells += nearestNode(wx, wy)
     drawing = true
-    playTone(GlyphTone.start(toneRoot)) // opening tonic on the start dot, in the current key
+    // Roll the easter egg; on a hit the per-snap melody replaces the generative tones for this stroke.
+    eggMelody = EasterEggMelodies.pick(Random)
+    eggIndex = 0
+    val egg = eggMelody
+    if (egg != null) playTone(GlyphTone.Note(0, egg[eggIndex++ % egg.size]))
+    else playTone(GlyphTone.start(toneRoot)) // opening tonic on the start dot, in the current key
   }
 
   /** Append the cursor's grid node to the stroke when it's a snapped, valid 16-neighbour step. */
@@ -72,6 +82,7 @@ class StrokePad {
     if (strokeCells.size >= 2 && node == strokeCells[strokeCells.size - 2]) {
       strokeCells.removeAt(strokeCells.size - 1)
       drawnEdges.remove(edgeOf(node, last))
+      if (eggMelody != null && eggIndex > 0) eggIndex-- // keep the melody synced with the visible stroke
       playTone(GlyphTone.start(toneRoot), volume = 0.12f) // soft low tone on backtrack/undo
       return
     }
@@ -83,6 +94,12 @@ class StrokePad {
     if (edge in drawnEdges) return
     drawnEdges += edge
     strokeCells += node
+    val egg = eggMelody
+    if (egg != null) {
+      // Easter egg: Nth line plays Nth melody note, direction ignored, looped on overrun.
+      playTone(GlyphTone.Note(0, egg[eggIndex++ % egg.size]))
+      return
+    }
     // per-snap tone (sound system): direction → degree, radius from origin → register
     val origin = strokeCells.first()
     val radius = hypot((node.first - origin.first).toDouble(), (node.second - origin.second).toDouble())
@@ -108,6 +125,7 @@ class StrokePad {
     strokeCells.clear()
     drawnEdges.clear()
     drawing = false
+    eggMelody = null // disarm; next stroke re-rolls
     // Key-drift: step by 2 (coprime with 5) so each new stroke lands in a different rotation.
     toneRoot = (toneRoot + 2) % GlyphTone.PENTATONIC.size
     return if (form != null && anchor != null) Built(form, anchor, centroid) else null
