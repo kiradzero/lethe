@@ -42,6 +42,11 @@ object SpellScheduler {
     }
   }
 
+  /** Drop every parked segment for [ctx] — a `break` terminated the cast, so nothing should resume. */
+  fun cancel(ctx: SpellContext) {
+    pending.removeAll { it.ctx === ctx }
+  }
+
   /** Fire [SpellContext.onComplete] once, when no parked segment remains for [ctx]. */
   fun signalIfIdle(ctx: SpellContext) {
     if (ctx.meter.done || pending.any { it.ctx === ctx }) return

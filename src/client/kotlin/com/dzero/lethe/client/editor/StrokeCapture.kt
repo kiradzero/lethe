@@ -84,7 +84,9 @@ class StrokeCapture(
           def.role !in target.acceptedRoles -> "${shortId(def.id)} can't go here" to FB_ROLE
           target is DropTarget.NumberCircle && !isDigit(def.id) ->
               "${shortId(def.id)} isn't a digit" to FB_ROLE
-          def.id == GlyphRegistry.GAMBIT.id && target !is DropTarget.ValueSlot ->
+          def.id == GlyphRegistry.GAMBIT.id &&
+              target !is DropTarget.ValueSlot &&
+              target !is DropTarget.IfCircle ->
               "gambit only fills a value slot" to FB_ROLE
           def.id == GlyphRegistry.READ_RUNIC_TABLET.id && target !is DropTarget.ValueSlot ->
               "tablet fills a value slot" to FB_ROLE

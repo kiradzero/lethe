@@ -26,6 +26,7 @@ object GlyphForms {
           "lethe:effect_explosion" to GlyphForm.parse("3df9b5712eeaa662c2ea6c004488"),
           "lethe:effect_place_water" to GlyphForm.parse("ae26be25"),
           "lethe:effect_remove_liquid" to GlyphForm.parse("26ae36ad"),
+          "lethe:add_entity_velocity" to GlyphForm.parse("ae26f9"),
           "lethe:timer" to GlyphForm.parse("6ae28c"),
           "lethe:write_runic_tablet" to GlyphForm.parse("6266aae22"),
           "lethe:read_runic_tablet" to GlyphForm.parse("2466aae"),
@@ -34,9 +35,11 @@ object GlyphForms {
           "lethe:minus" to GlyphForm.parse("600a4"),
           "lethe:mul" to GlyphForm.parse("42ec88"),
           "lethe:div" to GlyphForm.parse("6400ca44"),
+          "lethe:pow" to GlyphForm.parse("42ec882e"),
           "lethe:get_entity_feet" to GlyphForm.parse("5e2b4"),
           "lethe:get_entity_eyes" to GlyphForm.parse("e5b24"),
           "lethe:get_entity_view_direction" to GlyphForm.parse("06ae2006"),
+          "lethe:get_entity_velocity" to GlyphForm.parse("b2e5ae26c"),
           "lethe:get_ray_block" to GlyphForm.parse("06ae2007ea1400cc884"),
           "lethe:make_vec3" to GlyphForm.parse("7ea1"),
           "lethe:vec_x" to GlyphForm.parse("7ea15e2b"),
@@ -45,6 +48,7 @@ object GlyphForms {
           "lethe:vec_one" to GlyphForm.parse("7ea1b2e5f6293a6d"),
           "lethe:get_ray_facing" to GlyphForm.parse("06ae2007ea11ae7400cc884"),
           "lethe:get_raycast_entity" to GlyphForm.parse("06ae2007ea120aa0288"),
+          "lethe:summon_entity_arrow_nograv" to GlyphForm.parse("b005a006444a006be252c86c0"),
           // List generators / time-spreading (stability-system G).
           // cube: an isometric wireframe box — hexagon + the two top-face spokes (the full 3-spoke
           // cube has four odd vertices, no Eulerian path; capture forbids retracing an edge). Two
@@ -62,6 +66,7 @@ object GlyphForms {
           "lethe:neq" to GlyphForm.parse("6c8d440"),
           "lethe:if_else" to GlyphForm.parse("ca006c"),
           "lethe:continue" to GlyphForm.parse("0004ea46ae2"),
+          "lethe:break" to GlyphForm.parse("02e4e2cc6a4a6"),
           // Number digits / sign / point (3.0).
           "lethe:val_0" to GlyphForm.parse("40c8"),
           "lethe:val_1" to GlyphForm.parse("c"),

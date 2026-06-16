@@ -28,6 +28,9 @@ class ConditionNode : Node(null) {
   /** Append a condition token holding [glyph] (a comparator, value accessor, or digit); returns it. */
   fun addToken(glyph: String): Node = nodeFor(glyph).also { tokens += it }
 
+  /** Append a fresh gambit reference as an operand token (a leaf, armed for wiring); returns it. */
+  fun addGambitToken(): GambitNode = GambitNode().also { tokens += it }
+
   /** Remove the token at [index] (per-glyph delete); returns it, or null if out of range. */
   fun removeToken(index: Int): Node? = tokens.getOrNull(index)?.also { tokens.removeAt(index) }
 

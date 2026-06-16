@@ -78,9 +78,20 @@ class GambitWiring(
    * source → all its gambits; hover a gambit → its own).
    */
   fun update(dt: Float, mouseX: Float, mouseY: Float) {
-    val hovered = canvasTarget(camera.toWorldX(mouseX), camera.toWorldY(mouseY)) as? Node
-    flow.update(dt, layoutSupplier(), activeGambits(hovered))
+    val active =
+        if (showAll) layoutSupplier().gambitNodes().filter { it.source != null }
+        else activeGambits(canvasTarget(camera.toWorldX(mouseX), camera.toWorldY(mouseY)) as? Node)
+    flow.update(dt, layoutSupplier(), active)
   }
+
+  /** "links: all" toggle (mirrors notes/errors): stream every bound link, not just the hovered one. */
+  var showAll = false
+    private set
+
+  fun toggleShowAll() { showAll = !showAll }
+
+  /** Whether any gambit reference exists (drives the toggle's enabled state). */
+  fun hasGambits(): Boolean = layoutSupplier().gambitNodes().isNotEmpty()
 
   /** Link particles, drawn above the graph within the camera pose (world space). */
   fun drawFlow(g: GuiGraphicsExtractor) = flow.draw(g, layoutSupplier())
@@ -109,8 +120,6 @@ class GambitWiring(
   /** Gambit links to animate this frame: every visible gambit whose source or self is [hovered]. */
   private fun activeGambits(hovered: Node?): List<GambitNode> {
     if (hovered == null) return emptyList()
-    return layoutSupplier().visibleNodes().filterIsInstance<GambitNode>().filter {
-      it === hovered || it.source === hovered
-    }
+    return layoutSupplier().gambitNodes().filter { it === hovered || it.source === hovered }
   }
 }

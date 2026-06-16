@@ -424,6 +424,7 @@ object SigilCompiler {
       nid("minus") -> arith(node, Expr.Op.MINUS, diag)
       nid("mul") -> arith(node, Expr.Op.MUL, diag)
       nid("div") -> arith(node, Expr.Op.DIV, diag)
+      nid("pow") -> arith(node, Expr.Op.POW, diag)
       nid("length") -> length(node, diag)
       nid("lt") -> compare(node, Expr.CmpOp.LT, diag)
       nid("gt") -> compare(node, Expr.CmpOp.GT, diag)
@@ -433,11 +434,13 @@ object SigilCompiler {
       nid("neq") -> compare(node, Expr.CmpOp.NEQ, diag)
       nid("if_else") -> ifElse(node, diag)
       nid("continue") -> skip(node, diag)
+      nid("break") -> skip(node, diag, abort = true)
       nid("get_ray_block") -> rayBlock(node, diag)
       nid("get_ray_facing") -> rayFacing(node, diag)
       nid("get_raycast_entity") -> rayEntity(node, diag)
       nid("cube") -> cube(node, diag)
       nid("make_vec3") -> makeVec3(node, diag)
+      nid("summon_entity_arrow_nograv") -> summonArrow(node, diag, noGravity = true)
       nid("vec_x") -> constVec(node, 1.0, 0.0, 0.0, diag)
       nid("vec_y") -> constVec(node, 0.0, 1.0, 0.0, diag)
       nid("vec_z") -> constVec(node, 0.0, 0.0, 1.0, diag)
@@ -557,8 +560,9 @@ object SigilCompiler {
     return Expr.Targets(Expr.TargetKind.AREA, radius, center)
   }
 
-  // plus/minus combine two same-typed operands; mul/div scale a vec3 by a scalar. Result type is
-  // inferred here (the NUMBER slot metadata is for the editor's number-only palette, not binding).
+  // plus/minus combine two same-typed operands; mul scales a vec3 by a scalar OR dots two vec3s
+  // (V·V→N); div scales a vec3 by a scalar; pow is scalar-only. Result type is inferred here (the
+  // NUMBER slot metadata is for the editor's number-only palette, not binding).
   private fun arith(node: SigilNode, op: Expr.Op, diag: Diag): Expr? {
     if (node.args.size != 2) {
       diag.report(CompileError.WrongArity(node.glyph, 2, node.args.size))
@@ -594,12 +598,18 @@ object SigilCompiler {
                 a == N && b == N -> N
                 a == V && b == N -> V
                 a == N && b == V -> V
+                a == V && b == V -> N // dot product
                 else -> null
               }
           Expr.Op.DIV ->
               when {
                 a == N && b == N -> N
                 a == V && b == N -> V
+                else -> null
+              }
+          Expr.Op.POW ->
+              when {
+                a == N && b == N -> N
                 else -> null
               }
         }
@@ -646,14 +656,15 @@ object SigilCompiler {
     return Expr.If(cond, then, otherwise, resultType)
   }
 
-  // continue: a bottom-typed (⊥) arity-0 sentinel. Carries no value — reaching it at cast aborts the
-  // enclosing effect. Coerces to any expected type (see compileExpr / ifElse).
-  private fun skip(node: SigilNode, diag: Diag): Expr? {
+  // continue/break: bottom-typed (⊥) arity-0 sentinels. Carry no value — reaching one at cast aborts
+  // either the enclosing effect (continue) or the whole cast (break, abort = true). Coerce to any
+  // expected type (see compileExpr / ifElse).
+  private fun skip(node: SigilNode, diag: Diag, abort: Boolean = false): Expr? {
     if (node.args.isNotEmpty()) {
       diag.report(CompileError.WrongArity(node.glyph, 0, node.args.size))
       return null
     }
-    return Expr.Skip
+    return Expr.Skip(abort)
   }
 
   // length(vector: VEC3) → NUMBER. The single arg compiles as VEC3.
@@ -704,6 +715,17 @@ object SigilCompiler {
     return Expr.Cube(cornerA, cornerB)
   }
 
+  // summon_entity_arrow_nograv(position: VEC3) → ENTITY. Spawns the arrow at cast and yields the
+  // handle; the runtime owns the side effect (see SigilRuntime.spawnArrow).
+  private fun summonArrow(node: SigilNode, diag: Diag, noGravity: Boolean): Expr? {
+    if (node.args.size != 1) {
+      diag.report(CompileError.WrongArity(node.glyph, 1, node.args.size))
+      return null
+    }
+    val pos = compileExpr(node.args[0], ValueType.VEC3, diag) ?: return null
+    return Expr.SummonArrow(pos, noGravity)
+  }
+
   // ray_facing(origin: VEC3, direction: VEC3) → VEC3 (hit block's face normal). Mirrors rayBlock.
   private fun rayFacing(node: SigilNode, diag: Diag): Expr? {
     if (node.args.size != 2) {
@@ -746,6 +768,7 @@ object SigilCompiler {
               nid("get_entity_feet"),
               nid("get_entity_eyes"),
               nid("get_entity_view_direction"),
+              nid("get_entity_velocity"),
               nid("get_entity_health"),
               nid("get_entity_max_health"),
           )
@@ -764,6 +787,7 @@ object SigilCompiler {
           nid("get_entity_feet") -> Expr.Property.COORDS
           nid("get_entity_eyes") -> Expr.Property.EYES
           nid("get_entity_view_direction") -> Expr.Property.VIEW_DIRECTION
+          nid("get_entity_velocity") -> Expr.Property.VELOCITY
           nid("get_entity_health") -> Expr.Property.HEALTH
           nid("get_entity_max_health") -> Expr.Property.MAX_HEALTH
           else -> {

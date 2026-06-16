@@ -87,7 +87,12 @@ object EditorReconstructor {
       sources: HashMap<Int, Node>,
       refs: MutableList<Pair<GambitNode, Int>>,
   ) {
-    if (normalizeGlyph(operand.glyph) == NUMBER_ID) {
+    if (operand.glyph == SigilNode.GAMBIT) {
+      // A gambit operand is a reference token — rebuild as a GambitNode and record it for the
+      // second-pass source binding (mirrors `build`), else its wire is lost on reconstruct.
+      val g = cond.addGambitToken()
+      operand.label?.let { refs += g to it }
+    } else if (normalizeGlyph(operand.glyph) == NUMBER_ID) {
       operand.args.forEach { cond.addToken(it.glyph) }
     } else {
       val token = cond.addToken(operand.glyph)

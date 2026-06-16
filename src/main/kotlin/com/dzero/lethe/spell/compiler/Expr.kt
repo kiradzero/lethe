@@ -24,6 +24,7 @@ sealed class Expr {
     MINUS,
     MUL,
     DIV,
+    POW,
   }
 
   data class Arith(val op: Op, val lhs: Expr, val rhs: Expr, override val type: ValueType) : Expr()
@@ -64,11 +65,12 @@ sealed class Expr {
   data class Read(val property: Property, val subject: Expr, override val type: ValueType) : Expr()
 
   /**
-   * The `continue` control-flow sentinel: a bottom-typed ([ValueType.NEVER]) leaf that holds no
-   * value. Reaching it during evaluation aborts the enclosing effect (the runtime never returns a
-   * value for it). It coerces to any expected slot type, so it can fill any branch of an `if_else`.
+   * A control-flow sentinel: a bottom-typed ([ValueType.NEVER]) leaf that holds no value. Reaching it
+   * during evaluation aborts — [abort] = false (`continue`) abandons just the enclosing effect;
+   * [abort] = true (`break`) terminates the whole cast (the runtime drops any parked tail). It coerces
+   * to any expected slot type, so it can fill any branch of an `if_else`.
    */
-  object Skip : Expr() {
+  data class Skip(val abort: Boolean = false) : Expr() {
     override val type
       get() = ValueType.NEVER
   }
@@ -129,6 +131,17 @@ sealed class Expr {
   }
 
   /**
+   * Spawns an arrow at [pos] (owned by the caster) and yields it as an [ValueType.ENTITY]. Effectful:
+   * evaluating it spawns the entity, so it is reached once — as an effect's target — and a gambit
+   * reuses the same handle. [noGravity] = true makes the flight a straight line (constant-velocity
+   * intercepts hold). The arrow gets its velocity from a downstream effect, not here.
+   */
+  data class SummonArrow(val pos: Expr, val noGravity: Boolean) : Expr() {
+    override val type
+      get() = ValueType.ENTITY
+  }
+
+  /**
    * An entity selector — the target an effect acts on. `self` is a single [ValueType.ENTITY]
    * (0..1, also usable as an accessor subject); `area` is a [ValueType.LIST_ENTITY] (the entities
    * within [radius]), consumed by an effect's iterable target slot.
@@ -152,6 +165,7 @@ sealed class Expr {
     COORDS,
     EYES,
     VIEW_DIRECTION,
+    VELOCITY,
     HEALTH,
     MAX_HEALTH,
   }
@@ -168,6 +182,7 @@ sealed class Expr {
         is RayFacing -> null
         is RayEntity -> null
         is Cube -> null
+        is SummonArrow -> null
         is MakeVec3 -> null
         is Targets -> null
         is Compare -> null
@@ -186,6 +201,7 @@ sealed class Expr {
                   Op.MINUS -> a - b
                   Op.MUL -> a * b
                   Op.DIV -> if (b == 0.0) return null else a / b
+                  Op.POW -> Math.pow(a, b)
                 }
             if (r.isFinite()) r else null
           }
@@ -202,6 +218,7 @@ sealed class Expr {
         is RayFacing -> "ray_facing(${origin.describe()}, ${direction.describe()})"
         is RayEntity -> "ray_entity(${origin.describe()}, ${direction.describe()})"
         is Cube -> "cube(${cornerA.describe()}, ${cornerB.describe()})"
+        is SummonArrow -> "summon_arrow(${pos.describe()})"
         is MakeVec3 -> "vec3(${x.describe()}, ${y.describe()}, ${z.describe()})"
         is Targets -> {
           val args = listOfNotNull(radius, center).joinToString(", ") { it.describe() }
@@ -209,7 +226,7 @@ sealed class Expr {
         }
         is Compare -> "(${lhs.describe()} ${op.symbol} ${rhs.describe()})"
         is If -> "if(${cond.describe()}, ${then.describe()}, ${otherwise.describe()})"
-        is Skip -> "continue"
+        is Skip -> if (abort) "break" else "continue"
         is Gambit -> "gambit#${id.raw}"
         is Length -> "length(${vector.describe()})"
       }
@@ -222,6 +239,7 @@ private val Expr.Op.symbol: String
         Expr.Op.MINUS -> "-"
         Expr.Op.MUL -> "*"
         Expr.Op.DIV -> "/"
+        Expr.Op.POW -> "^"
       }
 
 private val Expr.CmpOp.symbol: String

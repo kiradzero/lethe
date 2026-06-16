@@ -160,6 +160,25 @@ object GlyphRegistry {
               description = "Teleports the target to a position",
           )
       )
+  val ADD_ENTITY_VELOCITY =
+      register(
+          GlyphDef(
+              id = id("add_entity_velocity"),
+              type = GlyphType.EFFECT,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              returnKind = GlyphReturnKind.VOID,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.ENTITY, "target", iterable = true),
+                      InputSlot(ValueType.VEC3, "velocity"),
+                  ),
+              // Priced on |velocity| at cast (SigilRuntime.manaPerTarget): a faster launch costs
+              // superlinearly more. The static HUD can't see a runtime velocity, so it reads ~0.
+              mana = ManaCost.Power(0.5, 2.0),
+              description = "Adds a velocity vector to the target entity",
+          )
+      )
 
   // A position-targeted effect: slot 0 is a VEC3 position, not an ENTITY (the runtime branches on
   // target type). Pair with get_ray_block to break the block under the crosshair.
@@ -411,6 +430,22 @@ object GlyphRegistry {
               description = "Divides the first number by the second",
           )
       )
+  val POW =
+      register(
+          GlyphDef(
+              id = id("pow"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.NUMBER,
+              returnKind = GlyphReturnKind.SCALAR,
+              inputs =
+                  listOf(
+                      InputSlot(ValueType.NUMBER, "base"),
+                      InputSlot(ValueType.NUMBER, "exponent"),
+                  ),
+              description = "Raises the base to the exponent (sqrt = pow x 0.5)",
+          )
+      )
   val LENGTH =
       register(
           GlyphDef(
@@ -545,6 +580,16 @@ object GlyphRegistry {
               description = "Skips the enclosing effect (use in an if_else branch)",
           )
       )
+  val BREAK =
+      register(
+          GlyphDef(
+              id = id("break"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.NEVER,
+              description = "Terminates the whole cast (use in an if_else branch)",
+          )
+      )
 
   // ── TECHNICAL — accessors ───────────────────────────────────────────────────
   // Selector-as-head: each accessor is a standalone glyph that reads one property of its subject
@@ -581,6 +626,17 @@ object GlyphRegistry {
               returns = ValueType.VEC3,
               inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
               description = "An entity's look direction",
+          )
+      )
+  val GET_ENTITY_VELOCITY =
+      register(
+          GlyphDef(
+              id = id("get_entity_velocity"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.VEC3,
+              inputs = listOf(InputSlot(ValueType.ENTITY, "entity")),
+              description = "An entity's current velocity (per tick)",
           )
       )
   val GET_ENTITY_HEALTH =
@@ -700,6 +756,20 @@ object GlyphRegistry {
                       InputSlot(ValueType.VEC3, "direction"),
                   ),
               description = "The first living entity hit by a ray from origin along direction",
+          )
+      )
+  val SUMMON_ENTITY_ARROW_NOGRAV =
+      register(
+          GlyphDef(
+              id = id("summon_entity_arrow_nograv"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.ENTITY,
+              inputs = listOf(InputSlot(ValueType.VEC3, "position")),
+              // Spawning a gravity-free projectile is dear (flat for now; the cheaper gravity arrow is
+              // a future glyph). Charged once at fire time like any per-cast cost.
+              mana = ManaCost.Const(8.0),
+              description = "Spawns a gravity-free arrow at a position and yields it",
           )
       )
 

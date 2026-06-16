@@ -6,6 +6,7 @@ import com.dzero.lethe.spell.editor.EditorOrigin
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.validate
+import com.dzero.lethe.spell.glyph.ValueType
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.parser.SigilParser
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -220,6 +221,144 @@ class SigilCompilerTest {
     }
 
     @Test fun validGambitReuseReady() = assertTrue(EditorFixtures.exampleE().validate().ready)
+  }
+
+  @Nested
+  inner class ArithTyping {
+
+    private fun magnitudeOf(src: String): Expr? =
+        (compile(src) as? SigilCompiler.Result.Ok)?.sigil?.effects?.getOrNull(0)?.args?.getOrNull(0)
+
+    // pow(N, N) -> NUMBER, lowering to an Expr.Arith with Op.POW.
+    @Test
+    fun powLowersToArithPow() {
+      val m = magnitudeOf("(spell (effect_heal self (pow (number val_2) (number val_3))))")
+      assertTrue(m is Expr.Arith && m.op == Expr.Op.POW && m.type == ValueType.NUMBER)
+    }
+
+    // mul(V, V) is the dot product: VEC3 operands, NUMBER result.
+    @Test
+    fun mulOfTwoVec3sIsDotProduct() {
+      val m = magnitudeOf("(spell (effect_heal self (mul $VEC2 $VEC2)))")
+      assertTrue(
+          m is Expr.Arith &&
+              m.op == Expr.Op.MUL &&
+              m.type == ValueType.NUMBER &&
+              m.lhs.type == ValueType.VEC3)
+    }
+
+    // Regression: mul(V, N) still scales a vec3 (result stays VEC3).
+    @Test
+    fun mulOfVec3AndScalarStaysVector() {
+      val dest =
+          (compile("(spell (effect_teleport self (mul $VEC2 (number val_2))))")
+                  as? SigilCompiler.Result.Ok)
+              ?.sigil
+              ?.effects
+              ?.getOrNull(0)
+              ?.args
+              ?.getOrNull(0)
+      assertTrue(dest is Expr.Arith && dest.type == ValueType.VEC3)
+    }
+
+    // pow is scalar-only: a vector operand is a type error, not a silent fold.
+    @Test
+    fun powRejectsVectorOperand() {
+      assertTrue(
+          hasError<CompileError.ScalarError>(
+              compile("(spell (effect_heal self (pow $VEC2 (number val_2))))")))
+    }
+  }
+
+  @Nested
+  inner class ControlFlowAndAccessors {
+
+    private fun healMagnitude(src: String): Expr? =
+        (compile(src) as? SigilCompiler.Result.Ok)?.sigil?.effects?.getOrNull(0)?.args?.getOrNull(0)
+
+    // break lowers to an aborting Skip sentinel; continue to a non-aborting one.
+    @Test
+    fun breakAndContinueLowerToSkipFlavours() {
+      val cond = "(lt (number val_1) (number val_2))"
+      val brk = healMagnitude("(spell (effect_heal self (if_else $cond break (number val_0))))")
+      val cont = healMagnitude("(spell (effect_heal self (if_else $cond continue (number val_0))))")
+      assertTrue(brk is Expr.If && (brk.then as? Expr.Skip)?.abort == true)
+      assertTrue(cont is Expr.If && (cont.then as? Expr.Skip)?.abort == false)
+    }
+
+    // get_entity_velocity is a VEC3 accessor lowering to Read(VELOCITY).
+    @Test
+    fun getEntityVelocityLowersToReadVelocity() {
+      val dest =
+          (compile("(spell (effect_teleport self (get_entity_velocity self)))")
+                  as? SigilCompiler.Result.Ok)
+              ?.sigil
+              ?.effects
+              ?.getOrNull(0)
+              ?.args
+              ?.getOrNull(0)
+      assertTrue(
+          dest is Expr.Read &&
+              dest.property == Expr.Property.VELOCITY &&
+              dest.type == ValueType.VEC3)
+    }
+  }
+
+  @Nested
+  inner class SummonAndVelocity {
+
+    private fun effect(src: String): com.dzero.lethe.spell.compiler.CompiledEffect? =
+        (compile(src) as? SigilCompiler.Result.Ok)?.sigil?.effects?.getOrNull(0)
+
+    // add_entity_velocity(summon_entity_arrow_nograv(pos), vel): the summoned arrow is the ENTITY
+    // target, the vector is the velocity arg — the whole launch composes in one effect.
+    @Test
+    fun summonFeedsAddVelocity() {
+      val eff = effect("(spell (add_entity_velocity (summon_entity_arrow_nograv $VEC0) $VEC2))")
+      assertTrue(eff != null)
+      assertEquals("lethe:add_entity_velocity", eff!!.glyph.id)
+      assertTrue(eff.target is Expr.SummonArrow && eff.target.type == ValueType.ENTITY)
+      assertEquals(ValueType.VEC3, eff.args.getOrNull(0)?.type)
+    }
+
+    // summon_entity_arrow_nograv yields an ENTITY, so it also satisfies an accessor subject.
+    @Test
+    fun summonIsAnEntityValue() {
+      val eff = effect("(spell (effect_ignite (summon_entity_arrow_nograv $VEC0) (number val_2)))")
+      assertTrue(eff?.target is Expr.SummonArrow)
+    }
+  }
+
+  @Nested
+  inner class GambitInCondition {
+
+    // Build: heal(self, #src=get_entity_health(self)); damage(self, if_else( (lt #gambit 6), 1, 0)).
+    // The gambit operand reuses the main-path source — the condition must accept it and validate.
+    private fun build(bindGambit: Boolean): RootNode {
+      val root = RootNode()
+      val heal = root.addEffect("effect_heal")
+      heal.input(0).drop("self")
+      val source = heal.input(1).drop("get_entity_health").also { it.input(0).drop("self") }
+      val dmg = root.addEffect("effect_damage")
+      dmg.input(0).drop("self")
+      val cond = dmg.input(1).drop("if_else").input(0).dropCondition()
+      cond.addGambitToken().also { if (bindGambit) it.source = source }
+      cond.addToken("lt")
+      cond.addToken("val_6")
+      cond.thenSlot.dropNumber("val_1")
+      cond.elseSlot.dropNumber("val_0")
+      return root
+    }
+
+    @Test fun boundGambitOperandValidates() = assertTrue(build(bindGambit = true).validate().ready)
+
+    @Test
+    fun unboundGambitOperandBadged() {
+      val d = build(bindGambit = false).validate()
+      assertTrue(!d.ready)
+      assertTrue(
+          d.errorsByOrigin.values.any { errs -> errs.any { it is CompileError.GambitUnbound } })
+    }
   }
 
   companion object {

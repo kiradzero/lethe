@@ -99,6 +99,7 @@ object SpellMetrics {
         walkXi(e.cornerA, depth + 1, bindings, acc)
         walkXi(e.cornerB, depth + 1, bindings, acc)
       }
+      is Expr.SummonArrow -> walkXi(e.pos, depth + 1, bindings, acc)
       is Expr.MakeVec3 -> {
         walkXi(e.x, depth + 1, bindings, acc)
         walkXi(e.y, depth + 1, bindings, acc)
@@ -184,6 +185,7 @@ object SpellMetrics {
           walk(e.cornerA)
           walk(e.cornerB)
         }
+        is Expr.SummonArrow -> walk(e.pos)
         is Expr.MakeVec3 -> {
           walk(e.x)
           walk(e.y)
@@ -257,6 +259,7 @@ object SpellMetrics {
         is Expr.RayFacing -> GlyphRegistry.GET_RAY_FACING.mana.eval(null)
         is Expr.RayEntity -> GlyphRegistry.GET_RAYCAST_ENTITY.mana.eval(null)
         is Expr.Cube -> GlyphRegistry.CUBE.mana.eval(null)
+        is Expr.SummonArrow -> GlyphRegistry.SUMMON_ENTITY_ARROW_NOGRAV.mana.eval(null)
         is Expr.MakeVec3 -> GlyphRegistry.MAKE_VEC3.mana.eval(null)
         is Expr.Length -> GlyphRegistry.LENGTH.mana.eval(null)
         is Expr.Num,
@@ -272,6 +275,7 @@ object SpellMetrics {
         Expr.Property.COORDS -> GlyphRegistry.GET_ENTITY_FEET
         Expr.Property.EYES -> GlyphRegistry.GET_ENTITY_EYES
         Expr.Property.VIEW_DIRECTION -> GlyphRegistry.GET_ENTITY_VIEW_DIRECTION
+        Expr.Property.VELOCITY -> GlyphRegistry.GET_ENTITY_VELOCITY
         Expr.Property.HEALTH -> GlyphRegistry.GET_ENTITY_HEALTH
         Expr.Property.MAX_HEALTH -> GlyphRegistry.GET_ENTITY_MAX_HEALTH
       }
@@ -292,6 +296,7 @@ object SpellMetrics {
         is Expr.RayFacing -> null // a vec3 normal, not a scalar magnitude
         is Expr.RayEntity -> null // an entity, not a scalar magnitude
         is Expr.Cube -> null // a vec3 list, not a scalar magnitude
+        is Expr.SummonArrow -> null // an entity, not a scalar magnitude
         is Expr.MakeVec3 -> null // a vec3, not a scalar magnitude
         is Expr.Length -> null // derived from a runtime vec3; no static nominal
         is Expr.Targets -> null
@@ -315,6 +320,7 @@ object SpellMetrics {
               Expr.Op.MINUS -> a - b
               Expr.Op.MUL -> a * b
               Expr.Op.DIV -> if (b == 0.0) return null else a / b
+              Expr.Op.POW -> Math.pow(a, b).let { if (it.isFinite()) it else return null }
             }
           }
         }

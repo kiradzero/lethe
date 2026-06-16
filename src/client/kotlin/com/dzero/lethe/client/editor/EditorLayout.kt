@@ -3,6 +3,7 @@ package com.dzero.lethe.client.editor
 import com.dzero.lethe.spell.editor.GlyphInstance
 import com.dzero.lethe.spell.editor.Node
 import com.dzero.lethe.spell.editor.ConditionNode
+import com.dzero.lethe.spell.editor.GambitNode
 import com.dzero.lethe.spell.editor.NumberNode
 import com.dzero.lethe.spell.editor.RootNode
 import com.dzero.lethe.spell.editor.Slot
@@ -306,6 +307,7 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
     fun pos(node: Node): P {
         if (node === root) return rootP
         curNode[node]?.let { return it }
+        curToken[node]?.let { return it } // a condition operand token (e.g. a gambit) lives here, not curNode
         return targetNodes[node]?.let { P(it.x, it.y) } ?: P(rootP.x, rootP.y)
     }
 
@@ -579,6 +581,14 @@ class EditorLayout(val root: RootNode, private val anchorX: Float, private val a
         rec(root)
         return out
     }
+
+    /** Every gambit reference in the visible tree, including condition operand tokens — those aren't
+     *  child nodes, so [visibleNodes] alone misses them (used for wiring/flow enumeration). */
+    fun gambitNodes(): List<GambitNode> =
+        visibleNodes().flatMap { n ->
+            (if (n is GambitNode) listOf(n) else emptyList()) +
+                (if (n is ConditionNode) n.tokens.filterIsInstance<GambitNode>() else emptyList())
+        }
 
     private fun subtree(node: Node): List<Node> {
         val out = mutableListOf<Node>()

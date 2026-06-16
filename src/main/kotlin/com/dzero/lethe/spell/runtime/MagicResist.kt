@@ -2,6 +2,7 @@ package com.dzero.lethe.spell.runtime
 
 import com.dzero.lethe.spell.attribute.ModAttributes
 import net.minecraft.core.BlockPos
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.level.Level
@@ -32,11 +33,12 @@ object MagicResist {
 
   fun fromHardness(hardness: Double): Double = maxOf(BLOCK_FLOOR, hardness * BLOCK_K)
 
-  fun entity(target: LivingEntity, caster: LivingEntity): Double =
+  fun entity(target: Entity, caster: LivingEntity): Double =
       when {
         target === caster -> SELF_RESIST
         target is Player -> target.getAttributeValue(ModAttributes.MAGIC_RESIST)
-        else -> fromMaxHealth(target.maxHealth.toDouble())
+        target is LivingEntity -> fromMaxHealth(target.maxHealth.toDouble())
+        else -> 1.0 // a non-living entity (e.g. a summoned projectile) has no magic resistance
       }
 
   fun block(level: Level, pos: BlockPos): Double =

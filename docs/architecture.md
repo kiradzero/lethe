@@ -21,6 +21,19 @@ hit block's face normal. `ValueType` += STRING/NBT/INVENTORY/LIST; `ShapeClass`/
 `ValueType.shapeClass()` kept as latent data — data-type now renders on the **edge**
 (`client/editor/TypePalette` hue + mana flow), not as a shape.
 
+**2026-06 additions (intercept/ballistics):** `pow`(base,exp → N) gives `sqrt` as `pow x 0.5`;
+`mul(VEC3,VEC3) → NUMBER` is the **dot product** (the only Arith whose operands aren't scalars —
+`mul(V,n)`/`div(V,n)` scale, `plus`/`minus`(V,V) combine, so `normalize = v / length(v)` needs no
+glyph). `get_entity_velocity` (ENTITY → VEC3, reads `deltaMovement`, per-tick). `break` =
+whole-cast abort, the `continue` sibling (both are `Expr.Skip`, `break` sets `abort=true`).
+`add_entity_velocity` effect (ENTITY target + VEC3, `deltaMovement +=`, mana = `Power` on `|vel|`).
+`summon_entity_arrow_nograv` (VEC3 → ENTITY, `Expr.SummonArrow`): spawns a NoGravity arrow owned by
+the caster (kill-feed attribution) and yields it. The runtime **ENTITY domain widened from
+`LivingEntity` to `Entity`** so a summoned projectile flows through it; living-only effects
+(`heal`/`slow`/`speed`) no-op on a non-living target (mana already charged = caster's mistake),
+`damage`/`ignite`/`teleport`/`add_entity_velocity` work on any `Entity`. Selectors (`area`,
+`get_raycast_entity`) still resolve living entities only — no behaviour change to existing spells.
+
 `GlyphForm`/`GlyphForms` = the drawn-shape language: a single-stroke path as a hex string of
 16-neighbour moves ordered **radially CCW** (index i = i·22.5°; `0x0`=(+1,0) … `0xf`=(+2,−1);
 inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. A form must be Euler-traceable
@@ -31,7 +44,8 @@ drawability for every form at load. `GlyphFormTest` proves match.
 ## spell/compiler — typed Expr IR
 
 `Expr` = typed runtime-evaluated value expr (`Num`/`Arith`/`Read`/`Targets`/`Compare`/`If`/`Skip`/
-`Cube`). **Lists (stability-system §7):** `ValueType.LIST_ENTITY`/`LIST_VEC3` (one level deep, no
+`Cube`/`SummonArrow`). `Arith.Op` += `POW`; `Read.Property` += `VELOCITY`; `Skip(abort)` (abort ⇒
+`break` throws `AbortCast`, caught in `runFrom` → `SpellScheduler.cancel(ctx)` drops the parked tail). **Lists (stability-system §7):** `ValueType.LIST_ENTITY`/`LIST_VEC3` (one level deep, no
 nesting; helpers `isList`/`element`/`asList`), `InputSlot.iterable` slots also accept
 `type.asList` and the effect maps over the elements; `area` returns LIST_ENTITY, `cube(a,b)` →
 LIST_VEC3 (`Expr.Cube`).
@@ -230,7 +244,12 @@ and `font`/size are set by MC after construction:
 - `KeyPan` — WASD pan + Q/E zoom (eased velocity, floor/ceil dead-stop); `CommitGesture` — the
   open-arc confirm chord (grab a gap edge → reach the other → release commits via callback);
   `GambitWiring` — gambit modality (modal aim: LMB bind / RMB·Esc cancel; hover `GambitFlow`;
-  tracer; `unlink`), hit-tests via the TreeController's `canvasTarget` callback; `BookBar` — the S4
+  tracer; `unlink`), hit-tests via the TreeController's `canvasTarget` callback. A gambit may now
+  fill a **condition operand** too (`IfCircle` accepts it, `ConditionNode.addGambitToken` makes a real
+  `GambitNode` token — not a plain node — so it binds/serializes/round-trips; `EditorLayout.pos`
+  resolves token positions and `gambitNodes()` enumerates condition-token gambits for flow). A third
+  **"links: all"** toggle (beside notes/errors) streams every bound link, not just the hovered one
+  (`GambitWiring.showAll`). `BookBar` — the S4
   name-field + Save top bar (null `bookContext` → no bar), save itself stays a Screen callback.
 - `ArgSwap` — drag-swap a node's **same-typed** argument children (subtask 3): grabs the node under the
   cursor by its **whole body** (`EditorLayout.nodeAt`, like selection — so a number/operator is grabbed

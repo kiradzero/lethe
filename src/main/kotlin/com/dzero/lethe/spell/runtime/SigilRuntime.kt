@@ -14,8 +14,12 @@ import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.effect.MobEffects
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.projectile.ProjectileUtil
+import net.minecraft.world.entity.projectile.arrow.Arrow
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
@@ -49,6 +53,10 @@ object SigilRuntime {
   // it is pure control flow, never logged.
   private object SkipEffect : RuntimeException(null, null, false, false)
 
+  // Thrown when evaluation reaches a `break` sentinel (Expr.Skip with abort = true): it unwinds past
+  // the per-effect SkipEffect catch up to runFrom, which drops any parked tail and ends the cast.
+  private object AbortCast : RuntimeException(null, null, false, false)
+
   fun execute(sigil: CompiledSigil, ctx: SpellContext): CastResult {
     // [ctx] already carries the spell's Gambit bindings (SpellCaster prepared it) — completion/feedback
     // must key off this same object, so we do NOT re-copy here.
@@ -63,7 +71,15 @@ object SigilRuntime {
   // rate. A parked tail (delay/stagger) is a separate later burst; staggered elements flush over their
   // period instead (amortised), so they're metered gentler than an instant burst of the same total.
   private fun runFrom(sigil: CompiledSigil, start: Int, ctx: SpellContext): CastResult {
-    val r = runStepsFrom(sigil, start, ctx)
+    // A `break` anywhere in this burst unwinds here as AbortCast: drop any parked tail (a running
+    // stagger / pending timer for this cast) so nothing resumes, then close out the cast normally.
+    val r =
+        try {
+          runStepsFrom(sigil, start, ctx)
+        } catch (_: AbortCast) {
+          SpellScheduler.cancel(ctx)
+          CastResult.Cast
+        }
     flushMeter(ctx, 1L)
     return r
   }
@@ -159,10 +175,15 @@ object SigilRuntime {
   // An effect's live mana per target: its glyph's cost evaluated at the first NUMBER arg's runtime
   // value (mirrors SpellMetrics.effectMagnitude but live). A `continue` here propagates out, abandoning
   // the effect (entity/block branches) or just this element (stagger thunk) — same as magnitude eval.
-  private fun manaPerTarget(effect: CompiledEffect, ctx: SpellContext): Double =
-      effect.glyph.mana.eval(
-          effect.args.firstOrNull { it.type == ValueType.NUMBER }?.let { evalNumber(it, ctx) }
-      )
+  private fun manaPerTarget(effect: CompiledEffect, ctx: SpellContext): Double {
+    // add_entity_velocity has no scalar arg — its magnitude is the *length* of the velocity vector, so
+    // a faster launch costs (super)linearly more. Everything else prices off its first NUMBER arg.
+    val magnitude =
+        if (effect.glyph === GlyphRegistry.ADD_ENTITY_VELOCITY)
+            effect.args.firstOrNull { it.type == ValueType.VEC3 }?.let { evalVec3(it, ctx).length() }
+        else effect.args.firstOrNull { it.type == ValueType.NUMBER }?.let { evalNumber(it, ctx) }
+    return effect.glyph.mana.eval(magnitude)
+  }
 
   // Block magic-resistance (rev 2 step 4) applies only to break_block — the one effect whose target IS
   // the block, so it pays the block's hardness (dirt cheap, obsidian dear). Other position effects (the
@@ -371,8 +392,9 @@ object SigilRuntime {
   // ── Target resolution ────────────────────────────────────────────────────
   // Entity exprs are set-valued: self → [caster], get_raycast_entity → 0..1, area → entities in range.
 
-  private fun evalEntities(expr: Expr, ctx: SpellContext): List<LivingEntity> =
+  private fun evalEntities(expr: Expr, ctx: SpellContext): List<Entity> =
       when (expr) {
+        is Expr.SummonArrow -> listOfNotNull(spawnArrow(expr, ctx))
         is Expr.Targets ->
             when (expr.kind) {
               Expr.TargetKind.SELF -> listOf(ctx.caster)
@@ -392,7 +414,7 @@ object SigilRuntime {
             if (evalBoolean(expr.cond, ctx)) evalEntities(expr.then, ctx)
             else evalEntities(expr.otherwise, ctx)
         is Expr.Gambit -> gambit(expr, ctx) { evalEntities(it, ctx) }
-        is Expr.Skip -> throw SkipEffect
+        is Expr.Skip -> throw if (expr.abort) AbortCast else SkipEffect
         else -> emptyList()
       }
 
@@ -409,6 +431,20 @@ object SigilRuntime {
     return hit?.entity as? LivingEntity
   }
 
+  // Spawns one arrow at the resolved position, owned by the caster (so the kill feed attributes it),
+  // and returns it as the value of a `summon_entity_arrow_nograv` expr. NoGravity makes the launch a
+  // straight line, matching a constant-velocity intercept solve. The arrow carries no velocity yet —
+  // an add_entity_velocity effect (or any VEC3-targeting use) sets it. Evaluated once per cast (it is
+  // an effect's target), so it spawns exactly one arrow; a gambit reuses the same handle.
+  private fun spawnArrow(expr: Expr.SummonArrow, ctx: SpellContext): Entity {
+    val pos = evalVec3(expr.pos, ctx)
+    val arrow = Arrow(ctx.level, pos.x, pos.y, pos.z, ItemStack(Items.ARROW), ItemStack.EMPTY)
+    arrow.setNoGravity(expr.noGravity)
+    arrow.setOwner(ctx.caster)
+    ctx.level.addFreshEntity(arrow)
+    return arrow
+  }
+
   // Vec3-list exprs are the position generators: cube → every block centre in its box. Mirrors
   // evalEntities (If/Gambit/Skip threaded through), so it composes inside branches and gambits.
   private fun evalVec3List(expr: Expr, ctx: SpellContext): List<Vec3> =
@@ -418,7 +454,7 @@ object SigilRuntime {
             if (evalBoolean(expr.cond, ctx)) evalVec3List(expr.then, ctx)
             else evalVec3List(expr.otherwise, ctx)
         is Expr.Gambit -> gambit(expr, ctx) { evalVec3List(it, ctx) }
-        is Expr.Skip -> throw SkipEffect
+        is Expr.Skip -> throw if (expr.abort) AbortCast else SkipEffect
         else -> emptyList()
       }
 
@@ -438,9 +474,13 @@ object SigilRuntime {
 
   // ── Effects ──────────────────────────────────────────────────────────────
 
-  private fun applyEffect(effect: CompiledEffect, entity: LivingEntity, ctx: SpellContext) {
+  // [entity] is any Entity (the ENTITY domain widened so summoned projectiles flow through). Effects
+  // that only make sense on something living (heal, status effects) no-op on a non-living target — the
+  // mana was already charged in applyStep, so a mistargeted heal is the caster's wasted cast.
+  private fun applyEffect(effect: CompiledEffect, entity: Entity, ctx: SpellContext) {
     when (effect.glyph.id) {
-      "lethe:effect_heal" -> entity.heal(num(effect, ctx).toFloat().coerceAtLeast(0f))
+      "lethe:effect_heal" ->
+          (entity as? LivingEntity)?.heal(num(effect, ctx).toFloat().coerceAtLeast(0f))
       "lethe:effect_damage" ->
           entity.hurt(
               ctx.level.damageSources().magic(),
@@ -452,7 +492,7 @@ object SigilRuntime {
         entity.teleportTo(d.x, d.y, d.z)
       }
       "lethe:effect_slow" ->
-          entity.addEffect(
+          (entity as? LivingEntity)?.addEffect(
               MobEffectInstance(
                   MobEffects.SLOWNESS,
                   (num(effect, ctx) * 20).toInt().coerceAtLeast(20),
@@ -460,13 +500,18 @@ object SigilRuntime {
               )
           )
       "lethe:effect_speed" ->
-          entity.addEffect(
+          (entity as? LivingEntity)?.addEffect(
               MobEffectInstance(
                   MobEffects.SPEED,
                   (num(effect, ctx) * 20).toInt().coerceAtLeast(20),
                   1,
               )
           )
+      "lethe:add_entity_velocity" -> {
+        val v = evalVec3(effect.args[0], ctx)
+        entity.deltaMovement = entity.deltaMovement.add(v)
+        entity.hurtMarked = true // forces the server to sync the new velocity to clients
+      }
     }
   }
 
@@ -523,24 +568,31 @@ object SigilRuntime {
         is Expr.Num -> expr.value
         is Expr.Gambit -> gambit(expr, ctx) { evalNumber(it, ctx) }
         is Expr.Length -> evalVec3(expr.vector, ctx).length()
-        is Expr.Arith -> {
-          val a = evalNumber(expr.lhs, ctx)
-          val b = evalNumber(expr.rhs, ctx)
-          when (expr.op) {
-            Expr.Op.PLUS -> a + b
-            Expr.Op.MINUS -> a - b
-            Expr.Op.MUL -> a * b
-            Expr.Op.DIV -> if (b == 0.0) 0.0 else a / b
-          }
-        }
+        is Expr.Arith ->
+            // A NUMBER-typed MUL with vec3 operands is a dot product (the only Arith whose operands
+            // aren't themselves scalars); everything else folds two scalar operands.
+            if (expr.op == Expr.Op.MUL && expr.lhs.type == ValueType.VEC3) {
+              evalVec3(expr.lhs, ctx).dot(evalVec3(expr.rhs, ctx))
+            } else {
+              val a = evalNumber(expr.lhs, ctx)
+              val b = evalNumber(expr.rhs, ctx)
+              when (expr.op) {
+                Expr.Op.PLUS -> a + b
+                Expr.Op.MINUS -> a - b
+                Expr.Op.MUL -> a * b
+                Expr.Op.DIV -> if (b == 0.0) 0.0 else a / b
+                Expr.Op.POW -> Math.pow(a, b)
+              }
+            }
         is Expr.Read -> {
           val e = subject(expr.subject, ctx)
           when (expr.property) {
-            Expr.Property.HEALTH -> e?.health?.toDouble() ?: 0.0
-            Expr.Property.MAX_HEALTH -> e?.maxHealth?.toDouble() ?: 0.0
+            Expr.Property.HEALTH -> (e as? LivingEntity)?.health?.toDouble() ?: 0.0
+            Expr.Property.MAX_HEALTH -> (e as? LivingEntity)?.maxHealth?.toDouble() ?: 0.0
             Expr.Property.COORDS,
             Expr.Property.EYES,
-            Expr.Property.VIEW_DIRECTION -> 0.0 // unreachable: compiler types these as VEC3
+            Expr.Property.VIEW_DIRECTION,
+            Expr.Property.VELOCITY -> 0.0 // unreachable: compiler types these as VEC3
           }
         }
         is Expr.RayBlock -> 0.0 // unreachable: compiler types these as VEC3
@@ -549,11 +601,12 @@ object SigilRuntime {
         is Expr.Targets,
         is Expr.RayEntity -> 0.0 // unreachable: compiler types these as ENTITY
         is Expr.Cube -> 0.0 // unreachable: compiler types this as LIST_VEC3
+        is Expr.SummonArrow -> 0.0 // unreachable: compiler types this as ENTITY
         is Expr.Compare -> 0.0 // unreachable: compiler types these as BOOL
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalNumber(expr.then, ctx)
             else evalNumber(expr.otherwise, ctx)
-        is Expr.Skip -> throw SkipEffect
+        is Expr.Skip -> throw if (expr.abort) AbortCast else SkipEffect
       }
 
   // Evaluates a BOOL expr. Compare reads both operands as numbers (NUMBER-only for v1); == / != use
@@ -576,7 +629,7 @@ object SigilRuntime {
             if (evalBoolean(expr.cond, ctx)) evalBoolean(expr.then, ctx)
             else evalBoolean(expr.otherwise, ctx)
         is Expr.Gambit -> gambit(expr, ctx) { evalBoolean(it, ctx) }
-        is Expr.Skip -> throw SkipEffect
+        is Expr.Skip -> throw if (expr.abort) AbortCast else SkipEffect
         is Expr.Num,
         is Expr.Arith,
         is Expr.Read,
@@ -587,6 +640,7 @@ object SigilRuntime {
         is Expr.Length,
         is Expr.Targets,
         is Expr.Cube -> false // unreachable: compiler types these as non-BOOL
+        is Expr.SummonArrow -> false // unreachable: compiler types this as ENTITY
       }
 
   private fun evalVec3(expr: Expr, ctx: SpellContext): Vec3 =
@@ -597,6 +651,7 @@ object SigilRuntime {
             Expr.Property.COORDS -> e?.position() ?: Vec3.ZERO
             Expr.Property.EYES -> e?.eyePosition ?: Vec3.ZERO
             Expr.Property.VIEW_DIRECTION -> e?.lookAngle ?: Vec3.ZERO
+            Expr.Property.VELOCITY -> e?.deltaMovement ?: Vec3.ZERO
             else -> Vec3.ZERO // unreachable: compiler types these as NUMBER
           }
         }
@@ -612,6 +667,7 @@ object SigilRuntime {
                 val d = evalNumber(expr.rhs, ctx)
                 if (d == 0.0) Vec3.ZERO else evalVec3(expr.lhs, ctx).scale(1.0 / d)
               }
+              Expr.Op.POW -> Vec3.ZERO // unreachable: pow is typed NUMBER
             }
         is Expr.RayBlock -> {
           val hit = rayHit(expr.origin, expr.direction, ctx)
@@ -628,12 +684,13 @@ object SigilRuntime {
         is Expr.Targets,
         is Expr.RayEntity -> Vec3.ZERO // unreachable: compiler types these as ENTITY
         is Expr.Cube -> Vec3.ZERO // unreachable: compiler types this as LIST_VEC3
+        is Expr.SummonArrow -> Vec3.ZERO // unreachable: compiler types this as ENTITY
         is Expr.Compare -> Vec3.ZERO // unreachable: compiler types these as BOOL
         is Expr.If ->
             if (evalBoolean(expr.cond, ctx)) evalVec3(expr.then, ctx)
             else evalVec3(expr.otherwise, ctx)
         is Expr.Gambit -> gambit(expr, ctx) { evalVec3(it, ctx) }
-        is Expr.Skip -> throw SkipEffect
+        is Expr.Skip -> throw if (expr.abort) AbortCast else SkipEffect
       }
 
   // Shared clip for the raycast accessors: from the evaluated origin along the normalized direction,
@@ -646,7 +703,7 @@ object SigilRuntime {
   }
 
   // An accessor's subject is any ENTITY expr; we read the first entity it yields (null if empty).
-  private fun subject(s: Expr, ctx: SpellContext): LivingEntity? = evalEntities(s, ctx).firstOrNull()
+  private fun subject(s: Expr, ctx: SpellContext): Entity? = evalEntities(s, ctx).firstOrNull()
 
   // Task-E proof (/lethe staggertest): the runtime half of stagger — staggerThunks snapshots a body
   // effect's resolved targets into one thunk per element. Thunks are built but NOT fired (no world

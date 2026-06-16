@@ -263,24 +263,26 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
     drawTopBar(g, mouseX, mouseY, t)
   }
 
-  // ── "show all" toggles (1.8 notes + #4 errors) ────────────────────────────────
-  private enum class Toggle { NOTES, ERRORS }
+  // ── "show all" toggles (1.8 notes + #4 errors + gambit links) ─────────────────
+  private enum class Toggle { NOTES, ERRORS, LINKS }
 
   private fun toggleRect(which: Toggle): FloatArray {
+    val i = which.ordinal
     if (treePanel.folded) {
       val s = 16f
-      val y = TreePanel.TOP + TreePanel.ICON + 4f + (if (which == Toggle.NOTES) 0f else s + 2f)
+      val y = TreePanel.TOP + TreePanel.ICON + 4f + i * (s + 2f)
       return floatArrayOf(TreePanel.MARGIN, y, s, s)
     }
     val strip = treePanel.stripRect(height)
-    val bw = (treePanel.width - 9f) / 2f
-    val x = if (which == Toggle.NOTES) strip[0] + 3f else strip[0] + 6f + bw
+    val bw = (treePanel.width - 12f) / 3f
+    val x = strip[0] + 3f + i * (bw + 3f)
     return floatArrayOf(x, strip[1] + 2f, bw, 14f)
   }
 
   private fun drawShowAllButton(g: GuiGraphicsExtractor) {
     drawToggle(g, toggleRect(Toggle.NOTES), "notes", "N", commentLayer.showAll, commentLayer.hasComments())
     drawToggle(g, toggleRect(Toggle.ERRORS), "errors", "!", errorOverlay.showAll, errorOverlay.hasErrors())
+    drawToggle(g, toggleRect(Toggle.LINKS), "links", "G", gambits.showAll, gambits.hasGambits())
   }
 
   private fun drawToggle(
@@ -302,6 +304,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
     fun hit(t: Toggle): Boolean { val r = toggleRect(t); return mx >= r[0] && mx <= r[0] + r[2] && my >= r[1] && my <= r[1] + r[3] }
     if (commentLayer.hasComments() && hit(Toggle.NOTES)) return Toggle.NOTES
     if (errorOverlay.hasErrors() && hit(Toggle.ERRORS)) return Toggle.ERRORS
+    if (gambits.hasGambits() && hit(Toggle.LINKS)) return Toggle.LINKS
     return null
   }
 
@@ -337,6 +340,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
       when (it) {
         Toggle.NOTES -> commentLayer.toggleShowAll()
         Toggle.ERRORS -> errorOverlay.toggleShowAll()
+        Toggle.LINKS -> gambits.toggleShowAll()
       }
       return true
     }
@@ -495,7 +499,10 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
 
   private fun place(target: DropTarget, def: GlyphDef): GlyphInstance? {
     if (def.role !in target.acceptedRoles) return null
-    if (def.id == GlyphRegistry.GAMBIT.id && target !is DropTarget.ValueSlot) return null
+    if (def.id == GlyphRegistry.GAMBIT.id &&
+        target !is DropTarget.ValueSlot &&
+        target !is DropTarget.IfCircle)
+        return null
     // read_runic_tablet is replaced in place by the held tablet's recorded subtree — it never becomes a
     // node. Reconstruct, clear ids (the host renumbers on commit), and splice into the value slot.
     if (def.id == GlyphRegistry.READ_RUNIC_TABLET.id) {
@@ -557,7 +564,11 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
         target.node.glyphs.last()
       }
       is DropTarget.IfCircle -> {
-        target.node.addToken(def.id)
+        if (def.id == GlyphRegistry.GAMBIT.id) {
+          val gambit = target.node.addGambitToken()
+          layout.refresh()
+          gambits.arm(gambit)
+        } else target.node.addToken(def.id)
         null
       }
     }

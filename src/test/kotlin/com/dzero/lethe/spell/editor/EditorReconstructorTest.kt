@@ -63,6 +63,23 @@ class EditorReconstructorTest {
                     n.input(1).child = GambitNode().also { it.source = src }
                   }
                 },
+            "gambit operand in condition" to
+                {
+                  val src = NumberNode().also { it.addDigit("lethe:val_3") }
+                  nodeFor("lethe:plus").also { n ->
+                    n.input(0).child = src
+                    n.input(1).child =
+                        nodeFor("lethe:if_else").also { ifn ->
+                          val cond = ConditionNode()
+                          ifn.input(0).child = cond
+                          cond.addGambitToken().also { it.source = src } // operand A reuses #src
+                          cond.addToken("lethe:lt")
+                          cond.addToken("lethe:val_5")
+                          cond.thenSlot.child = NumberNode().also { it.addDigit("lethe:val_1") }
+                          cond.elseSlot.child = NumberNode().also { it.addDigit("lethe:val_0") }
+                        }
+                  }
+                },
         )
     return cases.map { (name, build) ->
       DynamicTest.dynamicTest(name) {

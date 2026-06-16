@@ -264,7 +264,12 @@ object EditorDraft {
       val cond = slot.dropCondition().apply { stableId = id }
       dto.inputs.getOrNull(0)?.let { restoreNode(cond.thenSlot, it) }
       dto.inputs.getOrNull(1)?.let { restoreNode(cond.elseSlot, it) }
-      dto.tokens.forEach { td -> fillNode(cond.addToken(td.glyph).apply { stableId = td.id ?: UNSET_ID }, td) }
+      dto.tokens.forEach { td ->
+        // A gambit operand token must be rebuilt as a GambitNode (not a plain token) so the
+        // post-load binding pass (resolve(...) as? GambitNode) re-wires its source.
+        if (td.glyph == "lethe:gambit") cond.addGambitToken().stableId = td.id ?: UNSET_ID
+        else fillNode(cond.addToken(td.glyph).apply { stableId = td.id ?: UNSET_ID }, td)
+      }
       return
     }
     fillNode(slot.drop(dto.glyph).apply { stableId = id }, dto)

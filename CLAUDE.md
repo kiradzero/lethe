@@ -94,9 +94,13 @@ server-authoritative; the editor submits via C2S and the server re-compiles + re
 **Done & in-game verified:** M0–M5 (IR→runtime→metrics→lexicon→focus→editor), timer/if_else/
 continue/gambit, zappy render + editor redesign + refactor (thin Screen + helpers), Lethe book
 S0–S6 (spellbook item, Lexicon tab), **Runic Tablet subtree record/read** (write/read_runic_tablet —
-replaced the cut per-player macro system). **Pending:** S7 Guidebook, craft recipe + real textures, the
-three missing glyph forms, M6 unlock sources, M7 network hardening. Detail: `docs/architecture.md`
-"Feature notes" + `ROADMAP.md`; next-step candidates: `docs/ideas-2026-06.md`.
+replaced the cut per-player macro system). **Ballistics glyphs (2026-06):** `pow`, `mul`-as-dot,
+`get_entity_velocity`, `break`, `add_entity_velocity`, `summon_entity_arrow_nograv` (ENTITY domain
+widened to `Entity`); gambit usable as a condition operand + "links: all" toggle. **Pending:** S7
+Guidebook, craft recipe + real textures, the two remaining formless glyphs (`get_entity_health`,
+`get_entity_max_health`), M6 unlock sources, **multi-mana system** (see `docs/dev-guide-2026-06.md`).
+Detail: `docs/architecture.md` "Feature notes" + `ROADMAP.md`; next-step candidates:
+`docs/ideas-2026-06.md`.
 
 ## Write it right the first time (lessons from the 2026-06 refactors)
 
