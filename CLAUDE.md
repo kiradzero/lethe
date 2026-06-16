@@ -82,9 +82,12 @@ server-authoritative; the editor submits via C2S and the server re-compiles + re
   (`get` before `entity_`). A regular node holds one glyph; the root effect ring and a `number`
   circle are the multi-glyph containers; no `get`/companion mechanic.
 - Pure-logic proofs are JUnit5 under `src/test/kotlin` — run `./gradlew test` (GlyphForm, GlyphTone,
-  SpellLayout, SpellMetrics, SigilCompiler stagger+gambit, EditorReconstructor). World-needing proofs
-  stay as dev commands: `/lethe editortest|gambittest|staggertest|interruptiontest|manatest|resisttest`
-  (gambit/stagger keep only their runtime tail; the compiler checks moved to JUnit).
+  SpellLayout, SpellMetrics, SigilCompiler stagger+gambit, EditorReconstructor, EditorModel,
+  Interruption, ManaMetering, MagicResist). **No MC bootstrap** — anything reading a vanilla registry
+  (e.g. `ModAttributes.MAGIC_RESIST` via `BuiltInRegistries`) throws `ExceptionInInitializerError` in a
+  test and must stay a dev command. Remaining dev commands need a live player+world:
+  `/lethe gambittest|staggertest` (runtime tail only; compiler checks are in JUnit) and `/lethe resisttest`
+  (the attribute-default calibration only).
 
 ## Status (2026-06)
 

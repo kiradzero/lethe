@@ -49,3 +49,6 @@ kls-classpath
 
 # Kotlin incremental compile cache
 .kotlin/
+
+# Runtime logs
+logs/
