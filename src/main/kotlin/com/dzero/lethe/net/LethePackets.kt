@@ -11,6 +11,7 @@ import com.dzero.lethe.spell.runtime.feedback
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
+import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.item.ItemStack
@@ -28,7 +29,27 @@ import net.silkmc.silk.network.packet.s2cPacket
  */
 object LethePackets {
 
+  private val LOG = org.slf4j.LoggerFactory.getLogger("lethe-net")
+
   private fun id(path: String) = Identifier.fromNamespaceAndPath("lethe", path)
+
+  /**
+   * Run a server-side packet handler on the main thread, isolated: a crafted packet that throws is
+   * logged and dropped, never propagated onto the server thread (M7 hardening).
+   */
+  private inline fun guard(server: MinecraftServer, crossinline body: () -> Unit) {
+    server.execute {
+      try {
+        body()
+      } catch (t: Throwable) {
+        LOG.error("Lethe packet handler failed", t)
+      }
+    }
+  }
+
+  /** Send a red rejection notice to the player (storage caps, ownership, etc.). */
+  private fun reject(player: ServerPlayer, reason: String) =
+      player.sendSystemMessage(Component.literal(reason).withStyle(ChatFormatting.RED))
 
   /** C2S editor commit (M5.3.6): the client sends its strictly-lowered, locally-validated tree. */
   val submitSpell = c2sPacket<SigilNode>(id("submit_spell"))
@@ -93,7 +114,7 @@ object LethePackets {
     submitSpell.receiveOnServer { node, ctx ->
       val player = ctx.player
       // The receiver runs in a coroutine; hop to the server thread before touching world state.
-      ctx.server.execute {
+      guard(ctx.server) {
         val (msg, ok) = SpellSubmission.submit(player, player.level(), node).feedback()
         // A successful cast's readout is delivered asynchronously via the context sink (it may be a
         // delayed cast), so its synchronous message is empty — don't send a blank line for it.
@@ -104,28 +125,35 @@ object LethePackets {
       }
     }
 
-    openBook.receiveOnServer { _, ctx -> val p = ctx.player; ctx.server.execute { openBookFor(p) } }
+    openBook.receiveOnServer { _, ctx -> val p = ctx.player; guard(ctx.server) { openBookFor(p) } }
 
     saveSpell.receiveOnServer { msg, ctx ->
       val player = ctx.player
-      ctx.server.execute {
+      guard(ctx.server) {
         // Save reply is open = true (save happens only from the editor → reopen the book).
-        val stack = heldSpellbook(player) ?: return@execute
+        val stack = heldSpellbook(player) ?: return@guard
         val c = stack.content()
-        if (c.owner != null && c.owner != player.uuid) return@execute
-        val (next, savedId) = c.upsert(msg.id, msg.name, msg.payload)
+        if (c.owner != null && c.owner != player.uuid) return@guard
+        // Storage caps: reject an oversized payload or a book already full; names just truncate.
+        if (msg.payload.length > SpellbookContent.MAX_PAYLOAD_LEN)
+            return@guard reject(player, "Spell too large to save.")
+        val isNew = msg.id == null || c.spells.none { it.id == msg.id }
+        if (isNew && c.spells.size >= SpellbookContent.MAX_SPELLS)
+            return@guard reject(player, "Spellbook is full (${SpellbookContent.MAX_SPELLS} spells).")
+        val (next, savedId) = c.upsert(msg.id, SpellbookContent.clampName(msg.name), msg.payload)
         stack.set(ModDataComponents.SPELLBOOK, next)
         sync(player, next, open = true, savedId = savedId)
       }
     }
     renameSpell.receiveOnServer { msg, ctx ->
-      val p = ctx.player; ctx.server.execute { mutate(p, open = false) { it.rename(msg.id, msg.name) } }
+      val p = ctx.player
+      guard(ctx.server) { mutate(p, open = false) { it.rename(msg.id, SpellbookContent.clampName(msg.name)) } }
     }
     deleteSpell.receiveOnServer { msg, ctx ->
-      val p = ctx.player; ctx.server.execute { mutate(p, open = false) { it.delete(msg.id) } }
+      val p = ctx.player; guard(ctx.server) { mutate(p, open = false) { it.delete(msg.id) } }
     }
     reorderSpells.receiveOnServer { msg, ctx ->
-      val p = ctx.player; ctx.server.execute { mutate(p, open = false) { it.reorder(msg.ids) } }
+      val p = ctx.player; guard(ctx.server) { mutate(p, open = false) { it.reorder(msg.ids) } }
     }
   }
 }

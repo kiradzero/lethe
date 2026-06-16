@@ -1,5 +1,6 @@
 package com.dzero.lethe.spell.library
 
+import com.dzero.lethe.config.LetheTunables
 import com.mojang.serialization.Codec
 import com.mojang.serialization.codecs.RecordCodecBuilder
 import java.util.Optional
@@ -42,6 +43,16 @@ data class SpellbookContent(
 
   companion object {
     val EMPTY = SpellbookContent(null, "", emptyList())
+
+    // ── Storage caps (M7 hardening) ──────────────────────────────────────────────
+    // Bound what a client can write into the spellbook's item NBT. Names truncate; an over-cap
+    // payload or a book already at [MAX_SPELLS] is rejected by the save receiver.
+    val MAX_NAME_LEN get() = LetheTunables.maxNameLen
+    val MAX_PAYLOAD_LEN get() = LetheTunables.maxPayloadLen
+    val MAX_SPELLS get() = LetheTunables.maxSpells
+
+    /** Clamp a client-supplied spell name to [MAX_NAME_LEN]. */
+    fun clampName(name: String): String = name.take(MAX_NAME_LEN)
 
     val CODEC: Codec<SpellbookContent> =
         RecordCodecBuilder.create { inst ->

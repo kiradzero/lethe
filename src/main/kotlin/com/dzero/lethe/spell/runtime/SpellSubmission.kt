@@ -1,5 +1,6 @@
 package com.dzero.lethe.spell.runtime
 
+import com.dzero.lethe.config.LetheTunables
 import com.dzero.lethe.item.FocusItem
 import com.dzero.lethe.item.ModDataComponents
 import com.dzero.lethe.item.RunicTabletItem
@@ -10,6 +11,7 @@ import com.dzero.lethe.spell.compiler.EmbedInfo
 import com.dzero.lethe.spell.compiler.SigilCompiler
 import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.ir.Sigil
+import com.dzero.lethe.spell.ir.SigilLimits
 import com.dzero.lethe.spell.ir.SigilNode
 import com.dzero.lethe.spell.lexicon.Lexicon
 import com.dzero.lethe.spell.metrics.SpellMetrics
@@ -25,6 +27,9 @@ import net.minecraft.world.InteractionHand
  * compile errors first, then the lexicon gate, then embed→inscribe / else cast.
  */
 sealed class SubmitResult {
+  /** The submitted tree exceeded a structural cap ([SigilLimits]) — rejected before compile. */
+  data class Rejected(val violation: SigilLimits.Violation) : SubmitResult()
+
   data class CompileErr(val errors: List<CompileError>) : SubmitResult()
 
   data class Locked(val glyph: String) : SubmitResult()
@@ -63,6 +68,9 @@ sealed class SubmitResult {
  */
 object SpellSubmission {
   fun submit(player: ServerPlayer, level: ServerLevel, node: SigilNode): SubmitResult {
+    // Hardening: reject an oversized/over-deep untrusted tree before the recursive compiler touches it.
+    SigilLimits.check(node)?.let { return SubmitResult.Rejected(it) }
+
     val compiled =
         when (val r = SigilCompiler.compile(node)) {
           is SigilCompiler.Result.Err -> return SubmitResult.CompileErr(r.errors)
@@ -90,9 +98,9 @@ object SpellSubmission {
   }
 
   // Severe recording cost (μ): a flat toll plus a per-ξ surcharge, so bigger subtrees cost more on top
-  // of being φ-gated. Tunable.
-  private const val RECORD_BASE = 40.0
-  private const val RECORD_PER_XI = 8.0
+  // of being φ-gated. Tunable via config ([LetheTunables]).
+  private val RECORD_BASE get() = LetheTunables.recordBase
+  private val RECORD_PER_XI get() = LetheTunables.recordPerXi
 
   /** The first write_runic_tablet node in the tree (it's a top-level effect, but search anyway). */
   private fun findWrite(node: SigilNode): SigilNode? {
@@ -139,6 +147,7 @@ object SpellSubmission {
 /** Shared message text + success flag, so `/cast` and the editor commit packet never drift. */
 fun SubmitResult.feedback(): Pair<String, Boolean> =
     when (this) {
+      is SubmitResult.Rejected -> "Spell rejected: ${violation.message()}" to false
       is SubmitResult.CompileErr ->
           ("Compile errors:\n" + errors.joinToString("\n") { "  - $it" }) to false
       is SubmitResult.Locked -> "Glyph not unlocked in this world: $glyph" to false

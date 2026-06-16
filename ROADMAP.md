@@ -314,9 +314,12 @@ etc.). All lead into the same unlock mechanism as the command from M3.
 
 ### M7 — Network hardening
 
-Casting and drift rolls on the server (determinism and anti-cheat). Sync the set
-of unlocked glyphs to the client for highlighting in the editor. PvP and claim
-logic — later.
+Casting and drift rolls on the server (determinism and anti-cheat) ✅ — `SpellSubmission`
+re-compiles + re-gates every C2S `submitSpell`. Unlocked-glyph set synced to the client ✅
+(`LibrarySync.unlocked`, drives Lexicon highlighting). Hostile-client hardening ✅ (2026-06):
+`SigilLimits` tree caps before compile, `SpellbookContent` storage caps, `LethePackets.guard`
+exception isolation on every receiver — see `docs/architecture.md` "Commands & networking". PvP
+and claim logic remain a deliberate later/non-goal.
 
 ---
 
