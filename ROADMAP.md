@@ -273,7 +273,7 @@ before any pixel is drawn. Sub-steps:
   line primitive was later replaced by the zappy renderer — see the render-overhaul note below.)*
 - **M5.3** — the full editor, in sub-steps:
   - **.1** ✅ editor authoring tree (`spell/editor/`, separate from `SigilNode`) + sprouting +
-    `toSigilNode()`; proven headless via `/lethe editortest`.
+    `toSigilNode()`; proven headless via `EditorModelTest` (`./gradlew test`).
   - **.2** ✅ model-driven rendering (connection-origin rule, pips on non-commutative).
   - **.3** ✅ layout: positions in a client view layer, decaying-drag (neighbours trail by graph
     distance), Shift-drag = rigid subtree.

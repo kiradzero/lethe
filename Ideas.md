@@ -91,7 +91,7 @@ own identity to lean on: **the world forgets** (per-world lexicon), **constraint
 - **Distance-priced teleport.** μ for `effect_teleport` is flat; with vec3 metrics estimable, price
   it on expected displacement (`length` of the destination expr where static). Closes the "teleport
   across the world for the price of a hop" hole.
-- **Drift corridor playtest battery.** φ=1 ⇒ 50% is a first pass; extend `/lethe metricstest` with
+- **Drift corridor playtest battery.** φ=1 ⇒ 50% is a first pass; extend `SpellMetricsTest` with
   target personas (fresh mage θ=2, mid θ=8, geared θ=20) and assert each persona has a *usable but
   drifty* tier — tune `Tuning` against the battery, not against anecdotes.
 - **Mana regen pacing.** `ManaPool` regen is flat per tick; consider linking regen *rate* to food

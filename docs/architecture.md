@@ -26,7 +26,7 @@ hit block's face normal. `ValueType` += STRING/NBT/INVENTORY/LIST; `ShapeClass`/
 inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. A form must be Euler-traceable
 (`GlyphForm.isDrawable`: figure connected with ≤2 odd-degree vertices — i.e. don't retrace a segment),
 else no single player stroke can match it; `GlyphForms.init` asserts collision-freedom **and**
-drawability for every form at load. `/lethe formtest` proves match.
+drawability for every form at load. `GlyphFormTest` proves match.
 
 ## spell/compiler — typed Expr IR
 
@@ -81,8 +81,9 @@ period) is compared to the `MANA_RATE` cap; over-cap fires deterministic `Overdr
 still prices nominal, resist=1, since the target is a runtime fact). **φ=θ/ξ**,
 `P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13); `Drift` tier bands
 keyed to φ, plus `DriftBand`/`bandFor(φ)` for the §6 musical readout (unison/consonance/tension/
-tritone/dissonance) the HUD names. Constants in `Tuning` + on glyphs are first-pass (verify with
-`/lethe metricstest`).
+tritone/dissonance) the HUD names. Constants in `Tuning` + on glyphs are first-pass (invariants in
+`SpellMetricsTest`; the old `/lethe metricstest` calibration table was eyeball-only, dropped — the
+in-game MetricsPanel HUD covers live calibration).
 
 ## spell/runtime
 
@@ -125,7 +126,7 @@ sink (player chat), so a post-delay overdraw is reported honestly. This hook + p
 - `Lexicon` = 26.x codec `SavedData` in `server.overworld().dataStorage`, per-world unlocked
   glyph-id set; `/cast` gates the parsed `SigilNode` *after* compile (unknown-glyph/arity errors
   first; folded technical glyphs still gated).
-- `spell/sound/` — editor per-snap audio. `GlyphTone` (pure, headless `/lethe soundtest`): a glyph
+- `spell/sound/` — editor per-snap audio. `GlyphTone` (pure, headless `GlyphToneTest`): a glyph
   stroke segment → pentatonic tone — direction spreads over JI major pentatonic, radius buckets a
   capped fifth-register (contained glyphs low, long strokes plateau), `rootShift` key-drift per
   stroke. `ModSounds` registers `ADD_SEGMENT` (baked `add_segment.ogg`); `SpellEditorScreen` plays
@@ -233,7 +234,7 @@ and `font`/size are set by MC after construction:
   panel/type-hues/metric-ramp/feedback + a couple `*_RGB` bases). All editor draw colours reference
   it (theming-ready); coincidental hexes stay independent tokens.
 - `SpellLayout` (MAIN set) — pure radial mandala `graph → form` (argument subtrees only, adaptive
-  ring radius → no overlap; root+effects fixed); `isCollapsed` predicate (2b); `/lethe layouttest`.
+  ring radius → no overlap; root+effects fixed); `isCollapsed` predicate (2b); `SpellLayoutTest`.
 - `EditorLayout` — **eases** toward `SpellLayout` each `tick` (no dragging; `K=32`, `CELL=6.25`);
   `effectAnchor`/`dropTargetAt`; appear/fade + collapse-retract; `rotation` = only
   manual override.
@@ -274,13 +275,27 @@ for the search box which overlays the page_overlay sprite).
 
 `/cast` (player-only), `/inspect` (anywhere), `/lethe …` in `command/SpellCommands` +
 `command/LexiconCommands` — both on the **SilkMC `command{}` DSL** (`literalText` output,
-self-registering). The `/lethe *test` proof harnesses live in `command/DevCommands`, attached to the
-single `/lethe` root via `DevCommands.attach(this)` inside LexiconCommands' `command("lethe")` block
-(one registration — avoids Brigadier root-merge dropping a duplicate root's permission requirement).
+self-registering). The pure-logic proofs are now **JUnit5 under `src/test/kotlin`** (`./gradlew test`,
+11 classes / ~230 cases — see "Testing" below). Only the proofs that need a live player+world or a
+vanilla registry remain as `/lethe *test` harnesses in `command/DevCommands`, attached to the single
+`/lethe` root via `DevCommands.attach(this)` inside LexiconCommands' `command("lethe")` block (one
+registration — avoids Brigadier root-merge dropping a duplicate root's permission requirement).
 
 `/lethe` subcommands: `unlock <glyph>|all` (suggests short names), `reset`, `lexicon`,
-`formtest`/`layouttest`/`soundtest`/`metricstest`/`gambittest`/`editortest` (headless proofs of
-`GlyphForms`/`SpellLayout`/`GlyphTone`/metrics/gambit/editor model; all gamemaster-gated).
+`staggertest`/`gambittest` (runtime memoization/thunk proofs — their compiler checks moved to JUnit),
+`resisttest` (the `ModAttributes.MAGIC_RESIST` attribute-default calibration — reads the vanilla
+registry, can't run headless); all gamemaster-gated.
+
+### Testing
+
+Pure logic (no MC bootstrap) is JUnit5 in `src/test/kotlin`, run with `./gradlew test`:
+`GlyphFormTest`, `GlyphToneTest`, `SpellLayoutTest`, `SpellMetricsTest`, `SigilCompilerTest`
+(`@Nested` Stagger + Gambit), `EditorReconstructorTest`, `EditorModelTest`, `InterruptionTest`,
+`ManaMeteringTest`, `MagicResistTest`. Deps: `junit-jupiter-api` + `junit-jupiter-engine` +
+**`junit-platform-launcher`** (Gradle 9.5 won't start `test` without the launcher) and
+`tasks.test { useJUnitPlatform() }`. **Rule:** anything that reads a vanilla registry (e.g.
+`BuiltInRegistries` via `ModAttributes`) throws `ExceptionInInitializerError` in a no-bootstrap test —
+that check stays a dev command (`resisttest`), the surrounding pure math is unit-tested.
 
 Networking base in `net/LethePackets` (silk-network, CBOR `@Serializable`): C2S `submitSpell`
 (server re-compiles + re-gates the untrusted client, casts/inscribes via shared `SpellSubmission`),
@@ -307,7 +322,8 @@ Networking base in `net/LethePackets` (silk-network, CBOR `@Serializable`): C2S 
   (`canBindTo` = produces-value + not-in-branch); link shown **only on hover** as a `GambitFlow`
   particle stream (no persistent wires — polar-A* routing was tried and abandoned). Draft persists
   binding + collapse state. ξ/μ per-reference (no count-once abstraction cheat). Proof:
-  `/lethe gambittest`. Design doc: `docs/gambit-value-reuse.md`.
+  `SigilCompilerTest.Gambit` (compiler + editor validation) + `/lethe gambittest` (runtime
+  memoization, needs a player). Design doc: `docs/gambit-value-reuse.md`.
 - **Lethe book** — S0–S6 + spellbook-item pivot + pixel-art textures. Storage = owner-bound
   `SpellbookItem` component (opaque payload), right-click to open; rename by clicking the spell
   name. M5.3.7 casting paper removed; role-personality animations dropped; metrics-driven ambient
@@ -322,5 +338,5 @@ Networking base in `net/LethePackets` (silk-network, CBOR `@Serializable`): C2S 
   write. **Read:** draw `read_runic_tablet` (value role) into a value slot — `EditorShell.place`
   reconstructs the held tablet's subtree via `EditorReconstructor` (the `SigilNode→Node` inverse of
   `EditorSerializer`, two-pass gambit re-bind), `clearIds`, splices it in; the read glyph never enters
-  the IR. Baked nodes gate/type normally; comments/layout aren't stored. Proof: `/lethe reconstructtest`
+  the IR. Baked nodes gate/type normally; comments/layout aren't stored. Proof: `EditorReconstructorTest`
   (lower→reconstruct→lower round-trip). In-game verified. Design doc: `docs/user-glyphs.md`.

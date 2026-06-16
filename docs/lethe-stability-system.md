@@ -1,5 +1,9 @@
 # Lethe: Spell Stability & Support System — Design Document
 
+> **OBSOLETE (superseded by `docs/lethe-stability-system-rev2.md`).** Kept for history only. Details
+> here — including the `/lethe *test` proof references — are stale; the as-built system is rev 2 and
+> the pure proofs are now JUnit under `./gradlew test` (see `docs/architecture.md` "Testing").
+
 Status: design finalized, ready for task breakdown.
 Scope: systemic design only. Concrete weights/multipliers are placeholder tables to be tuned in playtest.
 

@@ -30,7 +30,7 @@ paste-from-S-expr. Per branch: regular node = head glyph + args into its sproute
 `ConditionNode` (token ring folded back from `(op A B)` + the two branch slots); a `(gambit)` leaf =
 a `GambitNode` bound, in a **second pass**, to the node carrying the same `label` (subtrees are
 gambit-closed). Comments/layout aren't stored (only the lowered `SigilNode`); formless glyphs
-reconstruct but render as text labels. Proof: `/lethe reconstructtest` (lower→reconstruct→lower
+reconstruct but render as text labels. Proof: `EditorReconstructorTest` (lower→reconstruct→lower
 round-trips to an identical `SigilNode`, since both lowerings share the id/label scheme).
 
 ## Why this shape (vs. the cut reference model)

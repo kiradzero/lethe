@@ -220,7 +220,7 @@ glyph-stroke authoring.
 
 ## 10. Layout — deterministic radial mandala
 
-`SpellLayout` (model source set, headless-provable via `/lethe layouttest`) is a
+`SpellLayout` (model source set, headless-provable via `SpellLayoutTest`) is a
 **pure function `graph → form`**: the same graph — complete or not — yields the
 same shape, so `EditorLayout` only **eases** its live positions toward the targets
 each `tick` (no node dragging; the lone manual override is whole-graph `rotation`).
@@ -306,7 +306,7 @@ source leaves the gambit *dangling* (badged). Full design + internals: `docs/gam
 
 ---
 
-# Worked examples (fixtures — `/lethe editortest`)
+# Worked examples (fixtures — `EditorModelTest`, `EditorFixtures`)
 
 ### A — AoE heal for missing health, embedded on use
 

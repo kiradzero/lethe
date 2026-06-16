@@ -53,7 +53,7 @@ editor (zoom in, LMB-drag), read the logged code (`LetheGlyphForm` logger), past
 reverse) **or if a form isn't single-stroke drawable** — its figure must be Euler-traceable
 (connected, ≤2 odd-degree vertices: don't retrace a segment), else no player stroke can match it
 (`GlyphForm.isDrawable`). Hand-writing a code is error-prone on both counts — draw it instead.
-Prove a code round-trips with `/lethe formtest`.
+Prove a code round-trips with `GlyphFormTest` (`./gradlew test`).
 
 ---
 
@@ -130,7 +130,7 @@ runtime branch on the target's type.
 
 - `./gradlew compileKotlin compileJava` (server/shared) — glyph defs, compiler, runtime live
   in the **main** source set. (Editor rendering of a new form is client: `compileClientKotlin`.)
-- `/lethe formtest` — proves a `GlyphForm` code round-trips and matches.
+- `./gradlew test` (`GlyphFormTest`) — proves every `GlyphForm` code round-trips, matches, and is drawable.
 - `/lethe unlock get_entity_eyes get_ray_block effect_break_block` (or `/lethe unlock all`)
   — glyphs are gated per world by `Lexicon`; unseal before `/cast` or editor use.
 - `/cast (spell (effect_break_block (get_ray_block (get_entity_eyes (self)) (get_entity_view_direction (self)))))`

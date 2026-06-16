@@ -211,8 +211,8 @@ ladder. Wired at every parked sample in `SigilRuntime`: the timer `Delay` tail +
 continuation (`resumeAfterPark`, elapsed = waited ticks) **and before each staggered element**
 (`scheduleStaggerTail`, elapsed = period). DRIFT/DEBUFF reuse `Drift.scaled` (magnitude only, no
 φ-misfire), TERMINATE drops the rest. v1 limitation: DRIFT can't rescale an already-snapshotted stagger
-thunk, so on a stagger element the DRIFT rung is a no-op (DEBUFF/TERMINATE still apply). Proof: `/lethe
-interruptiontest` (pure roll/ladder; the accumulate/decay is runtime state, verified in-game).
+thunk, so on a stagger element the DRIFT rung is a no-op (DEBUFF/TERMINATE still apply). Proof:
+`InterruptionTest` (pure roll/ladder; the accumulate/decay is runtime state, verified in-game).
 **Pending: the whole μ/s system (step 3)** — and with it the deferred ladder rungs "forfeit remaining
 metered mana" (needs step 3) and "lower own magic resistance" (needs step 4).
 
@@ -307,11 +307,11 @@ debug-only. Per-burst metering model unchanged (confirmed correct: a delay refil
 amortise an instant effect's rate).
 - Two simultaneous casts by one entity share the reserve (correct) but have separate `meter`s (correct) —
   no cross-cast rate mixing, since the meter lives on `SpellContext`.
-- `/lethe manatest` proves the **pure** metering: rate amortisation (spend ÷ span μ/tick) + the
+- `ManaMeteringTest` proves the **pure** metering: rate amortisation (spend ÷ span μ/tick) + the
   `OverdrawDebuff.levelFor` ladder. The `ManaPool.charge` blood split mutates entity HP → verified
   in-game (like the interruption accumulator), not headless.
 
-**Open risk (doc §"Open" #1) — CHECKED 2026-06-13, ξ does NOT collapse.** Hand-calc of the `metricstest`
+**Open risk (doc §"Open" #1) — CHECKED 2026-06-13, ξ does NOT collapse.** Hand-calc of the metrics
 battery (ξ = `w + 0.5·Σdepth`): trivial self-heal ≈ 5.5, area/targeted combat ≈ 13–16, raycast-damage
 ≈ 16.5, 10³ cube ≈ 26.5, staggered cube ≈ 29.5. The depth term already does the "nesting dearer" job the
 doc proposed as the fix, spreading spells across the `xiColor` tiers (blue<6 / ink<15 / amber<30 / red≥30).
@@ -364,8 +364,9 @@ progression — buffable by gear/leveling/debuffs).
   `MagicResist.entity(entity, caster)`, block loop by `blockResist(effect, ctx, pos)` (break_block →
   `MagicResist.block`, else 1.0), and the stagger thunk snapshots its element's resist at build time
   (`meteredFire(effect, ctx, resist)`).
-- Proof `/lethe resisttest` — fully headless (resist only *reads* state): mob gradient, self<mob,
-  player-default = golem, block hardness floor + monotonicity, unbreakable = floor.
+- Proof `MagicResistTest` (pure math): mob gradient, self<mob, block hardness floor + monotonicity,
+  unbreakable = floor. The player-default = golem calibration reads the attribute registry, so it
+  can't run headless — it stays as `/lethe resisttest`.
 
 **Metrics/editor HUD stays nominal (resist = 1).** Static analysis can't know the runtime target, same
 pessimism pattern as cube cardinality — the cast charges the real resist; the HUD shows the base μ.
@@ -421,7 +422,7 @@ a specific node and the runtime can resolve them when an effect fires.
   (draft `capture`, library `serializeSpell`, commit `toSigilNode`), so a node created mid-session is
   id'd before it persists/commits. `toSigilNode`/`toValidationNode` stay pure (no per-frame mutation).
 
-**Proof** `/lethe editortest` (id block): `assignIds` total/unique/idempotent + one-fresh-id on insert +
+**Proof** `EditorModelTest` (id block): `assignIds` total/unique/idempotent + one-fresh-id on insert +
 condition tokens stamped; lowered SigilNode ids ⊆ editor ids, distinct, spell-node == root id, effect ==
 effect id; DFU + kotlinx round-trip preserve ids. (Draft round-trip is client-only, proven headlessly
 via `serializeSpell`→`loadSpell`.)
