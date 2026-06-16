@@ -15,11 +15,10 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.entity.Entity
+import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.projectile.ProjectileUtil
 import net.minecraft.world.entity.projectile.arrow.Arrow
-import net.minecraft.world.item.ItemStack
-import net.minecraft.world.item.Items
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
@@ -438,7 +437,10 @@ object SigilRuntime {
   // an effect's target), so it spawns exactly one arrow; a gambit reuses the same handle.
   private fun spawnArrow(expr: Expr.SummonArrow, ctx: SpellContext): Entity {
     val pos = evalVec3(expr.pos, ctx)
-    val arrow = Arrow(ctx.level, pos.x, pos.y, pos.z, ItemStack(Items.ARROW), ItemStack.EMPTY)
+    // The position constructor validates firedFromWeapon (EMPTY throws "Invalid weapon"); the
+    // EntityType constructor takes no weapon, so build it bare and place it.
+    val arrow = Arrow(EntityType.ARROW, ctx.level)
+    arrow.setPos(pos.x, pos.y, pos.z)
     arrow.setNoGravity(expr.noGravity)
     arrow.setOwner(ctx.caster)
     ctx.level.addFreshEntity(arrow)
