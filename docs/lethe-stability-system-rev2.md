@@ -1,5 +1,15 @@
 # Lethe: Spell Stability & Support System — Revision 2
 
+> **⚠️ Partly superseded by `docs/lethe-throughput-model.md` (2026-06).** The **θ/ξ/φ stability core**
+> here — Change 1 (ξ structural), Change 3 (φ simplified), the φ/drift formula, the tier ladder *as a
+> φ concept*, and step 9 (θ progression surfacing) — is **excised**. Drift now rides one
+> **throughput-pressure** curve over `MANA_RATE` (see the throughput doc). **Still in force:**
+> Change 2 (world impact on μ) — it *became* the whole model; Changes 6–8 (magic resistance, indirect
+> bypass, boss phases) and **implementation steps 6–8** (chalk circles + altar multiblock + storage;
+> VFX node-id layer; boss-phase resistance) are **unchanged and still planned**, except circles/altar
+> now raise **`MANA_RATE`** (the throughput cap) instead of θ. Read this doc for those; ignore its
+> θ/ξ/φ mechanics.
+
 Status: design revised during implementation. Supersedes parts of `lethe-stability-system.md`.
 This document records **what changed and why**, so the original is read with these overrides in mind.
 Scope: systemic design only. All weights/curves are placeholder, tuned in playtest.

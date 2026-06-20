@@ -8,8 +8,8 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped tree) → `Sigi
 
 ## spell/glyph — dictionary & drawn forms
 
-`GlyphRegistry` is the v1 dictionary. ξ is purely structural, so a `GlyphDef` carries no per-glyph
-weight. Editor metadata: `inputs` (typed sprouted slots — an **effect's slot 0 is its
+`GlyphRegistry` is the v1 dictionary. A `GlyphDef` carries a `ManaCost` (its μ); there is no structural
+weight (ξ was excised — see spell/metrics). Editor metadata: `inputs` (typed sprouted slots — an **effect's slot 0 is its
 `ENTITY` target**, 1.1), `returns`, `commutative`, `subject`. No `get`/companion and **no TARGET
 role** and **no `subject` concept** — an accessor is a head with an `ENTITY` input like any other
 glyph: accessors are standalone selector-as-head, named by domain convention
@@ -64,40 +64,40 @@ lift):** the `stagger(values, period)` VALUE node drawn into an effect's *iterab
 by `compileEffect` into `Step.Stagger` (its list child takes the slot); the `(stagger period
 (effect …))` text form also compiles (`compileStagger`); anywhere else → `StaggerBadSlot`.
 `CompiledSigil.effects` is a computed getter (effects only, **stagger bodies included**) so
-metrics/describe/drift read it; **delays are uncounted in ξ/μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args)`
+metrics/describe/drift read it; **delays are uncounted in μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args)`
 — each effect owns its target (set-valued ENTITY expr: `Expr.Targets` self/area, or `Expr.RayEntity`). `Num`
 literals are folded from a `number(val_…)` digit sequence (3.0). Arithmetic polymorphic (vec3
 inferred). `SigilRuntime` evals per cast.
 
-## spell/metrics — ξ/μ/φ/P(drift)
+## spell/metrics — μ/throughput
 
-**Stability-system rev 2** (`docs/lethe-stability-system-rev2.md`): ξ is **structural only**, world
-impact priced in μ. The old two-component ξ (ξ_load, window bucketing, cardinality, cube Δ-fold,
-headroom ladder, cast-time `resolveListCardinality`/`computeAt`) is **deleted** — runtime-sized lists
-no longer perturb ξ, so it's always statically decidable.
+**Throughput model** (`docs/lethe-throughput-model.md`): the θ/ξ/φ stability axis is **excised**.
+ξ (ξ_struct, the IR tree-walk evaluator), θ (`THETA` attribute), φ=θ/ξ, the `P(drift)=f(φ)` formula
+and the `DriftBand`/`bandFor` musical readout are **all deleted**. The single axis is now **mana spent
+per tick (throughput)**; the safety margin is **headroom = `MANA_RATE` − tick throughput**, and drift
++ overdraw are one continuous **throughput-pressure** curve (no two penalties for one act). Complexity
+is no longer skill-gated — it's bounded by the editor / `SigilLimits` (UI caps), and "I outgrew this
+spell" means a bigger `MANA_RATE`, nothing else.
 
-Pure functions over the tree. **ξ = ξ_struct = tree complexity** (`Metrics(xi, mana)`) =
-`b·w + a·Σdepth` (w=node count, Σdepth=path-length sum over effects+expr subtrees). **There is no
-discount** — `if_else` is plain control flow whose nodes count like any other (the old condition
-`selectivity()` divide and `GlyphDef.xi` are gone). **μ = `ManaProfile`**
-`(perCast, perTarget, scope)`: structural glyphs (selectors/accessors/numbers/operators, baked into
-exprs) sum once into `perCast`; each effect's own `GlyphDef.mana` (a `ManaCost`:
-Const/Power/Linear, evaluated at its magnitude estimate) sums once into `perTarget` — **no cardinality
-multiply**, the real target count is a runtime fact. `scope` is `SELF` when every effect targets the
-caster (one known target, a single total), else `PER_TARGET` (a per-target rate; a future `RANGED`
-min/max lands with the magic-resistance attribute). `nominal() = perCast + perTarget` is the
-representative single-target total. Dynamic scalars use nominal estimates (health 14 / maxHP 20), vec3
-destinations deferred (teleport flat). **Cast charge (rev-2 steps 3–4, DONE)** — `perCast` is charged
-up front; `perTarget` is metered **at fire time** per resolved target, **× the target's magic
-resistance** (`MagicResist`: entity = self 0.2 / mob maxHP÷20 / player `MAGIC_RESIST` attr; block
-hardness only on `break_block`). The μ/tick rate per burst (instant=spend/1, staggered element=cost/
-period) is compared to the `MANA_RATE` cap; over-cap fires deterministic `OverdrawDebuff` (the editor HUD
-still prices nominal, resist=1, since the target is a runtime fact). **φ=θ/ξ**,
-`P(drift)=exp(−(φ/scale)^3)` calibrated so **φ=1 (θ=ξ) ⇒ 50% drift** (scale=1.13); `Drift` tier bands
-keyed to φ, plus `DriftBand`/`bandFor(φ)` for the §6 musical readout (unison/consonance/tension/
-tritone/dissonance) the HUD names. Constants in `Tuning` + on glyphs are first-pass (invariants in
-`SpellMetricsTest`; the old `/lethe metricstest` calibration table was eyeball-only, dropped — the
-in-game MetricsPanel HUD covers live calibration).
+Pure functions over the tree. **μ = `ManaProfile`** `(perCast, perTarget, scope)`: structural/value
+glyphs (selectors/accessors/numbers/operators/conditions, baked into exprs) sum once into `perCast`
+via `functionalCost`; each effect's own `GlyphDef.mana` (a `ManaCost`: Const/Power/Linear, at its
+magnitude estimate) sums once into `perTarget` — **no cardinality multiply**, the real target count is
+a runtime fact. Control-flow/value glyphs (`Num`/`Arith`/`Compare`/`If`/`Skip`) now carry a small
+`FUNCTIONAL_GLYPH_COST` (~0.1) **idle-drain** so a looping spell bleeds mana even doing nothing
+(charged per execution, not per existence; a gambit prices its binding per-reference). `scope` is
+`SELF` when every effect targets the caster, else `PER_TARGET`. `nominal() = perCast + perTarget` is
+the representative single-target total; `Metrics(mana)` wraps it. Dynamic scalars use nominal estimates
+(health 14 / maxHP 20), vec3 destinations deferred (teleport flat).
+
+**Throughput pressure** (replaces φ): `pressure(tickThroughput, cap) = tickThroughput / MANA_RATE`.
+`driftChance(pressure)` and `driftSeverity(pressure)` both stay 0 below `DRIFT_ONSET` (headroom) then
+saturate toward 1 past it (`PROB_RISE > SEVERITY_RISE`, so drift becomes *likely* before *wild*). The
+runtime computes one pressure per tick and rolls drift once for the whole tick (see spell/runtime).
+**Cast charge** — there is no up-front charge; all μ (functional once per branch + perTarget per
+resolved target, **× the target's magic resistance** — `MagicResist`: entity self 0.2 / mob maxHP÷20 /
+player `MAGIC_RESIST` attr; block hardness only on `break_block`) is metered per tick at fire time.
+Constants in `Tuning` are first-pass (invariants in `SpellMetricsTest` + `ThroughputPressureTest`).
 
 ## spell/runtime
 
@@ -112,31 +112,38 @@ if the inline segment hit nothing). Consecutive delays sum; a trailing delay is 
 `SpellScheduler` = in-memory pending list on
 `ServerTickEvents.END_SERVER_TICK` (registered in `Lethe.onInitialize`), keyed to
 `server.tickCount`; **transient** (a restart drops pending delays, like `ManaPool`) and **aborts** a
-parked segment if the caster died/despawned/changed dimension (mana was spent up front). `Drift`
-scales magnitudes only (stagger bodies included), leaving `Delay` steps and periods untouched.
+parked segment if the caster died/despawned/changed dimension. `Drift`
+scales magnitudes only (each effect's direct children; stagger bodies included), leaving `Delay` steps
+and periods untouched.
 
-**Stagger execution:** `runFrom` snapshots the body's resolved targets into one thunk
-per element (`staggerThunks`; magnitudes stay live), fires element 0 inline, parks the rest
-one-per-`period` via `SpellScheduler`, and resumes the spell after the last element (**blocking**).
-**List budget:** `SpellContext.listBudget` (1-elem IntArray holder, survives `copy()`/delays) caps
-*total* generated list elements per cast at `MAX_LIST_ELEMENTS = 25³`; only `cube` draws from it.
+**Tick model (throughput, plan-then-fire):** `runStepsFrom` accumulates every synchronous
+Effect/Hold/instant-stagger into **one tick** (`TickUnit`s; targets resolved **once** so `listBudget`
+is spent once), then `fireTick` sums the whole tick's throughput (pre-drift), derives
+`pressure = throughput/cap`, rolls drift **once for the tick** (the cost-neutral magnitude factor
+bends each effect's direct children — drift can amplify >1, and the caster pays for the *pre*-drift
+magnitude), escalates `OverdrawDebuff`, then charges + applies each unit. A `Delay`/spread-`stagger`
+closes the current tick and parks the rest — **each parked element fires as its own metered tick**
+(span=period, so cost/period μ/tick) with its own pressure + drift roll (staggered elements now drift,
+which they couldn't before). **List budget:** `SpellContext.listBudget` (1-elem IntArray holder,
+survives `copy()`/delays) caps *total* generated list elements per cast at `MAX_LIST_ELEMENTS = 25³`;
+only `cube` draws from it.
 
-**μ metering + blood (rev-2 step 3):** `ManaPool.charge` drains the reserve then pays any shortfall
-from HP (`MANA_PER_HP`, via `setHealth` not `hurt`); an unaffordable charge is **lethal** (caster
-killed, charge doesn't fire). `chargeMetered`/`flushMeter` fold each charge into `SpellContext.meter`
-(`MeterState`: spend/total/peakRate/**blood**/**strains**, shared across `copy()`/delays like
-`listBudget`); a burst's amortised μ/tick over the `MANA_RATE` cap fires `OverdrawDebuff`.
-**Cast-lifecycle hook (feedback rework):** `SpellCaster.cast` runs on the bindings-context (the copy
-moved here from `execute`, so completion keys off the scheduling ctx) and sets `ctx.onComplete`;
-`SpellScheduler.signalIfIdle(ctx)` fires it **once**, when no parked segment remains — immediately for
-a synchronous cast, from the scheduler tick for a delayed/staggered one. The cast readout
-(`CastFeedback`, debug-only) is built there from the *whole-cast* meter and pushed to the `ctx.feedback`
-sink (player chat), so a post-delay overdraw is reported honestly. This hook + per-cast accounting is
-**reusable** (VFX `on_cast_end`, single-use circle burn, θ award, boss saturation) — see the rev-2 doc.
+**μ metering + blood:** `ManaPool.charge` drains the reserve then pays any shortfall from HP
+(`MANA_PER_HP`, via `setHealth` not `hurt`; creative waived; non-finite waived); an unaffordable charge
+is **lethal** (caster killed, charge doesn't fire). `chargeMetered` folds each charge into
+`SpellContext.meter` (`MeterState`: total/peakRate/**peakPressure**/**blood**/**strains**/**drifts**,
+shared across `copy()`/delays like `listBudget`); `fireTick` owns the per-tick rate→pressure→drift+
+`OverdrawDebuff` (wither at heavy overage, no instant kill). **Cast-lifecycle hook:** `SpellCaster.cast`
+runs on the bindings-context (the copy moved here from `execute`, so completion keys off the scheduling
+ctx) and sets `ctx.onComplete`; `SpellScheduler.signalIfIdle(ctx)` fires it **once**, when no parked
+segment remains. The cast readout (`CastFeedback`, debug-only) is built there from the *whole-cast*
+meter and pushed to the `ctx.feedback` sink (player chat). This hook + per-cast accounting is
+**reusable** (VFX `on_cast_end`, single-use circle burn, boss saturation) — see the rev-2 doc.
 
 ## spell/attribute, spell/lexicon, spell/sound
 
-- `ModAttributes` — `THETA`, `MANA_MAX`. Attached via `mixin/PlayerAttributesMixin`.
+- `ModAttributes` — `MANA_MAX`, `MANA_RATE` (μ/tick cap — the throughput ceiling), `MAGIC_RESIST`.
+  Attached via `mixin/PlayerAttributesMixin`. (`THETA` removed with the θ/ξ/φ excision.)
 - `Lexicon` = 26.x codec `SavedData` in `server.overworld().dataStorage`, per-world unlocked
   glyph-id set; `/cast` gates the parsed `SigilNode` *after* compile (unknown-glyph/arity errors
   first; folded technical glyphs still gated).
@@ -217,7 +224,7 @@ the helpers below. `SpellEditorScreen` (**G** keybind, ~130 LoC) is its only sub
 behaviour rides ~13 `open` hooks (default no-op): `loadContent`/`persistOnClose`,
 `begin/drag/releaseRootGesture` (the `CommitGesture` arc), `drawRootChrome`/`drawMetricsHud`/`drawTopBar`,
 `handleKeyPre/Post`/`handleCharPre`/`handleClickPre` (book bar), `deleteRootGlyph`. The spell root =
-effect ring + embed/activation + arc-close commit + μ/ξ/φ. (The shell stayed generic over `T` after the
+effect ring + embed/activation + arc-close commit + μ/throughput. (The shell stayed generic over `T` after the
 user-glyph editor was removed in the Runic-Tablet rework; see "Runic Tablet" below.) **Canvas selection:** a
 single LMB selects the hit element (no canvas highlight before — now an edge-bloom, below); a real
 **double-click** toggles collapse (the only canvas collapse path; the tree-panel arrow is the other);
@@ -300,11 +307,12 @@ and `font`/size are set by MC after construction:
   MMB=pan), `GridRenderer`, `DropTarget` (incl. `NumberCircle`), `shortId` (in `EditorText.kt`).
   **Placement is stroke-drawing only** (`StrokeCapture`); the legacy click-take/click-drop `Pane`
   palette was removed.
-- `MetricsPanel` (HUD, bottom-right) — four rows ξ/φ/drift/mana tinted by meaning. The drift row
-  carries the §6 musical band name (`bandFor(φ)`: unison…dissonance); the mana row reads the
-  `ManaProfile` — `SELF` shows a single total vs. the pool (`12 / 100`), `PER_TARGET` a per-target
-  rate (`8 +4/t`, neutral, since the count is a cast-time fact). `Ambient` (mood: μ→brightness,
-  φ→warmth, P(drift)→motion) reads `mana.nominal()` (single-target floor).
+- `MetricsPanel` (HUD, bottom-right) — three rows rate/drift/mana tinted by **throughput pressure**
+  (single-target nominal vs. the `MANA_RATE` cap; calm→amber→red across `DRIFT_ONSET`→cap). The mana
+  row reads the `ManaProfile` — `SELF` a single total vs. the pool (`12 / 100`), `PER_TARGET` a
+  per-target rate (`8 +4/t`, since the count is a cast-time fact); a macro shows one `calc` row (its
+  functional μ). A real tachometer visual is still TODO. `Ambient` (mood: μ→brightness,
+  pressure→warmth, `driftChance`→motion) reads `mana.nominal()` (single-target floor).
 
 ## client/book — the Lethe book UI
 
@@ -347,9 +355,10 @@ registry, can't run headless); all gamemaster-gated.
 ### Testing
 
 Pure logic (no MC bootstrap) is JUnit5 in `src/test/kotlin`, run with `./gradlew test`:
-`GlyphFormTest`, `GlyphToneTest`, `SpellLayoutTest`, `SpellMetricsTest`, `SigilCompilerTest`
-(`@Nested` Stagger + Gambit), `EditorReconstructorTest`, `EditorModelTest`, `InterruptionTest`,
-`ManaMeteringTest`, `MagicResistTest`. Deps: `junit-jupiter-api` + `junit-jupiter-engine` +
+`GlyphFormTest`, `GlyphToneTest`, `SpellLayoutTest`, `SpellMetricsTest`, `ThroughputPressureTest`,
+`ManaLatticeTest`, `SigilCompilerTest` (`@Nested` Stagger + Gambit), `EditorReconstructorTest`,
+`EditorModelTest`, `InterruptionTest`, `ManaMeteringTest`, `MagicResistTest`. Deps:
+`junit-jupiter-api` + `junit-jupiter-engine` +
 **`junit-platform-launcher`** (Gradle 9.5 won't start `test` without the launcher) and
 `tasks.test { useJUnitPlatform() }`. **Rule:** anything that reads a vanilla registry (e.g.
 `BuiltInRegistries` via `ModAttributes`) throws `ExceptionInInitializerError` in a no-bootstrap test —
@@ -372,13 +381,14 @@ before `check` runs — bounded by Netty's transport packet-size limit, not solv
 ## Feature notes (as-built decisions)
 
 - **Timer glyph** — delayed execution via `CompiledSigil.steps` (Effect|Delay), the `timer` glyph
-  (inner-ring, NUMBER `ticks`), `SpellScheduler`, `SigilRuntime.runFrom`. Delays free in ξ/μ (v1).
+  (inner-ring, NUMBER `ticks`), `SpellScheduler`, `SigilRuntime.runFrom`. Delays free in μ (v1).
   In-game verified.
 - **Conditionals** — `if_else` + comparisons (`lt`/…) + the `continue` ⊥ sentinel. `if_else`
   node → one `ConditionNode` child (flat `[A op B]` ring) → `then`/`else` branches; `continue` skips
   an effect (no mana refund). Statement-level `if`/`Step.Conditional` **dropped** (use
   `if_else`-of-value + `continue`). `if_else` is the **only** conditional and is pure control flow —
-  the old root/per-effect gate glyphs and the condition ξ-discount were obliterated (2026-06).
+  the old root/per-effect gate glyphs were obliterated (2026-06); with ξ excised there is no
+  condition discount to speak of (its nodes just carry functional μ like any other).
 - **Gambit value-reuse** — reuse a value across the tree without duplicating its subtree.
   `SigilNode.label` in-tree DAG spine (Option A; the sibling `SigilNode.id` field is the unrelated
   step-5 stable node id). A source node carries label N, a `lethe:gambit`
@@ -389,7 +399,7 @@ before `check` runs — bounded by Netty's transport packet-size limit, not solv
   `Duplicate`, each badged on its element. Editor: a `GambitNode` leaf bound to a source by identity
   (`canBindTo` = produces-value + not-in-branch); link shown **only on hover** as a `GambitFlow`
   particle stream (no persistent wires — polar-A* routing was tried and abandoned). Draft persists
-  binding + collapse state. ξ/μ per-reference (no count-once abstraction cheat). Proof:
+  binding + collapse state. μ per-reference (no count-once abstraction cheat). Proof:
   `SigilCompilerTest.Gambit` (compiler + editor validation) + `/lethe gambittest` (runtime
   memoization, needs a player). Design doc: `docs/gambit-value-reuse.md`.
 - **Lethe book** — S0–S6 + spellbook-item pivot + pixel-art textures. Storage = owner-bound
@@ -401,9 +411,9 @@ before `check` runs — bounded by Netty's transport packet-size limit, not solv
   network-synced `RECORDED_SUBTREE: SigilNode` data component. **Write:** cast `write_runic_tablet`
   (target-less inner-ring effect, one ANY value child → `Step.Record`); `SpellSubmission.recordSubtree`
   intercepts it at submit (raw `SigilNode` in hand), compiles the subtree standalone (rejecting holes +
-  gambits defined outside it = gambit-closure), then gates on severe mana + a φ/drift roll over the
-  subtree's own ξ before writing to the held tablet (off-hand→main). A slipped roll spends mana, no
-  write. **Read:** draw `read_runic_tablet` (value role) into a value slot — `EditorShell.place`
+  gambits defined outside it = gambit-closure), then charges a severe mana toll
+  (`recordBase + recordPerMana × functional μ`) before writing to the held tablet (off-hand→main); a
+  shortfall is blood-paid. **Read:** draw `read_runic_tablet` (value role) into a value slot — `EditorShell.place`
   reconstructs the held tablet's subtree via `EditorReconstructor` (the `SigilNode→Node` inverse of
   `EditorSerializer`, two-pass gambit re-bind), `clearIds`, splices it in; the read glyph never enters
   the IR. Baked nodes gate/type normally; comments/layout aren't stored. Proof: `EditorReconstructorTest`

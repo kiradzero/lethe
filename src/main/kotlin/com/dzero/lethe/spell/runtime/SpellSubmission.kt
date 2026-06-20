@@ -53,11 +53,8 @@ sealed class SubmitResult {
   /** Not enough mana for the (severe) recording cost. */
   data class NotEnoughMana(val cost: Double) : SubmitResult()
 
-  /** The φ/drift roll failed — the recording slipped away (mana was still spent). */
-  object RecordMiscast : SubmitResult()
-
-  /** The subtree (intrinsic ξ) was recorded onto the held tablet. */
-  data class Recorded(val xi: Double) : SubmitResult()
+  /** The subtree was recorded onto the held tablet, at the given μ [cost]. */
+  data class Recorded(val cost: Double) : SubmitResult()
 }
 
 /**
@@ -97,10 +94,10 @@ object SpellSubmission {
     return SubmitResult.Cast(SpellCaster.cast(compiled.sigil, ctx))
   }
 
-  // Severe recording cost (μ): a flat toll plus a per-ξ surcharge, so bigger subtrees cost more on top
-  // of being φ-gated. Tunable via config ([LetheTunables]).
+  // Severe recording cost (μ): a flat toll plus a surcharge scaling with the subtree's functional mana,
+  // so a tree that computes more costs more to record. Tunable via config ([LetheTunables]).
   private val RECORD_BASE get() = LetheTunables.recordBase
-  private val RECORD_PER_XI get() = LetheTunables.recordPerXi
+  private val RECORD_PER_MANA get() = LetheTunables.recordPerMana
 
   /** The first write_runic_tablet node in the tree (it's a top-level effect, but search anyway). */
   private fun findWrite(node: SigilNode): SigilNode? {
@@ -110,8 +107,8 @@ object SpellSubmission {
   }
 
   // Record [writeNode]'s subtree child onto a held Runic Tablet. The subtree is compiled standalone (so a
-  // hole or a gambit defined outside it is rejected — gambit-closure), then gated by severe mana and a
-  // φ/drift roll on its own ξ (φ = θ/ξ): overreaching your mastery likely "slips" the recording.
+  // hole or a gambit defined outside it is rejected — gambit-closure), then charged a severe mana toll
+  // scaling with how much it computes (functional/perCast mana). A shortfall is blood-paid downstream.
   private fun recordSubtree(player: ServerPlayer, level: ServerLevel, writeNode: SigilNode): SubmitResult {
     val subtree = writeNode.args.firstOrNull() ?: return SubmitResult.EmptyRecord
     val hand =
@@ -122,17 +119,13 @@ object SpellSubmission {
     if (res !is SigilCompiler.ValueResult.Ok) return SubmitResult.BadSubtree
 
     val sigil = CompiledSigil(listOf(Step.Hold(res.expr)), bindings = res.bindings)
-    val metrics = SpellMetrics.compute(sigil)
-    val theta = player.getAttributeValue(ModAttributes.THETA)
-    val pDrift = SpellMetrics.driftProbability(metrics.harmony(theta))
-    val cost = RECORD_BASE + RECORD_PER_XI * metrics.xi
+    val cost = RECORD_BASE + RECORD_PER_MANA * SpellMetrics.compute(sigil).mana.perCast
     val tick = level.server.tickCount
     val maxMana = player.getAttributeValue(ModAttributes.MANA_MAX)
     if (ManaPool.current(player, maxMana, tick) < cost) return SubmitResult.NotEnoughMana(cost)
     ManaPool.charge(player, cost, maxMana, tick)
-    if (level.random.nextDouble() < pDrift) return SubmitResult.RecordMiscast // mana already spent
     player.getItemInHand(hand).set(ModDataComponents.RECORDED_SUBTREE, subtree)
-    return SubmitResult.Recorded(metrics.xi)
+    return SubmitResult.Recorded(cost)
   }
 
   // Write the spell onto the focus in hand (embed glyph present). Overwrites silently.
@@ -153,8 +146,8 @@ fun SubmitResult.feedback(): Pair<String, Boolean> =
       is SubmitResult.Locked -> "Glyph not unlocked in this world: $glyph" to false
       is SubmitResult.NoFocus -> "Hold a focus in your main hand to inscribe a sigil" to false
       is SubmitResult.Inscribed ->
-          ("Inscribed onto focus (fires on %s)\nξ: %.3f   μ: %.1f"
-              .format(activation, metrics.xi, metrics.mana.nominal())) to true
+          ("Inscribed onto focus (fires on %s)\nμ: %.1f"
+              .format(activation, metrics.mana.nominal())) to true
       // Cast feedback is delivered asynchronously via the context's sink (it may be a delayed cast), so
       // the synchronous outcome carries no message — only success.
       is SubmitResult.Cast -> "" to true
@@ -162,6 +155,5 @@ fun SubmitResult.feedback(): Pair<String, Boolean> =
       is SubmitResult.NoTablet -> "Hold a Runic Tablet to record onto" to false
       is SubmitResult.BadSubtree -> "That subtree is incomplete (a hole, or an outside gambit)" to false
       is SubmitResult.NotEnoughMana -> "Not enough mana to record (needs %.0f)".format(cost) to false
-      is SubmitResult.RecordMiscast -> "The recording slips away — too complex for your mastery" to false
-      is SubmitResult.Recorded -> "Recorded onto the Runic Tablet (ξ %.3f)".format(xi) to true
+      is SubmitResult.Recorded -> "Recorded onto the Runic Tablet (%.0f μ)".format(cost) to true
     }

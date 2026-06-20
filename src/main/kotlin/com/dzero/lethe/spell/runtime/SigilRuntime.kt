@@ -9,6 +9,7 @@ import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.ValueType
+import com.dzero.lethe.spell.metrics.SpellMetrics
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
@@ -66,70 +67,83 @@ object SigilRuntime {
     return runFrom(sigil, 0, c)
   }
 
-  // Runs a synchronous burst from [start], then flushes this tick's mana meter as an instant (1-tick)
-  // rate. A parked tail (delay/stagger) is a separate later burst; staggered elements flush over their
-  // period instead (amortised), so they're metered gentler than an instant burst of the same total.
-  private fun runFrom(sigil: CompiledSigil, start: Int, ctx: SpellContext): CastResult {
-    // A `break` anywhere in this burst unwinds here as AbortCast: drop any parked tail (a running
-    // stagger / pending timer for this cast) so nothing resumes, then close out the cast normally.
-    val r =
-        try {
-          runStepsFrom(sigil, start, ctx)
-        } catch (_: AbortCast) {
-          SpellScheduler.cancel(ctx)
-          CastResult.Cast
-        }
-    flushMeter(ctx, 1L)
-    return r
+  // One resolved effect for a tick: [functionalCost] (its branch's calc cost, charged once when the tick
+  // fires) and one [TargetFire] per resolved target. [cost] is the target's perTarget μ (×resist),
+  // evaluated lazily so a stagger element reads its live magnitude at fire time; [apply] fires it with
+  // the tick's drift [factor] folded into the effect's direct magnitude.
+  private class TargetFire(val cost: () -> Double, val apply: (Double) -> Unit)
+
+  private class TickUnit(val functionalCost: Double, val targets: List<TargetFire>) {
+    val hasTargets: Boolean
+      get() = targets.isNotEmpty()
   }
 
-  // Runs steps from [start] until the list ends or a delay parks the remainder. A timer with steps
-  // after it schedules the continuation (via SpellScheduler) and reports Cast — the spell is underway
-  // even if this segment hit nothing. anyTarget only governs the report when the whole tail runs now.
+  // A `break` anywhere in a synchronous tick unwinds here as AbortCast: drop any parked tail (a running
+  // stagger / pending timer) so nothing resumes, then close the cast normally.
+  private fun runFrom(sigil: CompiledSigil, start: Int, ctx: SpellContext): CastResult =
+      try {
+        runStepsFrom(sigil, start, ctx)
+      } catch (_: AbortCast) {
+        SpellScheduler.cancel(ctx)
+        CastResult.Cast
+      }
+
+  // Runs steps from [start] until the list ends or a delay/spread-stagger parks the remainder. Every
+  // Effect/Hold/instant-stagger accumulates into ONE tick, fired (charged + metered + drift-rolled) as a
+  // single throughput burst — so several effects in one tick can't dodge the μ/tick cap by splitting; the
+  // only way under the cap is spreading across ticks (delay/stagger), each its own separately-metered tick.
   private fun runStepsFrom(sigil: CompiledSigil, start: Int, ctx: SpellContext): CastResult {
+    val tick = ArrayList<TickUnit>()
     var anyTarget = false
     var i = start
     while (i < sigil.steps.size) {
       when (val step = sigil.steps[i]) {
-        is Step.Effect -> if (applyStep(step.effect, ctx)) anyTarget = true
-        is Step.Hold -> forceValue(step.value, ctx) // evaluate (memoize/snapshot), apply nothing
+        is Step.Effect ->
+            planEffect(step.effect, ctx)?.let {
+              tick += it
+              if (it.hasTargets) anyTarget = true
+            }
+        is Step.Hold -> {
+          // The held branch's calc cost is part of this tick's throughput; the value evaluates now
+          // (snapshotting any gambit) and applies nothing.
+          tick += TickUnit(SpellMetrics.functionalCost(step.value, ctx.bindings), emptyList())
+          forceValue(step.value, ctx)
+        }
         is Step.Record -> {} // write happened at submission; never reached (submit short-circuits)
         is Step.Stagger -> {
-          // Snapshot the body's targets. With >1 element AND a positive period, spread them one per
-          // period (blocking the rest of the spell until drained) and meter each element amortised over
-          // its period: cost C every P ticks reads as C/P μ/tick, so a longer period is genuinely gentler
-          // (lower strain), not merely slower. A single element, or period ≤ 0, is no spreading at all:
-          // fire everything this tick (instant), metered as one burst — so a 0-tick stagger can't launder
-          // an instant AoE past the rate cap.
-          val thunks = staggerThunks(step.body, ctx)
-          if (thunks.isNotEmpty()) {
+          val elements = staggerElements(step.body, ctx)
+          if (elements.isNotEmpty()) {
             anyTarget = true
+            // The stagger branch's calc cost is paid once, in this tick (resolving the set ran it).
+            tick += TickUnit(SpellMetrics.effectFunctionalCost(step.body, ctx.bindings), emptyList())
             val period =
                 try {
                   evalNumber(step.period, ctx).toLong()
                 } catch (_: SkipEffect) {
                   0L
                 }
-            if (period > 0L && thunks.size > 1) {
-              // Close out the instant burst so far (perCast + prior effects) at 1 tick, then meter the
-              // first element at its period; the parked tail meters each remaining element the same way.
-              flushMeter(ctx, 1L)
-              fireThunk(thunks[0])
-              flushMeter(ctx, period)
+            if (period > 0L && elements.size > 1) {
+              // Close the instant tick (prior effects + the stagger's calc cost), then fire the first
+              // element as its own tick over the period and park the rest — each a separate tick. A
+              // longer period is genuinely gentler (cost/period μ/tick), not merely slower.
+              fireTick(tick, 1L, ctx)
+              tick.clear()
+              fireTick(listOf(TickUnit(0.0, listOf(elements[0]))), period, ctx)
               if (!ctx.caster.isDeadOrDying)
-                  scheduleStaggerTail(sigil, i + 1, thunks, 1, period, ctx)
+                  scheduleStaggerTail(sigil, i + 1, elements, 1, period, ctx)
               return CastResult.Cast
             }
-            for (th in thunks) {
-              if (ctx.caster.isDeadOrDying) break
-              fireThunk(th)
-            }
+            // A single element, or period ≤ 0: everything fires THIS tick (instant), metered as one
+            // burst — so a 0-tick stagger can't launder an instant AoE past the rate cap.
+            tick += TickUnit(0.0, elements)
           }
         }
         is Step.Delay -> {
           val next = i + 1
           // A trailing delay (nothing after it) is a no-op; only park when there is work to resume.
           if (next < sigil.steps.size) {
+            fireTick(tick, 1L, ctx) // close this tick before the gap
+            tick.clear()
             val ticks = evalNumber(step.ticks, ctx).toLong().coerceAtLeast(0L)
             SpellScheduler.schedule(ctx, ticks) { resumeAfterPark(sigil, next, ctx, ticks) }
             return CastResult.Cast
@@ -138,39 +152,122 @@ object SigilRuntime {
       }
       i++
     }
+    fireTick(tick, 1L, ctx)
     return if (anyTarget) CastResult.Cast else CastResult.Suppressed("no valid targets in range")
   }
 
-  // ── μ/s metering (rev 2 step 3) ────────────────────────────────────────────
-  // Charges [amount] μ against the caster (reserve, then blood) and folds it into this tick's spend
-  // meter. Returns false if the charge was lethal — the caster is dead and the effect must NOT fire.
+  // Resolves one effect's targets ONCE for the current tick (so the shared list budget is spent once),
+  // returning a TickUnit of per-target fire closures — or null if it has no targets or a `continue`
+  // abandoned it. A `break` (AbortCast) propagates to runFrom.
+  private fun planEffect(effect: CompiledEffect, ctx: SpellContext): TickUnit? =
+      try {
+        val fc = SpellMetrics.effectFunctionalCost(effect, ctx.bindings)
+        val t = effect.target.type
+        if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY) {
+          val entities = evalEntities(effect.target, ctx)
+          if (entities.isEmpty()) null
+          else
+              TickUnit(
+                  fc,
+                  entities.map { e ->
+                    val resist = MagicResist.entity(e, ctx.caster)
+                    TargetFire({ manaPerTarget(effect, ctx) * resist }) { f ->
+                      applyEffect(Drift.scaleEffect(effect, f), e, ctx)
+                    }
+                  },
+              )
+        } else {
+          val positions = resolvePositions(effect.target, ctx)
+          if (positions.isEmpty()) null
+          else
+              TickUnit(
+                  fc,
+                  positions.map { pos ->
+                    val resist = blockResist(effect, ctx, pos)
+                    TargetFire({ manaPerTarget(effect, ctx) * resist }) { f ->
+                      applyBlockEffect(Drift.scaleEffect(effect, f), pos, ctx)
+                    }
+                  },
+              )
+        }
+      } catch (_: SkipEffect) {
+        null
+      }
+
+  // Fires one tick: sums its throughput (each functional cost once + each live perTarget), derives
+  // pressure (throughput/span ÷ cap), rolls drift ONCE for the whole tick, and folds magnitude +
+  // status-effect consequences from that single curve, then charges + applies each unit. A `continue` in
+  // a target's live magnitude drops just that target; a `break` propagates (AbortCast); a lethal blood
+  // cost ends the tick.
+  private fun fireTick(units: List<TickUnit>, span: Long, ctx: SpellContext) {
+    if (units.isEmpty()) return
+    // Resolve each target's pre-drift cost once (live magnitude read here); a `continue` drops that
+    // target from the tick entirely (no throughput, no charge, no fire).
+    val plan = ArrayList<Pair<Double, List<Pair<Double, (Double) -> Unit>>>>(units.size)
+    var throughput = 0.0
+    for (u in units) {
+      val hits = ArrayList<Pair<Double, (Double) -> Unit>>(u.targets.size)
+      for (tf in u.targets) {
+        val c =
+            try {
+              tf.cost()
+            } catch (_: SkipEffect) {
+              continue
+            }
+        if (c.isFinite() && c > 0.0) throughput += c
+        hits += c to tf.apply
+      }
+      if (u.functionalCost.isFinite() && u.functionalCost > 0.0) throughput += u.functionalCost
+      plan += u.functionalCost to hits
+    }
+
+    val cap = ctx.caster.getAttributeValue(ModAttributes.MANA_RATE)
+    val perTick = throughput / span.coerceAtLeast(1L)
+    val m = ctx.meter
+    if (perTick > m.peakRate) m.peakRate = perTick
+    val pressure = SpellMetrics.pressure(perTick, cap)
+    if (pressure > m.peakPressure) m.peakPressure = pressure
+
+    // One drift roll for the whole tick; the (cost-neutral) factor bends every effect this tick.
+    val factor =
+        if (ctx.caster.random.nextDouble() < SpellMetrics.driftChance(pressure)) {
+          m.drifts++
+          Drift.factor(SpellMetrics.driftSeverity(pressure), ctx.caster.random)
+        } else 1.0
+
+    // Escalating status-effect consequences (no instant kill) from the same curve.
+    if (perTick > cap) {
+      m.strains++
+      OverdrawDebuff.apply(ctx.caster, perTick - cap)
+    }
+
+    for ((functionalCost, hits) in plan) {
+      if (ctx.caster.isDeadOrDying) return
+      if (!chargeMetered(functionalCost, ctx)) return
+      for ((cost, apply) in hits) {
+        if (ctx.caster.isDeadOrDying) return
+        if (!chargeMetered(cost, ctx)) return
+        try {
+          apply(factor)
+        } catch (_: SkipEffect) {} // a `continue` deeper in the magnitude abandons just this target
+      }
+    }
+  }
+
+  // ── μ metering ──────────────────────────────────────────────────────────────
+  // Charges [amount] μ against the caster (reserve, then blood) and folds it into the cast total.
+  // Returns false if the charge was lethal — the caster is dead and the effect must NOT fire. The
+  // per-tick rate/pressure (drift + overdraw) is handled in [fireTick]; this only moves mana.
   private fun chargeMetered(amount: Double, ctx: SpellContext): Boolean {
-    // A non-finite magnitude (e.g. pow producing NaN/∞) must never reach the meter or pool — NaN
-    // slips past `<= 0.0` and would poison meter.spend and the mana reserve irrecoverably. Waive it.
+    // A non-finite magnitude (e.g. pow producing NaN/∞) must never reach the pool — NaN slips past
+    // `<= 0.0` and would poison the mana reserve / HP irrecoverably. Waive it.
     if (!amount.isFinite() || amount <= 0.0) return true
     val max = ctx.caster.getAttributeValue(ModAttributes.MANA_MAX)
     val r = ManaPool.charge(ctx.caster, amount, max, ctx.level.server.tickCount)
     ctx.meter.blood += r.bloodPaid
     if (r.lethal) return false
-    ctx.meter.spend += amount
     ctx.meter.total += amount
     return true
-  }
-
-  // End-of-burst: convert the burst's spend into a μ/tick rate by amortising over [spanTicks] (1 for an
-  // instant burst, the stagger period for a spread element), then strain the caster if it exceeds the
-  // μ/tick cap (MANA_RATE). The effect already fired — strain is the only consequence.
-  private fun flushMeter(ctx: SpellContext, spanTicks: Long) {
-    val m = ctx.meter
-    if (m.spend <= 0.0) return
-    val cap = ctx.caster.getAttributeValue(ModAttributes.MANA_RATE)
-    val perTick = m.spend / spanTicks.coerceAtLeast(1L)
-    if (perTick > m.peakRate) m.peakRate = perTick
-    if (perTick > cap) {
-      m.strains++
-      OverdrawDebuff.apply(ctx.caster, perTick - cap)
-    }
-    m.spend = 0.0
   }
 
   // An effect's live mana per target: its glyph's cost evaluated at the first NUMBER arg's runtime
@@ -196,59 +293,6 @@ object SigilRuntime {
           MagicResist.block(ctx.level, BlockPos.containing(pos))
       else 1.0
 
-  // Charges a single staggered element's live perTarget mana (× this target's magic resistance, frozen
-  // at thunk-build time), then fires it (unless lethal / already dead). A `continue` in the live
-  // magnitude propagates to fireThunk, abandoning just this element.
-  private inline fun meteredFire(
-      effect: CompiledEffect,
-      ctx: SpellContext,
-      resist: Double,
-      action: () -> Unit,
-  ) {
-    if (ctx.caster.isDeadOrDying) return
-    if (chargeMetered(manaPerTarget(effect, ctx) * resist, ctx)) action()
-  }
-
-  // Applies one effect to its resolved target(s); returns true if it acted on at least one. Entity
-  // effects loop over the resolved set (per-target conditions gate each); an iterable target slot may
-  // carry a single ENTITY (self) or a LIST_ENTITY (area) — both resolve through evalEntities. Position
-  // effects evaluate the VEC3 once (conditions resolve against the caster; ZERO is the ray-miss sentinel).
-  private fun applyStep(effect: CompiledEffect, ctx: SpellContext): Boolean =
-      try {
-        val t = effect.target.type
-        if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY) {
-          val entities = evalEntities(effect.target, ctx)
-          if (entities.isEmpty()) false
-          else {
-            // perTarget mana is charged at fire time, once per affected entity (rev 2 step 3), scaled
-            // by that entity's magic resistance (step 4); a lethal blood cost kills the caster and
-            // stops the loop (remaining targets unaffected).
-            val base = manaPerTarget(effect, ctx)
-            for (entity in entities) {
-              if (ctx.caster.isDeadOrDying) break
-              if (!chargeMetered(base * MagicResist.entity(entity, ctx.caster), ctx)) break
-              applyEffect(effect, entity, ctx)
-            }
-            true
-          }
-        } else {
-          // Position-targeted effect: slot 0 is a single VEC3, or a LIST_VEC3 (a `cube` generator)
-          // mapped over each block position. A ZERO position is the ray-miss sentinel and is skipped
-          // (so a list acts on its valid elements).
-          val positions = resolvePositions(effect.target, ctx)
-          val base = manaPerTarget(effect, ctx)
-          for (pos in positions) {
-            if (ctx.caster.isDeadOrDying) break
-            if (!chargeMetered(base * blockResist(effect, ctx, pos), ctx)) break
-            applyBlockEffect(effect, pos, ctx)
-          }
-          positions.isNotEmpty()
-        }
-      } catch (_: SkipEffect) {
-        // A `continue` in this effect's target/args fired: abandon the effect (mana already spent).
-        false
-      }
-
   // Resolves a position-effect's target slot to its (non-sentinel) block positions: a single VEC3, or
   // a LIST_VEC3 generator (cube) mapped to each block. ZERO is the ray-miss sentinel and is dropped.
   private fun resolvePositions(target: Expr, ctx: SpellContext): List<Vec3> =
@@ -257,67 +301,56 @@ object SigilRuntime {
           .filter { it != Vec3.ZERO }
 
   // ── Stagger (time-spreading) ───────────────────────────────────────────────
-  // Snapshots a body effect's resolved targets at cast order, returning one thunk per element — each
-  // applies the effect to that single target. Magnitude args stay live (evaluated when the thunk fires);
-  // only the target *set* is frozen here. A whole-set `continue` (e.g. a skipped target expr) yields no
-  // elements, mirroring applyStep's abandon.
-  private fun staggerThunks(effect: CompiledEffect, ctx: SpellContext): List<() -> Unit> =
+  // Snapshots a body effect's resolved targets at cast order, returning one TargetFire per element. The
+  // target *set* is frozen here (and its resistance), but magnitudes stay live — read when the element
+  // fires, so each element can drift on its own tick's pressure. A whole-set `continue` yields no
+  // elements. The body's calc cost is charged once by the caller, not per element.
+  private fun staggerElements(effect: CompiledEffect, ctx: SpellContext): List<TargetFire> =
       try {
         val t = effect.target.type
         if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY)
             evalEntities(effect.target, ctx).map { entity ->
               val resist = MagicResist.entity(entity, ctx.caster)
-              val thunk: () -> Unit = {
-                meteredFire(effect, ctx, resist) { applyEffect(effect, entity, ctx) }
+              TargetFire({ manaPerTarget(effect, ctx) * resist }) { f ->
+                applyEffect(Drift.scaleEffect(effect, f), entity, ctx)
               }
-              thunk
             }
         else
             resolvePositions(effect.target, ctx).map { pos ->
               val resist = blockResist(effect, ctx, pos)
-              val thunk: () -> Unit = {
-                meteredFire(effect, ctx, resist) { applyBlockEffect(effect, pos, ctx) }
+              TargetFire({ manaPerTarget(effect, ctx) * resist }) { f ->
+                applyBlockEffect(Drift.scaleEffect(effect, f), pos, ctx)
               }
-              thunk
             }
       } catch (_: SkipEffect) {
         emptyList()
       }
 
-  // Fires one staggered element; a `continue` in its live magnitude args abandons just this element.
-  private fun fireThunk(thunk: () -> Unit) {
-    try {
-      thunk()
-    } catch (_: SkipEffect) {}
-  }
-
   // Parks the stagger's remaining elements one per `period`, then resumes the spell at [resumeAt] once
   // the last element has fired — so the steps after the stagger block until it drains (§2 windowing).
-  // Each period is an interruption sample (elapsed = period): TERMINATE stops the spread (and the rest
-  // of the spell); DEBUFF weakens the caster but the spread continues; DRIFT can't rescale an already-
-  // snapshotted thunk in v1, so it too just continues.
+  // Each element fires as its own tick (span = period, so cost/period μ/tick) with its own pressure +
+  // drift roll. Each period is also an interruption sample: TERMINATE stops the spread (and the rest of
+  // the spell); DEBUFF weakens the caster but the spread continues.
   private fun scheduleStaggerTail(
       sigil: CompiledSigil,
       resumeAt: Int,
-      thunks: List<() -> Unit>,
+      elements: List<TargetFire>,
       idx: Int,
       period: Long,
       ctx: SpellContext,
   ) {
     SpellScheduler.schedule(ctx, period) {
-      // A `break` in this element's live magnitude throws AbortCast; fireThunk only swallows SkipEffect,
-      // so catch it here (the synchronous path catches it in runFrom). Outside runFrom there is no outer
-      // handler — an escaped AbortCast would surface in the server tick. Treat it as the cast ending:
-      // drop any remaining parked tail, exactly like runFrom's AbortCast branch.
+      // A `break` in this element's live magnitude throws AbortCast past fireTick's SkipEffect catch;
+      // the synchronous path catches it in runFrom, but outside runFrom there is no outer handler — an
+      // escaped AbortCast would surface in the server tick. Treat it as the cast ending: drop the tail.
       try {
         val r = rollInterruption(ctx, period)
         if (r.kind == Interruption.Kind.TERMINATE) return@schedule // stop the spread, drop the rest
         if (r.kind == Interruption.Kind.DEBUFF) applyInterruptDebuff(ctx)
-        fireThunk(thunks[idx])
-        flushMeter(ctx, period) // amortise this element over its period (C/P μ/tick)
+        fireTick(listOf(TickUnit(0.0, listOf(elements[idx]))), period, ctx)
         if (ctx.caster.isDeadOrDying) return@schedule // a lethal blood cost ended the cast
-        if (idx + 1 < thunks.size)
-            scheduleStaggerTail(sigil, resumeAt, thunks, idx + 1, period, ctx)
+        if (idx + 1 < elements.size)
+            scheduleStaggerTail(sigil, resumeAt, elements, idx + 1, period, ctx)
         else resumeAfterPark(sigil, resumeAt, ctx, period)
       } catch (_: AbortCast) {
         SpellScheduler.cancel(ctx)
@@ -717,8 +750,8 @@ object SigilRuntime {
   // An accessor's subject is any ENTITY expr; we read the first entity it yields (null if empty).
   private fun subject(s: Expr, ctx: SpellContext): Entity? = evalEntities(s, ctx).firstOrNull()
 
-  // Task-E proof (/lethe staggertest): the runtime half of stagger — staggerThunks snapshots a body
-  // effect's resolved targets into one thunk per element. Thunks are built but NOT fired (no world
+  // Task-E proof (/lethe staggertest): the runtime half of stagger — staggerElements snapshots a body
+  // effect's resolved targets into one TargetFire per element. Elements are built but NOT fired (no world
   // mutation), so it asserts only cardinality: a vec3 cube body yields one element per block position,
   // a single ENTITY (self) yields one. The blocking timing itself rides on SpellScheduler (proven by
   // timer) and needs live server ticks, so it is verified in-game, not here.
@@ -729,17 +762,17 @@ object SigilRuntime {
 
     // vec3 path: a 1×1×3 cube → 3 block positions, snapshotted (count only, never fired).
     val cubeBody = CompiledEffect(breakDef, Expr.Cube(vec(0.0, 0.0, 0.0), vec(0.0, 0.0, 2.0)))
-    val cubeN = staggerThunks(cubeBody, ctx).size
+    val cubeN = staggerElements(cubeBody, ctx).size
 
     // entity path: a single self target → exactly one element.
     val selfBody =
         CompiledEffect(igniteDef, Expr.Targets(Expr.TargetKind.SELF), listOf(Expr.Num(1.0)))
-    val selfN = staggerThunks(selfBody, ctx).size
+    val selfN = staggerElements(selfBody, ctx).size
 
     fun mark(ok: Boolean) = if (ok) "OK" else "FAIL"
     return buildString {
-      appendLine("[stagger] vec3 cube 1×1×3 -> $cubeN thunks -> ${mark(cubeN == 3)} (one per block)")
-      append("[stagger] single self     -> $selfN thunk  -> ${mark(selfN == 1)} (one element)")
+      appendLine("[stagger] vec3 cube 1×1×3 -> $cubeN elements -> ${mark(cubeN == 3)} (one per block)")
+      append("[stagger] single self     -> $selfN element  -> ${mark(selfN == 1)} (one element)")
     }
   }
 

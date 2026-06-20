@@ -8,7 +8,6 @@ import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.ValueType
 import kotlin.math.exp
-import kotlin.math.pow
 
 // Pure metric functions over a compiled sigil (stability-system rev 2). ξ is STRUCTURAL ONLY — the
 // weighted node count of the IR graph, always statically decidable, so runtime-sized list generators no
@@ -20,13 +19,20 @@ import kotlin.math.pow
 object SpellMetrics {
 
   object Tuning {
-    const val XI_WIDTH = 1.0 // b — per-node complexity (tree size)
-    const val XI_DEPTH = 0.5 // a — per-node depth weight (path-length sum; deep nesting costs more)
     const val NOMINAL_HEALTH = 14.0 // expected *current* HP (below max, so maxHP−HP ≈ missing HP)
     const val NOMINAL_MAX_HEALTH = 20.0 // expected max HP (a player's full bar)
     const val NOMINAL_RADIUS = 8.0 // assumed AoE radius when the radius is only known at cast time
-    const val DRIFT_SCALE = 1.13 // φ at 50% drift is 1.0 (θ=ξ): scale = 1/∛(ln2)
-    const val DRIFT_EXP = 3.0 // cubic steepness — a gradient with a still-decisive threshold
+
+    // Throughput model: a control-flow / value glyph (number/operator/comparison/if/continue) that the
+    // old model priced at 0 now costs a small idle-drain so a looping spell bleeds mana even doing
+    // nothing (charged per execution; existence is free). Too small to differentiate archetypes.
+    const val FUNCTIONAL_GLYPH_COST = 0.1
+
+    // Throughput-pressure curve (replaces φ): pressure = tickThroughput / MANA_RATE. Below ONSET the
+    // channel has headroom and nothing drifts; past it both P(drift) and drift magnitude climb toward 1.
+    const val DRIFT_ONSET = 0.6
+    const val DRIFT_PROB_RISE = 2.0 // how fast P(drift) saturates past onset
+    const val DRIFT_SEVERITY_RISE = 1.0 // how fast magnitude distortion saturates past onset
   }
 
   /** Static mana cost (rev 2): structural glyphs (selectors/accessors/numbers/operators/conditions) are
@@ -51,176 +57,66 @@ object SpellMetrics {
     fun nominal(): Double = perCast + perTarget
   }
 
-  data class Metrics(val xi: Double, val mana: ManaProfile) {
-    // φ = θ/ξ. With ξ = 0 (no real structure) harmony is unbounded: nothing can drift.
-    fun harmony(theta: Double): Double = if (xi <= 0.0) Double.POSITIVE_INFINITY else theta / xi
+  data class Metrics(val mana: ManaProfile)
 
-    fun driftProbability(theta: Double): Double = SpellMetrics.driftProbability(harmony(theta))
-  }
-
-  fun compute(sigil: CompiledSigil): Metrics = Metrics(xiStruct(sigil), mana(sigil))
-
-  // ξ_struct = structural complexity of the whole tree = b·w + a·Σ depth. There is no discount:
-  //   w  = node count (effects + their target/arg expr subtrees),
-  //   Σ depth = path-length sum (each node weighted by its depth → deep nesting costs more, smoothly).
-  // if_else is plain control flow — its nodes count like any other; conditions earn no ξ reduction.
-  private class XiAcc {
-    var w = 0
-    var sumDepth = 0
-  }
-
-  // Accumulate (node count, Σdepth) for [e] at [depth]. A gambit re-walks its binding per-reference so
-  // abstraction never lowers complexity.
-  private fun walkXi(e: Expr, depth: Int, bindings: Map<BindingId, Expr>, acc: XiAcc) {
-    if (e is Expr.Gambit) {
-      bindings[e.id]?.let { walkXi(it, depth, bindings, acc) }
-      return
-    }
-    acc.w++
-    acc.sumDepth += depth
-    when (e) {
-      is Expr.Arith -> {
-        walkXi(e.lhs, depth + 1, bindings, acc)
-        walkXi(e.rhs, depth + 1, bindings, acc)
-      }
-      is Expr.RayBlock -> {
-        walkXi(e.origin, depth + 1, bindings, acc)
-        walkXi(e.direction, depth + 1, bindings, acc)
-      }
-      is Expr.RayFacing -> {
-        walkXi(e.origin, depth + 1, bindings, acc)
-        walkXi(e.direction, depth + 1, bindings, acc)
-      }
-      is Expr.RayEntity -> {
-        walkXi(e.origin, depth + 1, bindings, acc)
-        walkXi(e.direction, depth + 1, bindings, acc)
-      }
-      is Expr.Cube -> {
-        walkXi(e.cornerA, depth + 1, bindings, acc)
-        walkXi(e.cornerB, depth + 1, bindings, acc)
-      }
-      is Expr.SummonArrow -> walkXi(e.pos, depth + 1, bindings, acc)
-      is Expr.MakeVec3 -> {
-        walkXi(e.x, depth + 1, bindings, acc)
-        walkXi(e.y, depth + 1, bindings, acc)
-        walkXi(e.z, depth + 1, bindings, acc)
-      }
-      is Expr.Length -> walkXi(e.vector, depth + 1, bindings, acc)
-      is Expr.Targets -> {
-        e.radius?.let { walkXi(it, depth + 1, bindings, acc) }
-        e.center?.let { walkXi(it, depth + 1, bindings, acc) }
-      }
-      is Expr.Compare -> {
-        walkXi(e.lhs, depth + 1, bindings, acc)
-        walkXi(e.rhs, depth + 1, bindings, acc)
-      }
-      is Expr.If -> {
-        walkXi(e.cond, depth + 1, bindings, acc)
-        walkXi(e.then, depth + 1, bindings, acc)
-        walkXi(e.otherwise, depth + 1, bindings, acc)
-      }
-      is Expr.Read,
-      is Expr.Num,
-      is Expr.Skip -> {} // leaf: continue counts as a drawn node (w/Σdepth), like a number
-      is Expr.Gambit -> {} // handled by the early return above
-    }
-  }
-
-  private fun xiStruct(sigil: CompiledSigil): Double {
-    val acc = XiAcc()
-    for (effect in sigil.effects) {
-      acc.w++ // the effect node itself, at depth 1
-      acc.sumDepth += 1
-      walkXi(effect.target, 2, sigil.bindings, acc)
-      effect.args.forEach { walkXi(it, 2, sigil.bindings, acc) }
-    }
-    // The no_effect anchor glyph is free, but its held value is a real computation — count it.
-    for (step in sigil.steps) if (step is Step.Hold) walkXi(step.value, 1, sigil.bindings, acc)
-    // A record directive's subtree counts like a held value — its ξ is what the editor HUD shows.
-    for (step in sigil.steps) if (step is Step.Record) walkXi(step.value, 1, sigil.bindings, acc)
-    // A stagger wrapper is a drawn node (its body already counts via `effects`); its period too.
-    for (step in sigil.steps) if (step is Step.Stagger) {
-      acc.w++
-      acc.sumDepth += 1
-      walkXi(step.period, 2, sigil.bindings, acc)
-    }
-
-    return Tuning.XI_WIDTH * acc.w + Tuning.XI_DEPTH * acc.sumDepth
-  }
+  fun compute(sigil: CompiledSigil): Metrics = Metrics(mana(sigil))
 
   // μ (rev 2): structural glyph cost charged once (perCast) + each effect's own mana charged once per
   // resolved target (perTarget). Selectors/accessors/numbers/operators (baked into exprs) and conditions
   // are structural → perCast; an effect's GlyphDef.mana (scaled by its scalar magnitude) → perTarget.
   // Scope is SELF when every effect targets the caster (a single known target), else PER_TARGET. No
   // cardinality multiply here — the actual target count is a runtime fact, metered against the μ/s cap.
+  // Functional (perCast) mana of one expr tree: every node's structural glyph cost summed, with a gambit
+  // priced per-reference (its bound subtree re-walked, mirroring ξ — abstraction never lowers cost).
+  // Shared by [mana] (whole-sigil perCast) and [effectFunctionalCost] (the per-tick runtime charge).
+  fun functionalCost(e: Expr, bindings: Map<BindingId, Expr>): Double {
+    if (e is Expr.Gambit) return bindings[e.id]?.let { functionalCost(it, bindings) } ?: 0.0
+    var sum = exprGlyphMana(e)
+    when (e) {
+      is Expr.Arith -> sum += functionalCost(e.lhs, bindings) + functionalCost(e.rhs, bindings)
+      is Expr.RayBlock -> sum += functionalCost(e.origin, bindings) + functionalCost(e.direction, bindings)
+      is Expr.RayFacing -> sum += functionalCost(e.origin, bindings) + functionalCost(e.direction, bindings)
+      is Expr.RayEntity -> sum += functionalCost(e.origin, bindings) + functionalCost(e.direction, bindings)
+      is Expr.Cube -> sum += functionalCost(e.cornerA, bindings) + functionalCost(e.cornerB, bindings)
+      is Expr.SummonArrow -> sum += functionalCost(e.pos, bindings)
+      is Expr.MakeVec3 ->
+          sum += functionalCost(e.x, bindings) + functionalCost(e.y, bindings) + functionalCost(e.z, bindings)
+      is Expr.Length -> sum += functionalCost(e.vector, bindings)
+      is Expr.Targets -> {
+        e.radius?.let { sum += functionalCost(it, bindings) }
+        e.center?.let { sum += functionalCost(it, bindings) }
+      }
+      is Expr.Compare -> sum += functionalCost(e.lhs, bindings) + functionalCost(e.rhs, bindings)
+      is Expr.If ->
+          sum += functionalCost(e.cond, bindings) + functionalCost(e.then, bindings) +
+              functionalCost(e.otherwise, bindings)
+      is Expr.Read,
+      is Expr.Num,
+      is Expr.Skip -> {}
+      is Expr.Gambit -> {} // handled by the early return above
+    }
+    return sum
+  }
+
+  /** Functional (perCast) mana attributable to one effect's branch — its target + arg trees, the cost
+   * charged the tick that branch executes (the effect's own perTarget cost is charged separately). */
+  fun effectFunctionalCost(effect: CompiledEffect, bindings: Map<BindingId, Expr>): Double =
+      functionalCost(effect.target, bindings) +
+          effect.args.sumOf { functionalCost(it, bindings) }
+
   fun mana(sigil: CompiledSigil): ManaProfile {
     var perCast = 0.0
     var perTarget = 0.0
-
-    fun walk(e: Expr) {
-      // Per-reference, mirroring ξ: a gambit prices the bound subtree's glyphs at every reference.
-      if (e is Expr.Gambit) {
-        sigil.bindings[e.id]?.let { walk(it) }
-        return
-      }
-      perCast += exprGlyphMana(e)
-      when (e) {
-        is Expr.Arith -> {
-          walk(e.lhs)
-          walk(e.rhs)
-        }
-        is Expr.RayBlock -> {
-          walk(e.origin)
-          walk(e.direction)
-        }
-        is Expr.RayFacing -> {
-          walk(e.origin)
-          walk(e.direction)
-        }
-        is Expr.RayEntity -> {
-          walk(e.origin)
-          walk(e.direction)
-        }
-        is Expr.Cube -> {
-          walk(e.cornerA)
-          walk(e.cornerB)
-        }
-        is Expr.SummonArrow -> walk(e.pos)
-        is Expr.MakeVec3 -> {
-          walk(e.x)
-          walk(e.y)
-          walk(e.z)
-        }
-        is Expr.Length -> walk(e.vector)
-        is Expr.Targets -> {
-          e.radius?.let { walk(it) }
-          e.center?.let { walk(it) }
-        }
-        is Expr.Compare -> {
-          walk(e.lhs)
-          walk(e.rhs)
-        }
-        is Expr.If -> {
-          walk(e.cond)
-          walk(e.then)
-          walk(e.otherwise)
-        }
-        is Expr.Read,
-        is Expr.Num,
-        is Expr.Skip -> {}
-        is Expr.Gambit -> {} // handled by the early return above
-      }
-    }
+    val b = sigil.bindings
 
     for (effect in sigil.effects) {
       perTarget += effect.glyph.mana.eval(effectMagnitude(effect))
-      walk(effect.target)
-      effect.args.forEach { walk(it) }
+      perCast += effectFunctionalCost(effect, b)
     }
-    for (step in sigil.steps) if (step is Step.Hold) walk(step.value)
-    for (step in sigil.steps) if (step is Step.Record) walk(step.value)
+    for (step in sigil.steps) if (step is Step.Hold) perCast += functionalCost(step.value, b)
+    for (step in sigil.steps) if (step is Step.Record) perCast += functionalCost(step.value, b)
     // The stagger wrapper itself is free (default Const(0)); its period expr prices its glyphs.
-    for (step in sigil.steps) if (step is Step.Stagger) walk(step.period)
+    for (step in sigil.steps) if (step is Step.Stagger) perCast += functionalCost(step.period, b)
 
     val scope =
         if (sigil.effects.isNotEmpty() && sigil.effects.all { selfTargeted(it.target, sigil.bindings) })
@@ -266,8 +162,8 @@ object SpellMetrics {
         is Expr.Arith,
         is Expr.Compare,
         is Expr.If,
-        is Expr.Skip,
-        is Expr.Gambit -> 0.0 // technical / handled by walk's inlining: a gambit itself prices nothing
+        is Expr.Skip -> Tuning.FUNCTIONAL_GLYPH_COST // control-flow/value glyphs: small idle-drain
+        is Expr.Gambit -> 0.0 // handled by walk's inlining: a gambit itself prices nothing
       }
 
   private fun accessorGlyph(p: Expr.Property) =
@@ -326,28 +222,25 @@ object SpellMetrics {
         }
       }
 
-  // ── drift bands (§6 musical readout) ───────────────────────────────────────
-  // φ maps to a named consonance band (rev 1, retained): the single φ's band labels the HUD and tints
-  // φ/drift blue→red. Cut by the P(drift) ceiling of each zone; DISSONANCE is open-topped. Greek/English
-  // display strings live client-side.
-  enum class DriftBand(val maxDrift: Double) {
-    UNISON(0.05),
-    CONSONANCE(0.25),
-    THIRD(0.50),
-    TRITONE(0.75),
-    DISSONANCE(1.0),
+  // ── throughput pressure (replaces φ) ───────────────────────────────────────
+  // pressure = mana drawn this tick / the μ/tick cap (MANA_RATE). 1.0 = at the redline; above 1 the
+  // channel is overdrawn. A non-positive cap is infinite pressure (no channel at all).
+  fun pressure(tickThroughput: Double, cap: Double): Double =
+      if (cap <= 0.0) Double.POSITIVE_INFINITY else tickThroughput / cap
+
+  // P(drift) for a given [pressure]: zero while there is headroom (below ONSET), then saturates toward 1
+  // the harder you push past it. Replaces the φ-keyed driftProbability.
+  fun driftChance(pressure: Double): Double {
+    if (pressure.isInfinite()) return 1.0
+    val over = pressure - Tuning.DRIFT_ONSET
+    return if (over <= 0.0) 0.0 else 1.0 - exp(-Tuning.DRIFT_PROB_RISE * over)
   }
 
-  /** The consonance band a given φ falls in: the first band whose P(drift) ceiling it stays under. */
-  fun bandFor(phi: Double): DriftBand {
-    val p = driftProbability(phi)
-    return DriftBand.entries.firstOrNull { p < it.maxDrift } ?: DriftBand.DISSONANCE
-  }
-
-  // P(drift) = exp(−(φ/scale)^exp). Infinite φ (ξ=0) → 0.
-  fun driftProbability(phi: Double): Double {
-    if (phi.isInfinite()) return 0.0
-    if (phi <= 0.0) return 1.0
-    return exp(-(phi / Tuning.DRIFT_SCALE).pow(Tuning.DRIFT_EXP))
+  // Drift magnitude severity in [0,1) for a given [pressure]: 0 at onset, saturating toward 1 — the
+  // further past the cap, the wilder the magnitude distortion. The runtime maps this to a scale factor.
+  fun driftSeverity(pressure: Double): Double {
+    if (pressure.isInfinite()) return 1.0
+    val over = pressure - Tuning.DRIFT_ONSET
+    return if (over <= 0.0) 0.0 else 1.0 - exp(-Tuning.DRIFT_SEVERITY_RISE * over)
   }
 }

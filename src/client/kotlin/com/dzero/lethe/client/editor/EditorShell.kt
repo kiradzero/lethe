@@ -81,9 +81,8 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
 
   protected var diag = tree.validate() // recomputed on every placement (drags don't change validity)
 
-  // Live spell metrics (ξ/μ + φ/P(drift) once paired with θ), recomputed alongside [diag].
+  // Live spell metrics (μ + throughput pressure vs the μ/tick cap), recomputed alongside [diag].
   protected var metrics: SpellMetrics.Metrics? = null
-  protected var theta = 0.0
   protected var maxMana = 0.0
   protected var maxRate = 0.0
   protected var manaDynamic = false
@@ -177,17 +176,16 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   protected fun revalidate() {
     diag = computeDiagnostics()
     refreshMetrics()
-    ambient = Ambient.from(metrics ?: lastMetrics, theta, maxMana)
+    ambient = Ambient.from(metrics ?: lastMetrics, maxRate, maxMana)
   }
 
   /** Lower + compile the tree to live diagnostics. Spell default; a macro validates its body instead. */
   protected open fun computeDiagnostics(): EditorDiagnostics = tree.validate()
 
-  /** Refresh the metrics snapshot ([metrics]/[theta]/[maxMana]/[maxRate]/[manaDynamic]) from [diag].
-   *  Spell default = full ξ/μ/φ against the caster's attributes; a macro overrides with ξ only. */
+  /** Refresh the metrics snapshot ([metrics]/[maxMana]/[maxRate]/[manaDynamic]) from [diag].
+   *  Spell default = μ/throughput against the caster's attributes; a macro overrides with calc μ only. */
   protected open fun refreshMetrics() {
     val player = Minecraft.getInstance().player
-    theta = player?.getAttributeValue(ModAttributes.THETA) ?: 0.0
     maxMana = player?.getAttributeValue(ModAttributes.MANA_MAX) ?: 0.0
     maxRate = player?.getAttributeValue(ModAttributes.MANA_RATE) ?: 0.0
     metrics = diag.sigil?.let { SpellMetrics.compute(it) }

@@ -37,7 +37,7 @@ public class LetheConfig extends MidnightConfig {
 
     // ── Server: write_runic_tablet recording cost (μ) (SpellSubmission) ──
     @Server @Entry(category = COSTS, min = 0, max = 100000) public static double recordBase = 40.0;
-    @Server @Entry(category = COSTS, min = 0, max = 100000) public static double recordPerXi = 8.0;
+    @Server @Entry(category = COSTS, min = 0, max = 100000) public static double recordPerMana = 8.0;
 
     // ── Client: editor easter egg + audio (EasterEggMelodies, StrokePad) ──
     @Client @Entry(category = CLIENT) public static boolean easterEggEnabled = true;
@@ -59,7 +59,7 @@ public class LetheConfig extends MidnightConfig {
     @Comment(category = STORAGE, name = "Max payload length: §e%s") public static transient Supplier<Object[]> dMaxPayloadLen = () -> new Object[]{maxPayloadLen};
     @Comment(category = STORAGE, name = "Max spells per book: §e%s") public static transient Supplier<Object[]> dMaxSpells = () -> new Object[]{maxSpells};
     @Comment(category = COSTS, name = "Record base cost (μ): §e%s") public static transient Supplier<Object[]> dRecordBase = () -> new Object[]{recordBase};
-    @Comment(category = COSTS, name = "Record per-ξ cost (μ): §e%s") public static transient Supplier<Object[]> dRecordPerXi = () -> new Object[]{recordPerXi};
+    @Comment(category = COSTS, name = "Record per-mana cost (μ): §e%s") public static transient Supplier<Object[]> dRecordPerMana = () -> new Object[]{recordPerMana};
     @Comment(category = LIMITS, centered = true, name = "§7Edit on the server: file or /lethe config reload") public static transient Comment serverNote;
 
     /** Mirror config fields into the pure tunables the rest of the mod reads. */
@@ -73,7 +73,7 @@ public class LetheConfig extends MidnightConfig {
         t.setMaxPayloadLen(maxPayloadLen);
         t.setMaxSpells(maxSpells);
         t.setRecordBase(recordBase);
-        t.setRecordPerXi(recordPerXi);
+        t.setRecordPerMana(recordPerMana);
         t.setEasterEggEnabled(easterEggEnabled);
         t.setEasterEggProbability(easterEggProbability);
         t.setEditorSoundVolume(editorSoundVolume);

@@ -48,7 +48,7 @@ object SpellCommands {
                 is SigilCompiler.Result.Ok -> r
               }
 
-          val theta = (source.entity as? LivingEntity)?.getAttributeValue(ModAttributes.THETA)
+          val cap = (source.entity as? LivingEntity)?.getAttributeValue(ModAttributes.MANA_RATE)
           val embedNote =
               compiled.embed?.let { "\n(embeds to focus, fires on ${it.activation.id})" } ?: ""
           source.sendSuccess(
@@ -57,7 +57,7 @@ object SpellCommands {
                     "[OK]\n" +
                         compiled.sigil.describe() +
                         "\n" +
-                        formatMetrics(compiled.sigil, theta) +
+                        formatMetrics(compiled.sigil, cap) +
                         embedNote
                 )
               },
@@ -93,17 +93,19 @@ object SpellCommands {
     else source.sendFailure(literalText(msg))
   }
 
-  private fun formatMetrics(sigil: CompiledSigil, theta: Double?): String {
+  private fun formatMetrics(sigil: CompiledSigil, cap: Double?): String {
     val m = SpellMetrics.compute(sigil)
+    val nominal = m.mana.nominal()
     return buildString {
-      appendLine("ξ: %.3f   μ: %.1f".format(m.xi, m.mana.nominal()))
-      if (theta == null) {
-        append("φ: — (run as a living entity for harmony/drift)")
+      appendLine("μ: %.1f (single-target)".format(nominal))
+      if (cap == null) {
+        append("rate: — (run as a living entity for throughput)")
       } else {
-        val phi = m.harmony(theta)
-        val pDrift = SpellMetrics.driftProbability(phi)
-        val phiStr = if (phi.isInfinite()) "∞" else "%.3f".format(phi)
-        append("θ: %.2f   φ: %s   P(drift): %.1f%%".format(theta, phiStr, pDrift * 100.0))
+        val pressure = SpellMetrics.pressure(nominal, cap)
+        val pDrift = SpellMetrics.driftChance(pressure)
+        append(
+            "cap: %.1f/t   pressure: %.0f%%   P(drift): %.1f%%"
+                .format(cap, pressure * 100.0, pDrift * 100.0))
       }
     }
   }

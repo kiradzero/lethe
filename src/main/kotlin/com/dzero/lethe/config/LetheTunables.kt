@@ -22,8 +22,26 @@ object LetheTunables {
   var maxSpells = 64
 
   // ── Server: write_runic_tablet recording cost (μ) ([com.dzero.lethe.spell.runtime.SpellSubmission]) ──
+  // cost = recordBase + recordPerMana × the subtree's functional (perCast) mana — a flat toll plus a
+  // surcharge that scales with how much the recorded tree computes.
   var recordBase = 40.0
-  var recordPerXi = 8.0
+  var recordPerMana = 8.0
+
+  // ── Server: mana lattice efficiency ([com.dzero.lethe.spell.mana.ManaLattice]) ──
+  // Effect-glyph (perTarget) spend efficiency by purity tier (ν): drained = nominal / efficiency, so a
+  // higher value spends further. Aspect is 1:1; Chaos is the premium floor (docs/mana-economy.md §5).
+  var effEffChaos = 0.125
+  var effEffSchool = 0.5
+  var effEffAspect = 1.0
+  // Functional/structural-glyph (perCast) spend efficiency by tier: Chaos is the 1:1 baseline (no
+  // premium) so idle/overhead glyphs always cost a little; purer ichor is cheaper but conserved — the
+  // resolver spends Chaos *first* for functional cost (opposite of effect cost).
+  var funcEffChaos = 1.0
+  var funcEffSchool = 1.5
+  var funcEffAspect = 2.0
+  // Decomposition loss per down-step (Chaos→school→aspect). Synthesis up is lossless. Must stay < 0.5
+  // or refining-down never beats spending school directly (docs/mana-economy.md §4).
+  var manaDecompLoss = 0.1
 
   // ── Client: editor easter egg + audio ([com.dzero.lethe.spell.sound.EasterEggMelodies], StrokePad) ──
   var easterEggEnabled = true

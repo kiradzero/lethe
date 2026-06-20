@@ -20,7 +20,7 @@ class LetheTunablesTest {
     assertEquals(16384, LetheTunables.maxPayloadLen)
     assertEquals(64, LetheTunables.maxSpells)
     assertEquals(40.0, LetheTunables.recordBase)
-    assertEquals(8.0, LetheTunables.recordPerXi)
+    assertEquals(8.0, LetheTunables.recordPerMana)
     assertEquals(true, LetheTunables.easterEggEnabled)
     assertEquals(0.025, LetheTunables.easterEggProbability)
     assertEquals(1.0f, LetheTunables.editorSoundVolume)

@@ -16,6 +16,10 @@ object OverdrawDebuff {
   private const val MAX_LEVEL = 9
   private const val BASE_DURATION = 100 // 5 s; +1 s per level
 
+  // Amplifier level at which wither joins the stack. Poison floors at 1 HP; wither does NOT, so heavy
+  // sustained overdraw can actually kill — death comes from stacked wither, never an instant kill.
+  private const val WITHER_LEVEL = 5
+
   // Amplifier level for an overage Δ (μ/tick over cap); -1 when there is no overage (no strain). Pure
   // so the deterministic ladder is testable headlessly (/lethe manatest).
   fun levelFor(overflowPerTick: Double): Int =
@@ -28,5 +32,7 @@ object OverdrawDebuff {
     caster.addEffect(MobEffectInstance(MobEffects.WEAKNESS, duration, level))
     caster.addEffect(MobEffectInstance(MobEffects.SLOWNESS, duration, level))
     caster.addEffect(MobEffectInstance(MobEffects.POISON, duration, level / 2))
+    if (level >= WITHER_LEVEL)
+        caster.addEffect(MobEffectInstance(MobEffects.WITHER, duration, level - WITHER_LEVEL))
   }
 }

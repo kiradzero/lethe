@@ -32,12 +32,6 @@ class SpellMetricsTest {
   private val staggered =
       metricsOf("(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))")
 
-  // 3³ and 10³ cubes share node structure → identical ξ_struct: span no longer touches stability.
-  @Test
-  fun xiIsStructuralOnly() {
-    assertTrue(eq(cube1000?.xi, cube27?.xi)) { "cube 10³ ξ != cube 3³ ξ (${cube1000?.xi} vs ${cube27?.xi})" }
-  }
-
   @Test
   fun manaHasNoCardinalityMultiply() {
     assertTrue(eq(cube1000?.mana?.nominal(), cube27?.mana?.nominal()))
@@ -62,6 +56,28 @@ class SpellMetricsTest {
   @Test
   fun staggerLeavesPerTargetCostUnchanged() {
     assertTrue(eq(staggered?.mana?.perTarget, cube1000?.mana?.perTarget))
+  }
+
+  // Throughput model: control-flow/value glyphs (number/operator) now carry a small functional cost in
+  // perCast (idle-drain), so an arithmetic magnitude tree costs more to compute than a bare literal.
+  @Test
+  fun functionalGlyphsAddPerCastCost() {
+    val healPlus = metricsOf("(spell (effect_heal self (plus (number val_2) (number val_3))))")
+    assertTrue((healPlus?.mana?.perCast ?: 0.0) > (healSelf?.mana?.perCast ?: 0.0)) {
+      "arith magnitude should cost more functional mana than a literal " +
+          "(${healPlus?.mana?.perCast} vs ${healSelf?.mana?.perCast})"
+    }
+  }
+
+  // The per-effect functional helper must sum to the whole-sigil perCast for a single-effect spell —
+  // proves the extracted walk and mana()'s perCast stay consistent (no double-count / drift apart).
+  @Test
+  fun effectFunctionalCostMatchesPerCast() {
+    val p = SigilParser.parse("(spell (effect_heal self (plus (number val_2) (number val_3))))")
+        as? SigilParser.Result.Ok ?: error("parse")
+    val c = SigilCompiler.compile(p.node) as? SigilCompiler.Result.Ok ?: error("compile")
+    val sumPerEffect = c.sigil.effects.sumOf { SpellMetrics.effectFunctionalCost(it, c.sigil.bindings) }
+    assertTrue(eq(sumPerEffect, c.sigil.let { SpellMetrics.mana(it).perCast }))
   }
 
   companion object {

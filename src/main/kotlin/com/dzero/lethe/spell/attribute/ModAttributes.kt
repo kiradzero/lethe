@@ -8,17 +8,11 @@ import net.minecraft.resources.Identifier
 import net.minecraft.world.entity.ai.attributes.Attribute
 import net.minecraft.world.entity.ai.attributes.RangedAttribute
 
-// θ (mastery) and max mana, exposed as vanilla attributes so the /attribute command,
-// status effects and equipment can all drive them. PlayerAttributesMixin attaches both
-// to the player's default attribute supplier.
+// Mana attributes, exposed as vanilla attributes so the /attribute command, status effects and
+// equipment can all drive them. PlayerAttributesMixin attaches them to the player's default attribute
+// supplier. (θ/ξ/φ were excised by the throughput model — there is no mastery attribute; complexity is
+// gated by the μ/tick cap MANA_RATE, not skill.)
 object ModAttributes {
-
-  // θ — mage mastery. Default 0.0 so a fresh player can cast only structurally trivial sigils.
-  val THETA: Holder<Attribute> =
-      register(
-          "theta",
-          RangedAttribute("attribute.${Lethe.MOD_ID}.theta", 0.0, 0.0, 1024.0),
-      )
 
   // Maximum mana pool. Current mana is tracked separately in ManaPool.
   val MANA_MAX: Holder<Attribute> =

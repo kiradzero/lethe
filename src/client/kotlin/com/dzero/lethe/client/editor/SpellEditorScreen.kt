@@ -92,7 +92,7 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
     // Show the live metrics, or the last valid ones greyed as "pending" while the spell is incomplete.
     val pending = metrics == null && lastMetrics != null
     MetricsPanel.draw(
-        g, width, height, metrics ?: lastMetrics, theta, maxMana, maxRate,
+        g, width, height, metrics ?: lastMetrics, maxMana, maxRate,
         if (pending) lastManaDynamic else manaDynamic, pending)
   }
 

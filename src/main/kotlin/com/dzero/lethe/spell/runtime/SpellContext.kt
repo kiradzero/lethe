@@ -39,17 +39,18 @@ data class SpellContext(
     var onComplete: ((SpellContext) -> Unit)? = null,
 )
 
-// spend = mana charged in the current burst (reset on flush); total = cumulative mana charged across
-// the whole cast (never reset) — reported as manaSpent. peakRate = the highest μ/tick rate seen at any
-// flush (burst spend amortised over its span: 1 tick instant, the period for a staggered element).
-// blood = HP-paid μ across the whole cast (reserve ran dry); strains = number of over-cap bursts (each
-// fired an OverdrawDebuff). done guards the one-shot completion signal.
+// total = cumulative mana charged across the whole cast (never reset) — reported as manaSpent.
+// peakRate = the highest per-tick μ/tick throughput seen across the cast; peakPressure = that rate over
+// the cap (the redline ratio). blood = HP-paid μ (reserve ran dry); strains = number of over-cap ticks
+// (each fired an OverdrawDebuff); drifts = number of ticks whose magnitude drifted. done guards the
+// one-shot completion signal.
 class MeterState(
-    var spend: Double = 0.0,
     var total: Double = 0.0,
     var peakRate: Double = 0.0,
+    var peakPressure: Double = 0.0,
     var blood: Double = 0.0,
     var strains: Int = 0,
+    var drifts: Int = 0,
     var done: Boolean = false,
 )
 

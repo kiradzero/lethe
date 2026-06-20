@@ -36,7 +36,7 @@ object ConfigCommands {
               "Active server tunables:\n" +
                   "  limits: depth ${t.maxDepth}, nodes ${t.maxNodes}, args ${t.maxArgs}, glyphLen ${t.maxGlyphLen}\n" +
                   "  storage: name ${t.maxNameLen}, payload ${t.maxPayloadLen}, spells ${t.maxSpells}\n" +
-                  "  costs: recordBase ${t.recordBase}, recordPerXi ${t.recordPerXi}")
+                  "  costs: recordBase ${t.recordBase}, recordPerMana ${t.recordPerMana}")
         },
         false,
     )

@@ -5,6 +5,13 @@ A pick-up map for evolving the mod solo over the next few days. Aligns the curre
 front: a **multi-subtype mana system**. Read `architecture.md` for the package map first; this is
 the *forward* view, not a re-derivation.
 
+> **Update (2026-06): two designs landed after this guide was written, and they reshape §0–§2.**
+> (1) The **throughput model** (`docs/lethe-throughput-model.md`) excised θ/ξ/φ — the "axis separation"
+> framing below is now a *single* axis (mana spent per tick); there is no θ/ξ. (2) The mana economy
+> design is now **`docs/mana-economy.md`** (the Ichor purity lattice + fallback ladder), which
+> **supersedes §2's functional-type + cross-type-penalty sketch**. Stage 0 plumbing (the `Faction`
+> lattice + `ManaLattice`) is built. Treat §2 below as historical; build to `mana-economy.md`.
+
 ---
 
 ## 0. Orientation — the grain of the design
