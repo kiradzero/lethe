@@ -221,7 +221,17 @@ effect ring + embed/activation + arc-close commit + μ/ξ/φ. (The shell stayed 
 user-glyph editor was removed in the Runic-Tablet rework; see "Runic Tablet" below.) **Canvas selection:** a
 single LMB selects the hit element (no canvas highlight before — now an edge-bloom, below); a real
 **double-click** toggles collapse (the only canvas collapse path; the tree-panel arrow is the other);
-re-clicking a selected element no longer does anything special. Everything cohesive was
+re-clicking a selected element no longer does anything special. **Sticky draw ("hold mode"):** a
+hands-free stroke gated by one `stickyDraw` flag. *Normal mode* — a **double-click on an empty drop
+target** calls `strokeCapture.begin` and enters hold mode. *Hold mode* — the cursor draws hands-free, and
+**exiting in any way** (`Esc` or any click except the middle-button pan) commits via `finishStickyDraw`
+→ `strokeCapture.finish` (recognition runs, placing on a match) — so there's no separate place vs.
+discard gesture and no double-click ambiguity. A small cursor-following `○` marks hold mode active.
+The stroke (hold-mode *and* normal LMB-draw) is fed from `extractRenderState` whenever `stickyDraw ||
+mouseHandler.isLeftPressed()`, not from `mouseDragged`: hold mode has no button held, and a mid-stroke
+middle-click makes vanilla drop the LMB drag (it resets `activeButton` on the middle release) — the
+render-tick feed keeps the draw alive through that. `mouseDragged` routes an active gesture before the
+middle pan so middle can't hijack a live stroke. Everything cohesive was
 extracted into helpers wired by **suppliers/callbacks** (live `{ layout }`/`{ font }`/`{ diag }`/
 `{ width }` + selection `{ selectedTreeTarget }`/`::select`), since `layout` is swapped in `init`
 and `font`/size are set by MC after construction:

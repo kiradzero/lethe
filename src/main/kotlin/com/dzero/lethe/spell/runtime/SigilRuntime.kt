@@ -145,7 +145,9 @@ object SigilRuntime {
   // Charges [amount] μ against the caster (reserve, then blood) and folds it into this tick's spend
   // meter. Returns false if the charge was lethal — the caster is dead and the effect must NOT fire.
   private fun chargeMetered(amount: Double, ctx: SpellContext): Boolean {
-    if (amount <= 0.0) return true
+    // A non-finite magnitude (e.g. pow producing NaN/∞) must never reach the meter or pool — NaN
+    // slips past `<= 0.0` and would poison meter.spend and the mana reserve irrecoverably. Waive it.
+    if (!amount.isFinite() || amount <= 0.0) return true
     val max = ctx.caster.getAttributeValue(ModAttributes.MANA_MAX)
     val r = ManaPool.charge(ctx.caster, amount, max, ctx.level.server.tickCount)
     ctx.meter.blood += r.bloodPaid
@@ -303,15 +305,23 @@ object SigilRuntime {
       ctx: SpellContext,
   ) {
     SpellScheduler.schedule(ctx, period) {
-      val r = rollInterruption(ctx, period)
-      if (r.kind == Interruption.Kind.TERMINATE) return@schedule // stop the spread, drop the rest
-      if (r.kind == Interruption.Kind.DEBUFF) applyInterruptDebuff(ctx)
-      fireThunk(thunks[idx])
-      flushMeter(ctx, period) // amortise this element over its period (C/P μ/tick)
-      if (ctx.caster.isDeadOrDying) return@schedule // a lethal blood cost ended the cast
-      if (idx + 1 < thunks.size)
-          scheduleStaggerTail(sigil, resumeAt, thunks, idx + 1, period, ctx)
-      else resumeAfterPark(sigil, resumeAt, ctx, period)
+      // A `break` in this element's live magnitude throws AbortCast; fireThunk only swallows SkipEffect,
+      // so catch it here (the synchronous path catches it in runFrom). Outside runFrom there is no outer
+      // handler — an escaped AbortCast would surface in the server tick. Treat it as the cast ending:
+      // drop any remaining parked tail, exactly like runFrom's AbortCast branch.
+      try {
+        val r = rollInterruption(ctx, period)
+        if (r.kind == Interruption.Kind.TERMINATE) return@schedule // stop the spread, drop the rest
+        if (r.kind == Interruption.Kind.DEBUFF) applyInterruptDebuff(ctx)
+        fireThunk(thunks[idx])
+        flushMeter(ctx, period) // amortise this element over its period (C/P μ/tick)
+        if (ctx.caster.isDeadOrDying) return@schedule // a lethal blood cost ended the cast
+        if (idx + 1 < thunks.size)
+            scheduleStaggerTail(sigil, resumeAt, thunks, idx + 1, period, ctx)
+        else resumeAfterPark(sigil, resumeAt, ctx, period)
+      } catch (_: AbortCast) {
+        SpellScheduler.cancel(ctx)
+      }
     }
   }
 

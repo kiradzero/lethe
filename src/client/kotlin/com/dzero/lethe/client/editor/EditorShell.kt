@@ -242,6 +242,12 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
 
     GridRenderer.draw(g, camera, mouseX.toFloat(), mouseY.toFloat())
     gambits.update(dt, mouseX.toFloat(), mouseY.toFloat())
+    // Feed the cursor to the active LMB gesture every frame rather than trusting mouseDragged: hold mode
+    // has no button held, and a mid-stroke middle-click makes vanilla drop the LMB drag entirely (it
+    // resets activeButton on the middle release). `isLeftPressed` keeps normal draws alive through that;
+    // `append` only snaps a node when the cursor reaches one, so per-frame calls are idempotent.
+    if (stickyDraw || Minecraft.getInstance().mouseHandler.isLeftPressed())
+        dragWorld(camera.toWorldX(mouseX.toFloat()), camera.toWorldY(mouseY.toFloat()))
 
     val pose = g.pose()
     pose.pushMatrix()
@@ -254,6 +260,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
     commentLayer.draw(g, t, dt, selectedTreeTarget)
     strokeCapture.draw(g, mouseX, mouseY, t)
     drawRootChrome(g, mouseX, mouseY, t)
+    if (stickyDraw) drawStickyIndicator(g, mouseX, mouseY)
     gambits.drawTracer(g, mouseX, mouseY, t)
 
     treePanel.draw(g, height, treeController.rows(), headerError = treeHeaderError(), title = treeTitle())
@@ -312,6 +319,10 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   override fun keyPressed(event: KeyEvent): Boolean {
     handleKeyPre(event)?.let { return it }
     if (commentLayer.isEditing()) return if (commentLayer.handleKey(event)) true else super.keyPressed(event)
+    if (event.key() == GLFW.GLFW_KEY_ESCAPE && stickyDraw) {
+      finishStickyDraw() // exiting hold mode commits whatever's drawn
+      return true
+    }
     if (event.key() == GLFW.GLFW_KEY_ESCAPE && gambits.cancel()) return true
     if (event.key() == GLFW.GLFW_KEY_ESCAPE && selectedTreeTarget != null) {
       selectedTreeTarget = null
@@ -334,6 +345,12 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   override fun mouseClicked(event: MouseButtonEvent, doubleClick: Boolean): Boolean {
     val mx = event.x().toFloat()
     val my = event.y().toFloat()
+    // Hold mode: any click (other than the middle-button pan) exits and commits whatever's drawn —
+    // instant, no double-click check needed. Esc exits the same way (see keyPressed).
+    if (stickyDraw && event.button() != GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+      finishStickyDraw()
+      return true
+    }
     if (handleClickPre(mx, my, event.button())) return true
     if (gambits.handleClick(mx, my, event.button())) return true
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) toggleAt(mx, my)?.let {
@@ -356,6 +373,14 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
           if (target != null && treeController.childTargets(target).isNotEmpty()) {
             layout.toggleCollapse(target)
             return true
+          }
+          // Empty drop target: enter hold mode — draw by moving, then Esc or any click commits it.
+          if (camera.scale >= GridRenderer.ZOOM_MIN) {
+            layout.dropTargetAt(wx, wy)?.let { dt ->
+              strokeCapture.begin(wx, wy, dt)
+              stickyDraw = true
+              return true
+            }
           }
         }
         layout.glyphAt(wx, wy)?.let(::armReorder)?.let { r ->
@@ -606,11 +631,19 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
 
   override fun mouseDragged(event: MouseButtonEvent, dragX: Double, dragY: Double): Boolean {
     if (treeController.handleDrag(event.x().toFloat())) return true
+    // An active world gesture wins over the middle-button pan, so pressing middle mid-stroke can't
+    // hijack the drag into a pan (the render tick keeps it alive past vanilla dropping the drag).
+    val wx = camera.toWorldX(event.x().toFloat()); val wy = camera.toWorldY(event.y().toFloat())
+    if (dragWorld(wx, wy)) return true
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
       camera.pan(dragX.toFloat(), dragY.toFloat())
       return true
     }
-    val wx = camera.toWorldX(event.x().toFloat()); val wy = camera.toWorldY(event.y().toFloat())
+    return super.mouseDragged(event, dragX, dragY)
+  }
+
+  /** Route a world-space drag to the active LMB-held gesture (reorder / arg-swap / root / stroke). */
+  private fun dragWorld(wx: Float, wy: Float): Boolean {
     reorder?.let {
       updateReorder(it, wx, wy)
       return true
@@ -624,11 +657,32 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
       strokeCapture.append(wx, wy)
       return true
     }
-    return super.mouseDragged(event, dragX, dragY)
+    return false
+  }
+
+  // ── sticky draw: a "hold mode" flag for drawing a stroke hands-free (no button held) ──────
+  // Normal mode: a double-click on an empty drop target begins a stroke and enters hold mode. Hold
+  // mode: the cursor draws hands-free, and exiting in *any* way — Esc or any click — commits whatever's
+  // drawn (match + place, or "unrecognized"). Lets a long glyph be drawn without holding the button.
+  private var stickyDraw = false
+
+  /** Exit hold mode, committing whatever is currently drawn (recognition runs, placing on a match). */
+  private fun finishStickyDraw() {
+    stickyDraw = false
+    strokeCapture.finish()
+  }
+
+  /** A small cursor-following ring so the hold-mode (button-free) stroke is obviously live. */
+  private fun drawStickyIndicator(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int) {
+    g.textRenderer()
+        .accept(TextAlignment.LEFT, mouseX + 8, mouseY - 4,
+            Component.literal("○").withColor(EditorTheme.SELECTED).withoutShadow())
   }
 
   override fun mouseReleased(event: MouseButtonEvent): Boolean {
     if (treeController.endDrag()) return true
+    // In hold mode the latching click's button-up is inert — the stroke is only placed/discarded later.
+    if (stickyDraw && event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) return true
     if (event.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
       reorder?.let {
         reorder = null

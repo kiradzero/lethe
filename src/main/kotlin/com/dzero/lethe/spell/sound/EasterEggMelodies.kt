@@ -15,8 +15,11 @@ import kotlin.random.Random
  * 1.0 to sit mid-range.
  */
 object EasterEggMelodies {
-  /** Per-stroke chance the easter egg arms on [StrokePad.begin] (config-backed, [LetheTunables]). */
-  val PROBABILITY get() = LetheTunables.easterEggProbability
+  /**
+   * Per-stroke chance the easter egg arms on [StrokePad.begin] (config-backed, [LetheTunables]).
+   */
+  val PROBABILITY
+    get() = LetheTunables.easterEggProbability
 
   /** Letter → semitone within an octave (C = 0). Accidentals applied in [semitone]. */
   private val LETTER = mapOf('C' to 0, 'D' to 2, 'E' to 4, 'F' to 5, 'G' to 7, 'A' to 9, 'B' to 11)
@@ -64,7 +67,7 @@ object EasterEggMelodies {
       listOf(
           // First test melody. Paste new melodies as plain note-name strings.
           melody(
-              "A#7, G7, G7, F7, D#7, A#7, G7, G7, F7, F#7, G7, A#7, G7, G7, F7, D#7, C7, D#7, F7, A#7, D#7, F7, D#7"
+              "A#7 G7 G7 F7 D#7 A#7 G7 G7 F7 F#7 G7 A#7 G7 G7 F7 D#7 C7 D#7 F7 A#7 D#7 F7 D#7 D#7"
           ),
           melody(
               "B3 B3 A#3 B3 F#4 A#3 B3 B3 A#3 G#3 F#3 A#3 B3 A#3 B3 F#4 F#4 G#4 F#4 F4 D#4 B3 C#4 G#3 C#4 D#4 F4 D#4 C#4"

@@ -5,6 +5,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.player.Player
 
 // Server-side current-mana store. Max mana comes from the MANA_MAX attribute; this only
 // tracks the current value, regenerated lazily from elapsed server ticks on each access.
@@ -38,7 +39,9 @@ object ManaPool {
   // reduced via setHealth — NOT hurt — so several charges in one tick don't get eaten by invulnerability
   // frames. A shortfall the caster can't survive kills them ([lethal]); the caller aborts the cast.
   fun charge(entity: LivingEntity, amount: Double, max: Double, nowTick: Int): Charged {
-    if (amount <= 1e-9) return Charged(0.0, 0.0, false)
+    // Reject non-finite charges (NaN/∞ from a degenerate magnitude): `e.mana -= NaN` would brick the
+    // pool entry forever, and `setHealth(NaN)` corrupts the caster. Treat as a no-op charge.
+    if (!amount.isFinite() || amount <= 1e-9) return Charged(0.0, 0.0, false)
     val e = pool.getOrPut(entity.uuid) { Entry(max, nowTick) }
     regen(e, max, nowTick)
 
@@ -46,6 +49,10 @@ object ManaPool {
     e.mana -= fromMana
     val shortfall = amount - fromMana
     if (shortfall <= 1e-9) return Charged(fromMana, 0.0, false)
+
+    // Creative players never pay blood — their reserve is effectively bottomless, so a shortfall is
+    // waived (no HP cost, never lethal). Otherwise a heavy cast would "kill" an invulnerable player.
+    if (entity is Player && entity.isCreative()) return Charged(fromMana, 0.0, false)
 
     val hpCost = shortfall / MANA_PER_HP
     val hp = entity.health.toDouble()
