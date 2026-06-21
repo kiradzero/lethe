@@ -1,6 +1,7 @@
 package com.dzero.lethe.spell.glyph
 
 import com.dzero.lethe.Lethe
+import com.dzero.lethe.spell.mana.Faction
 
 object GlyphRegistry {
   private val registry = mutableMapOf<String, GlyphDef>()
@@ -69,6 +70,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.NUMBER, "magnitude"),
                   ),
               mana = ManaCost.Power(1.0, 1.2),
+              preferredAspect = Faction.PHARMAKON,
               description = "Restores health",
           )
       )
@@ -86,6 +88,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.NUMBER, "magnitude"),
                   ),
               mana = ManaCost.Power(1.5, 1.2),
+              preferredAspect = Faction.PHARMAKON,
               description = "Deals damage",
           )
       )
@@ -103,6 +106,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.NUMBER, "seconds"),
                   ),
               mana = ManaCost.Power(0.8, 1.2),
+              preferredAspect = Faction.PHTHORA,
               description = "Sets target on fire",
           )
       )
@@ -120,6 +124,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.NUMBER, "duration"),
                   ),
               mana = ManaCost.Power(0.8, 1.2),
+              preferredAspect = Faction.PHARMAKON,
               description = "Applies slowness",
           )
       )
@@ -137,6 +142,7 @@ object GlyphRegistry {
                       InputSlot(ValueType.NUMBER, "duration"),
                   ),
               mana = ManaCost.Power(1.0, 1.2),
+              preferredAspect = Faction.PHARMAKON,
               description = "Applies a speed impulse",
           )
       )
@@ -157,6 +163,7 @@ object GlyphRegistry {
               // Flat placeholder: teleport's real cost should scale with distance from the caster,
               // a per-glyph vec3 formula deferred to a later pass.
               mana = ManaCost.Const(5.0),
+              preferredAspect = Faction.PHTHORA,
               description = "Teleports the target to a position",
           )
       )
@@ -176,6 +183,7 @@ object GlyphRegistry {
               // Priced on |velocity| at cast (SigilRuntime.manaPerTarget): a faster launch costs
               // superlinearly more. The static HUD can't see a runtime velocity, so it reads ~0.
               mana = ManaCost.Power(0.5, 2.0),
+              preferredAspect = Faction.PHTHORA,
               description = "Adds a velocity vector to the target entity",
           )
       )
@@ -193,6 +201,7 @@ object GlyphRegistry {
               inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               // No scalar magnitude (slot 0 is a position), so price flat like teleport.
               mana = ManaCost.Const(3.0),
+              preferredAspect = Faction.PHTHORA,
               description = "Breaks the block at a position",
           )
       )
@@ -214,6 +223,7 @@ object GlyphRegistry {
                   ),
               // Scales steeply with radius (area ∝ r²); first-pass, calibrate via /lethe metricstest.
               mana = ManaCost.Power(1.5, 2.0),
+              preferredAspect = Faction.PHTHORA,
               description = "Detonates an explosion of the given power at a position",
           )
       )
@@ -229,6 +239,7 @@ object GlyphRegistry {
               inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               // No scalar magnitude (slot 0 is a position), so price flat like break_block.
               mana = ManaCost.Const(2.0),
+              preferredAspect = Faction.KOSMOS,
               description = "Places a water source at a position",
           )
       )
@@ -242,6 +253,7 @@ object GlyphRegistry {
               returnKind = GlyphReturnKind.VOID,
               inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               mana = ManaCost.Const(2.0),
+              preferredAspect = Faction.PHTHORA,
               description = "Removes a liquid (water/lava) block at a position",
           )
       )

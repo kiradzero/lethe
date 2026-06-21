@@ -1,5 +1,7 @@
 package com.dzero.lethe.spell.glyph
 
+import com.dzero.lethe.spell.mana.Faction
+
 /**
  * Declares a glyph in the Lethe language. ξ is purely structural (node count + depth), so a glyph
  * carries no per-glyph weight.
@@ -25,6 +27,10 @@ data class GlyphDef(
     // This glyph's own mana cost as a function of its magnitude; μ sums it over the whole spell.
     // Default Const(0): technical/structural glyphs are free unless they declare otherwise.
     val mana: ManaCost = ManaCost.Const(0.0),
+    // The aspect this effect's perTarget (EFFECT cost-class) mana prefers on the §5 fallback ladder
+    // (docs/mana-economy.md). Every effect glyph is tagged; null means "not an effect glyph" —
+    // value/structural/functional glyphs pay perCast via Chaos by cost-class and leave this null.
+    val preferredAspect: Faction? = null,
     val description: String = "",
 )
 

@@ -107,6 +107,20 @@ adding modules, not by rebuilding. Module types:
 Altar size honestly signals the mage's power and is raidable (rev2 PvP). **Portable storage** items
 (filled at the altar) carry factions into the field for casting away from base.
 
+### Storage capacities by container × tier
+
+Capacity (μ) per container kind and tier. Each tier is **×4** the previous. A 1-school container holds
+**2×** a 1-aspect of the same tier; a Chaos container holds **2×** a school container. A 3-aspect
+container holds the *same total* as a 1-aspect container but split evenly across its school's 3 aspects
+(so per-aspect headroom is ⅓ — generalist within a school, at a granularity cost). Creative is ∞.
+
+| Stores / Tier        | I        | II       | III       | IV        | Creative |
+| -------------------- | -------- | -------- | --------- | --------- | -------- |
+| 1 aspect             | 512      | 2048     | 8192      | 32768     | ∞        |
+| 3 aspects (1 school) | 512/3 ea | 2048/3   | 8192/3    | 32768/3   | ∞        |
+| 1 school             | 1024     | 4096     | 16384     | 65536     | ∞        |
+| Chaos                | 2048     | 8192     | 32768     | 131072    | ∞        |
+
 ## 4. Conversion
 
 **Synthesis UP is lossless (1.0). Decomposition DOWN is lossy (< 1.0).**

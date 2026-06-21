@@ -9,6 +9,9 @@ import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.ValueType
+import com.dzero.lethe.spell.mana.CostClass
+import com.dzero.lethe.spell.mana.Faction
+import com.dzero.lethe.spell.mana.SourceResolver
 import com.dzero.lethe.spell.metrics.SpellMetrics
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
@@ -70,8 +73,13 @@ object SigilRuntime {
   // One resolved effect for a tick: [functionalCost] (its branch's calc cost, charged once when the tick
   // fires) and one [TargetFire] per resolved target. [cost] is the target's perTarget μ (×resist),
   // evaluated lazily so a stagger element reads its live magnitude at fire time; [apply] fires it with
-  // the tick's drift [factor] folded into the effect's direct magnitude.
-  private class TargetFire(val cost: () -> Double, val apply: (Double) -> Unit)
+  // the tick's drift [factor] folded into the effect's direct magnitude. [preferredAspect] selects the
+  // §5 EFFECT ladder this perTarget cost resolves down (docs/mana-economy.md) — its source glyph's aspect.
+  private class TargetFire(
+      val cost: () -> Double,
+      val preferredAspect: Faction?,
+      val apply: (Double) -> Unit,
+  )
 
   private class TickUnit(val functionalCost: Double, val targets: List<TargetFire>) {
     val hasTargets: Boolean
@@ -171,7 +179,7 @@ object SigilRuntime {
                   fc,
                   entities.map { e ->
                     val resist = MagicResist.entity(e, ctx.caster)
-                    TargetFire({ manaPerTarget(effect, ctx) * resist }) { f ->
+                    TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
                       applyEffect(Drift.scaleEffect(effect, f), e, ctx)
                     }
                   },
@@ -184,7 +192,7 @@ object SigilRuntime {
                   fc,
                   positions.map { pos ->
                     val resist = blockResist(effect, ctx, pos)
-                    TargetFire({ manaPerTarget(effect, ctx) * resist }) { f ->
+                    TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
                       applyBlockEffect(Drift.scaleEffect(effect, f), pos, ctx)
                     }
                   },
@@ -208,17 +216,28 @@ object SigilRuntime {
     for (u in units) {
       val hits = ArrayList<Pair<Double, (Double) -> Unit>>(u.targets.size)
       for (tf in u.targets) {
-        val c =
+        val nominal =
             try {
               tf.cost()
             } catch (_: SkipEffect) {
               continue
             }
-        if (c.isFinite() && c > 0.0) throughput += c
-        hits += c to tf.apply
+        // §5 fallback ladder: an effect's perTarget cost (EFFECT class) resolves down its aspect to the
+        // Chaos floor. Stage 1 balances are empty (Chaos-only pool), so this is the Chaos-premium drain.
+        val drained =
+            if (nominal.isFinite() && nominal > 0.0)
+                SourceResolver.resolve(CostClass.EFFECT, tf.preferredAspect, nominal).totalDrained
+            else nominal
+        if (drained.isFinite() && drained > 0.0) throughput += drained
+        hits += drained to tf.apply
       }
-      if (u.functionalCost.isFinite() && u.functionalCost > 0.0) throughput += u.functionalCost
-      plan += u.functionalCost to hits
+      // Functional (perCast) cost pays Chaos-first at 1:1 — identity in Stage 1, routed for Stage 3.
+      val fcDrained =
+          if (u.functionalCost.isFinite() && u.functionalCost > 0.0)
+              SourceResolver.resolve(CostClass.FUNCTIONAL, null, u.functionalCost).totalDrained
+          else u.functionalCost
+      if (fcDrained.isFinite() && fcDrained > 0.0) throughput += fcDrained
+      plan += fcDrained to hits
     }
 
     val cap = ctx.caster.getAttributeValue(ModAttributes.MANA_RATE)
@@ -311,14 +330,14 @@ object SigilRuntime {
         if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY)
             evalEntities(effect.target, ctx).map { entity ->
               val resist = MagicResist.entity(entity, ctx.caster)
-              TargetFire({ manaPerTarget(effect, ctx) * resist }) { f ->
+              TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
                 applyEffect(Drift.scaleEffect(effect, f), entity, ctx)
               }
             }
         else
             resolvePositions(effect.target, ctx).map { pos ->
               val resist = blockResist(effect, ctx, pos)
-              TargetFire({ manaPerTarget(effect, ctx) * resist }) { f ->
+              TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
                 applyBlockEffect(Drift.scaleEffect(effect, f), pos, ctx)
               }
             }
@@ -524,13 +543,19 @@ object SigilRuntime {
   // mana was already charged in applyStep, so a mistargeted heal is the caster's wasted cast.
   private fun applyEffect(effect: CompiledEffect, entity: Entity, ctx: SpellContext) {
     when (effect.glyph.id) {
-      "lethe:effect_heal" ->
-          (entity as? LivingEntity)?.heal(num(effect, ctx).toFloat().coerceAtLeast(0f))
-      "lethe:effect_damage" ->
-          entity.hurt(
-              ctx.level.damageSources().magic(),
-              num(effect, ctx).toFloat().coerceAtLeast(0f),
-          )
+      // heal/damage carry vanilla instant_health/instant_damage semantics — undead invert (heal harms,
+      // harm heals) — but keep the spell's continuous magnitude as the HP amount (not vanilla 4<<amp).
+      "lethe:effect_heal" -> {
+        val le = entity as? LivingEntity ?: return
+        val amt = num(effect, ctx).toFloat().coerceAtLeast(0f)
+        if (le.isInvertedHealAndHarm) le.hurt(ctx.level.damageSources().magic(), amt) else le.heal(amt)
+      }
+      "lethe:effect_damage" -> {
+        val amt = num(effect, ctx).toFloat().coerceAtLeast(0f)
+        val le = entity as? LivingEntity
+        if (le != null && le.isInvertedHealAndHarm) le.heal(amt)
+        else entity.hurt(ctx.level.damageSources().magic(), amt)
+      }
       "lethe:effect_ignite" -> entity.igniteForSeconds(num(effect, ctx).toFloat().coerceAtLeast(1f))
       "lethe:effect_teleport" -> {
         val d = evalVec3(effect.args[0], ctx)
