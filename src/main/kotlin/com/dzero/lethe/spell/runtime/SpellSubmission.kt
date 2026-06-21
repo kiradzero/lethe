@@ -50,8 +50,8 @@ sealed class SubmitResult {
   /** The subtree didn't compile as a standalone value (a hole, or a gambit defined outside it). */
   object BadSubtree : SubmitResult()
 
-  /** Not enough mana for the (severe) recording cost. */
-  data class NotEnoughMana(val cost: Double) : SubmitResult()
+  /** The (severe) recording toll outran reserve + blood — the caster was killed paying it, no write. */
+  data class LethalRecord(val cost: Double) : SubmitResult()
 
   /** The subtree was recorded onto the held tablet, at the given μ [cost]. */
   data class Recorded(val cost: Double) : SubmitResult()
@@ -122,8 +122,9 @@ object SpellSubmission {
     val cost = RECORD_BASE + RECORD_PER_MANA * SpellMetrics.compute(sigil).mana.perCast
     val tick = level.server.tickCount
     val maxMana = player.getAttributeValue(ModAttributes.MANA_MAX)
-    if (ManaPool.current(player, maxMana, tick) < cost) return SubmitResult.NotEnoughMana(cost)
-    ManaPool.charge(player, cost, maxMana, tick)
+    // No affordability gate: a shortfall is blood-paid by ManaPool.charge (reserve→HP→lethal), like
+    // every other charge site. If the toll would kill the caster they're already dead — don't write.
+    if (ManaPool.charge(player, cost, maxMana, tick).lethal) return SubmitResult.LethalRecord(cost)
     player.getItemInHand(hand).set(ModDataComponents.RECORDED_SUBTREE, subtree)
     return SubmitResult.Recorded(cost)
   }
@@ -154,6 +155,6 @@ fun SubmitResult.feedback(): Pair<String, Boolean> =
       is SubmitResult.EmptyRecord -> "Nothing to record — give write_runic_tablet a subtree" to false
       is SubmitResult.NoTablet -> "Hold a Runic Tablet to record onto" to false
       is SubmitResult.BadSubtree -> "That subtree is incomplete (a hole, or an outside gambit)" to false
-      is SubmitResult.NotEnoughMana -> "Not enough mana to record (needs %.0f)".format(cost) to false
+      is SubmitResult.LethalRecord -> "The recording toll (%.0f μ) drained your last blood".format(cost) to false
       is SubmitResult.Recorded -> "Recorded onto the Runic Tablet (%.0f μ)".format(cost) to true
     }

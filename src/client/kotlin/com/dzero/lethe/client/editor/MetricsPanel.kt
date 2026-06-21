@@ -1,16 +1,10 @@
 package com.dzero.lethe.client.editor
 
-import com.dzero.lethe.spell.mana.CostClass
-import com.dzero.lethe.spell.mana.Faction
-import com.dzero.lethe.spell.mana.ManaLattice
 import com.dzero.lethe.spell.metrics.MetricsWave
 import com.dzero.lethe.spell.metrics.SpellMetrics
-import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.sin
 import net.minecraft.client.gui.GuiGraphicsExtractor
-import net.minecraft.client.gui.TextAlignment
-import net.minecraft.network.chat.Component
 
 /**
  * The metrics oscilloscope (throughput model): a bottom-right panel drawing the spell's per-tick mana
@@ -56,8 +50,6 @@ object MetricsPanel {
     val y = screenH - H - PAD
     g.fill(x, y, x + W, y + H, BG)
     g.outline(x, y, W, H, BORDER) // outline is (x,y,w,h), fill is (x1,y1,x2,y2)
-
-    drawDebug(g, x, y, metrics, cap, u) // TEMP: numeric cross-check vs the cast-time chat debug
 
     val px0 = (x + INSET).toFloat()
     val px1 = (x + W - INSET).toFloat()
@@ -108,32 +100,6 @@ object MetricsPanel {
     }
     return pts
   }
-
-  // TEMP diagnostic: raw editor μ, the same with the Stage-1 EFFECT premium folded into perTarget (what
-  // the runtime actually charges), cap, premium pressure, and the uncertainty count. Two lines above the
-  // box, for cross-checking against the cast-time chat debug. Remove once the wave is confirmed.
-  private fun drawDebug(
-      g: GuiGraphicsExtractor,
-      x: Int,
-      y: Int,
-      metrics: SpellMetrics.Metrics?,
-      cap: Double,
-      u: Int,
-  ) {
-    val m = metrics?.mana
-    val effChaos = ManaLattice.efficiency(CostClass.EFFECT, Faction.CHAOS) // ≈0.125 → ×8 premium
-    val raw = m?.nominal()
-    val prem = m?.let { it.perCast + it.perTarget / effChaos }
-    val pPress = prem?.let { if (cap > 0.0) it / cap else Double.POSITIVE_INFINITY }
-    val l1 = "μ ${fmt(raw)}  prem ${fmt(prem)}"
-    val l2 = "cap ${fmt(cap)}  p ${fmt(pPress)}  u $u"
-    val col = EditorTheme.METRIC_LABEL
-    g.textRenderer().accept(TextAlignment.LEFT, x, y - 20, Component.literal(l1).withColor(col))
-    g.textRenderer().accept(TextAlignment.LEFT, x, y - 10, Component.literal(l2).withColor(col))
-  }
-
-  private fun fmt(v: Double?): String =
-      if (v == null) "—" else if (v.isInfinite()) "∞" else String.format(Locale.ROOT, "%.1f", v)
 
   private fun argbMul(color: Int, m: Float): Int {
     if (m >= 0.999f) return color

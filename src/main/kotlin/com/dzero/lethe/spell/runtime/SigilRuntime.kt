@@ -107,7 +107,7 @@ object SigilRuntime {
     while (i < sigil.steps.size) {
       when (val step = sigil.steps[i]) {
         is Step.Effect ->
-            planEffect(step.effect, ctx)?.let {
+            planEffect(step.effect, ctx).let {
               tick += it
               if (it.hasTargets) anyTarget = true
             }
@@ -120,10 +120,11 @@ object SigilRuntime {
         is Step.Record -> {} // write happened at submission; never reached (submit short-circuits)
         is Step.Stagger -> {
           val elements = staggerElements(step.body, ctx)
+          // The stagger body's calc cost is paid once this tick — resolving the set already ran the
+          // target tree, even if it yielded no elements (charged per-execution, not per-existence).
+          tick += TickUnit(SpellMetrics.effectFunctionalCost(step.body, ctx.bindings), emptyList())
           if (elements.isNotEmpty()) {
             anyTarget = true
-            // The stagger branch's calc cost is paid once, in this tick (resolving the set ran it).
-            tick += TickUnit(SpellMetrics.effectFunctionalCost(step.body, ctx.bindings), emptyList())
             val period =
                 try {
                   evalNumber(step.period, ctx).toLong()
@@ -165,42 +166,39 @@ object SigilRuntime {
   }
 
   // Resolves one effect's targets ONCE for the current tick (so the shared list budget is spent once),
-  // returning a TickUnit of per-target fire closures — or null if it has no targets or a `continue`
-  // abandoned it. A `break` (AbortCast) propagates to runFrom.
-  private fun planEffect(effect: CompiledEffect, ctx: SpellContext): TickUnit? =
-      try {
-        val fc = SpellMetrics.effectFunctionalCost(effect, ctx.bindings)
-        val t = effect.target.type
-        if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY) {
-          val entities = evalEntities(effect.target, ctx)
-          if (entities.isEmpty()) null
-          else
-              TickUnit(
-                  fc,
-                  entities.map { e ->
-                    val resist = MagicResist.entity(e, ctx.caster)
-                    TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
-                      applyEffect(Drift.scaleEffect(effect, f), e, ctx)
-                    }
-                  },
-              )
-        } else {
-          val positions = resolvePositions(effect.target, ctx)
-          if (positions.isEmpty()) null
-          else
-              TickUnit(
-                  fc,
-                  positions.map { pos ->
-                    val resist = blockResist(effect, ctx, pos)
-                    TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
-                      applyBlockEffect(Drift.scaleEffect(effect, f), pos, ctx)
-                    }
-                  },
-              )
-        }
-      } catch (_: SkipEffect) {
-        null
+  // returning a TickUnit of per-target fire closures. The functional (calc) cost is always carried —
+  // resolving the target tree already ran its accessors/selectors and any world query, so an empty set
+  // or a `continue` that abandoned the targets still pays for that work (charged per-execution, not
+  // per-existence). A `break` (AbortCast) propagates to runFrom.
+  private fun planEffect(effect: CompiledEffect, ctx: SpellContext): TickUnit {
+    val fc = SpellMetrics.effectFunctionalCost(effect, ctx.bindings)
+    return try {
+      val t = effect.target.type
+      if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY) {
+        TickUnit(
+            fc,
+            evalEntities(effect.target, ctx).map { e ->
+              val resist = MagicResist.entity(e, ctx.caster)
+              TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
+                applyEffect(Drift.scaleEffect(effect, f), e, ctx)
+              }
+            },
+        )
+      } else {
+        TickUnit(
+            fc,
+            resolvePositions(effect.target, ctx).map { pos ->
+              val resist = blockResist(effect, ctx, pos)
+              TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
+                applyBlockEffect(Drift.scaleEffect(effect, f), pos, ctx)
+              }
+            },
+        )
       }
+    } catch (_: SkipEffect) {
+      TickUnit(fc, emptyList())
+    }
+  }
 
   // Fires one tick: sums its throughput (each functional cost once + each live perTarget), derives
   // pressure (throughput/span ÷ cap), rolls drift ONCE for the whole tick, and folds magnitude +
