@@ -836,6 +836,27 @@ object EditorRenderer {
     submit(g, mesh)
   }
 
+  /** A zappy polyline through [pts] (x0,y0,x1,y1,…) in the *current* pose space — one mesh for the whole
+   *  sequence, so a long curve (the metrics wave) is a single GUI element, not one per segment. */
+  fun overlayPolyline(g: GuiGraphicsExtractor, pts: FloatArray, color: Int) {
+    val mesh = frameMesh.also { it.clear() }
+    Zappy.drawLineSeq(mesh, pts, 1f, color)
+    submit(g, mesh)
+  }
+
+  /** Fill the band between two equally-sampled polylines [a] and [b] as a smooth quad strip (one element)
+   *  — the metrics wave's demand area, without the stair-steps of axis-aligned fills. */
+  fun overlayRibbon(g: GuiGraphicsExtractor, a: FloatArray, b: FloatArray, color: Int) {
+    val mesh = frameMesh.also { it.clear() }
+    val n = minOf(a.size, b.size) / 2
+    for (i in 0 until n - 1) {
+      mesh.quad(
+          a[i * 2], a[i * 2 + 1], a[(i + 1) * 2], a[(i + 1) * 2 + 1],
+          b[(i + 1) * 2], b[(i + 1) * 2 + 1], b[i * 2], b[i * 2 + 1], color)
+    }
+    submit(g, mesh)
+  }
+
   /** Hand one frame's [mesh] to the GUI as a world-space [ZappyElement] (camera baked into the pose). */
   private fun submit(g: GuiGraphicsExtractor, mesh: ZappyMesh) {
     if (mesh.isEmpty) return

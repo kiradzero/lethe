@@ -85,9 +85,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   protected var metrics: SpellMetrics.Metrics? = null
   protected var maxMana = 0.0
   protected var maxRate = 0.0
-  protected var manaDynamic = false
   protected var lastMetrics: SpellMetrics.Metrics? = null
-  protected var lastManaDynamic = false
   // Metrics-driven ambient mood (subtask 5), recomputed with the snapshot; animation rides time.
   private var ambient = Ambient.CALM
 
@@ -126,7 +124,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   /** Draw root chrome above the canvas (spell: the commit tracer; macro: the form tracer). */
   protected open fun drawRootChrome(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {}
   /** Draw the metrics HUD (spell: μ/ξ/φ panel; macro: ξ only). */
-  protected open fun drawMetricsHud(g: GuiGraphicsExtractor) {}
+  protected open fun drawMetricsHud(g: GuiGraphicsExtractor, t: Float) {}
   /** Draw a top bar (spell: the book name/Save bar). */
   protected open fun drawTopBar(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {}
   /** Consume a key before the shared handling (spell: the book name field); null = not consumed. */
@@ -182,18 +180,14 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
   /** Lower + compile the tree to live diagnostics. Spell default; a macro validates its body instead. */
   protected open fun computeDiagnostics(): EditorDiagnostics = tree.validate()
 
-  /** Refresh the metrics snapshot ([metrics]/[maxMana]/[maxRate]/[manaDynamic]) from [diag].
+  /** Refresh the metrics snapshot ([metrics]/[maxMana]/[maxRate]) from [diag].
    *  Spell default = μ/throughput against the caster's attributes; a macro overrides with calc μ only. */
   protected open fun refreshMetrics() {
     val player = Minecraft.getInstance().player
     maxMana = player?.getAttributeValue(ModAttributes.MANA_MAX) ?: 0.0
     maxRate = player?.getAttributeValue(ModAttributes.MANA_RATE) ?: 0.0
     metrics = diag.sigil?.let { SpellMetrics.compute(it) }
-    manaDynamic = diag.sigil?.effects?.any { e -> e.args.any { it.constValue() == null } } ?: false
-    metrics?.let {
-      lastMetrics = it
-      lastManaDynamic = manaDynamic
-    }
+    metrics?.let { lastMetrics = it }
   }
 
   private fun drawAmbientBackground(g: GuiGraphicsExtractor, t: Float) {
@@ -262,7 +256,7 @@ abstract class EditorShell<T : RootNode>(protected val tree: T, title: Component
     gambits.drawTracer(g, mouseX, mouseY, t)
 
     treePanel.draw(g, height, treeController.rows(), headerError = treeHeaderError(), title = treeTitle())
-    drawMetricsHud(g)
+    drawMetricsHud(g, t)
     errorOverlay.draw(g, dt, selectedTreeTarget)
     drawShowAllButton(g) // after the panel BG so strip toggles aren't painted over (2c)
     drawTopBar(g, mouseX, mouseY, t)

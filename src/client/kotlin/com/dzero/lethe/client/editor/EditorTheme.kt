@@ -71,6 +71,12 @@ object EditorTheme {
   val METRIC_BAD = 0xFFE08A8A.toInt() // red — severe drift / over pool / heavy ξ
   val METRIC_VALUE = 0xFFD8E0FF.toInt() // bright ink — low ξ value
 
+  // ── Metrics wave (oscilloscope): cap reference + demand band + fill ───────────
+  val WAVE_CAP = 0xFFE08A8A.toInt() // red — the MANA_RATE throughput ceiling (reference sine)
+  val WAVE_MIN = 0xFFB48AE0.toInt() // purple — lower edge of the demand band
+  val WAVE_MAX = 0xFF9AA6C0.toInt() // light slate — upper edge of the demand band (visible on dark bg)
+  val WAVE_FILL = 0x80E060D0.toInt() // translucent magenta — the divergence area between the edges
+
   // ── Stroke-recognition feedback (24-bit, lerped over FEEDBACK_BG) ─────────────
   val FEEDBACK_OK = 0x6AFF8A // recognized: "+name"
   val FEEDBACK_ROLE = 0xFFE08A // wrong role / not a digit

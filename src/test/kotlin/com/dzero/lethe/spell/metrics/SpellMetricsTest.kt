@@ -80,6 +80,57 @@ class SpellMetricsTest {
     assertTrue(eq(sumPerEffect, c.sigil.let { SpellMetrics.mana(it).perCast }))
   }
 
+  // ── uncertainties (metrics-wave band width) ──
+  // Counts effects whose per-target cost (glyph.mana × resist) is cast-time-unknown: non-const magnitude,
+  // or a varying resist (break_block hardness / per-entity magic-resist). Target *count* never counts.
+
+  @Test
+  fun breakBlockIsUncertainViaHardness() {
+    assertEquals(1, single?.uncertainties) // pays the runtime block's hardness
+    assertEquals(1, cube1000?.uncertainties) // one effect; the cube's target count adds nothing
+  }
+
+  @Test
+  fun selfConstEffectIsCertain() {
+    assertEquals(0, healSelf?.uncertainties) // literal 5 on self, no resist
+    // A fully foldable arith magnitude is still statically known → certain.
+    assertEquals(0, metricsOf("(spell (effect_heal self (plus (number val_2) (number val_3))))")?.uncertainties)
+  }
+
+  @Test
+  fun runtimeMagnitudeIsUncertain() {
+    assertEquals(1, metricsOf("(spell (effect_heal self (get_entity_max_health self)))")?.uncertainties)
+  }
+
+  @Test
+  fun uncertaintiesCountPerEffect() {
+    val two = metricsOf(
+        "(spell (effect_heal self (get_entity_max_health self)) " +
+            "(effect_damage self (get_entity_health self)))")
+    assertEquals(2, two?.uncertainties)
+  }
+
+  @Test
+  fun entityTargetIsUncertainViaResist() {
+    // ignite hits entities in an area — each target's magic-resist varies → uncertain (count aside).
+    assertEquals(1, igniteArea?.uncertainties)
+  }
+
+  @Test
+  fun positionCountIsNotAnUncertainty() {
+    // A const-magnitude position effect over a whole cube: no resist, count excluded → certain.
+    assertEquals(0, metricsOf("(spell (effect_place_water (cube $VEC0 $VEC9)))")?.uncertainties)
+  }
+
+  @Test
+  fun selfTeleportIsCertain() {
+    // teleport moves self (no resist) at a flat cost (no scalar magnitude) → 0, even aimed by a raycast.
+    val tp = metricsOf(
+        "(spell (effect_teleport self " +
+            "(get_ray_block (get_entity_eyes self) (get_entity_view_direction self))))")
+    assertEquals(0, tp?.uncertainties)
+  }
+
   companion object {
     // Literal corners: 0³..9³ spans 10×10×10 = 1000 blocks, 0³..2³ spans 27.
     private const val VEC0 = "(make_vec3 (number val_0) (number val_0) (number val_0))"

@@ -88,12 +88,10 @@ class SpellEditorScreen(private val bookContext: BookEditContext? = null) :
       commit.draw(g, mouseX, mouseY, t)
 
   // ── HUD / top bar ────────────────────────────────────────────────────────────────
-  override fun drawMetricsHud(g: GuiGraphicsExtractor) {
-    // Show the live metrics, or the last valid ones greyed as "pending" while the spell is incomplete.
+  override fun drawMetricsHud(g: GuiGraphicsExtractor, t: Float) {
+    // Show the live metrics, or the last valid ones (pending) while the spell is incomplete.
     val pending = metrics == null && lastMetrics != null
-    MetricsPanel.draw(
-        g, width, height, metrics ?: lastMetrics, maxMana, maxRate,
-        if (pending) lastManaDynamic else manaDynamic, pending)
+    MetricsPanel.draw(g, width, height, metrics ?: lastMetrics, maxRate, t, pending)
   }
 
   override fun drawTopBar(g: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, t: Float) {

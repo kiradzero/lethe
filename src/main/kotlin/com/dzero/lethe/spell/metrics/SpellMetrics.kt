@@ -57,9 +57,35 @@ object SpellMetrics {
     fun nominal(): Double = perCast + perTarget
   }
 
-  data class Metrics(val mana: ManaProfile)
+  // [uncertainties]: how many effects have a cast-time-unknown *per-target cost* (= glyph.mana × resist).
+  // Drives the metrics wave's band width: each such source widens it; 0 ⇒ every per-target cost is pinned
+  // and the band collapses. An effect is uncertain when its cost magnitude is non-const OR its resist
+  // varies — break_block (pays the runtime block's hardness) or an entity-targeted effect (each target's
+  // magic-resist). Target *count* is deliberately excluded (an AoE's size is a separate, unbounded axis,
+  // not a per-target-cost spread): a const-magnitude position effect over a cube stays certain.
+  data class Metrics(val mana: ManaProfile, val uncertainties: Int)
 
-  fun compute(sigil: CompiledSigil): Metrics = Metrics(mana(sigil))
+  fun compute(sigil: CompiledSigil): Metrics = Metrics(mana(sigil), uncertainties(sigil))
+
+  fun uncertainties(sigil: CompiledSigil): Int =
+      sigil.effects.count { e -> costMagnitudeNonConst(e) || resistVaries(e, sigil.bindings) }
+
+  // The effect's cost-driving magnitude (the NUMBER arg feeding glyph.mana, or the velocity vec for
+  // add_entity_velocity) isn't a compile-time constant — so its μ/target is only known at cast.
+  private fun costMagnitudeNonConst(e: CompiledEffect): Boolean {
+    val mag =
+        if (e.glyph === GlyphRegistry.ADD_ENTITY_VELOCITY) e.args.firstOrNull { it.type == ValueType.VEC3 }
+        else e.args.firstOrNull { it.type == ValueType.NUMBER }
+    return mag != null && mag.constValue() == null
+  }
+
+  // The fire-time `× resist` multiplier is a runtime fact: break_block pays the struck block's hardness,
+  // and an effect aimed at other entities pays each target's magic-resist. Self and flat position effects
+  // (explosion/place_water/remove_liquid) carry resist 1, so they don't add uncertainty here.
+  private fun resistVaries(e: CompiledEffect, bindings: Map<*, Expr>): Boolean =
+      e.glyph === GlyphRegistry.EFFECT_BREAK_BLOCK ||
+          (!selfTargeted(e.target, bindings) &&
+              (e.target.type == ValueType.ENTITY || e.target.type == ValueType.LIST_ENTITY))
 
   // μ (rev 2): structural glyph cost charged once (perCast) + each effect's own mana charged once per
   // resolved target (perTarget). Selectors/accessors/numbers/operators (baked into exprs) and conditions
