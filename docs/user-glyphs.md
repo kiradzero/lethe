@@ -9,12 +9,14 @@ in the editor. Shipped & in-game verified.
 - **Tablet item** (`RunicTabletItem`) holds the subtree in a network-synced `RECORDED_SUBTREE: SigilNode`
   data component (absent = blank). No UI on the item.
 - **Write** — `write_runic_tablet` is a target-less inner-ring effect glyph (one `ANY` value child = the
-  subtree). It compiles to `Step.Record` (so a record-only spell is valid and the subtree's ξ/μ show in
+  subtree). It compiles to `Step.Record` (so a record-only spell is valid and the subtree's μ shows in
   the HUD), but the actual write is a **submit-time directive**: `SpellSubmission.recordSubtree` has the
   raw `SigilNode`, compiles the subtree standalone (a hole or a gambit defined *outside* the subtree →
-  reject; this is gambit-closure for free), then gates on **severe mana + a φ/drift roll over the
-  subtree's own ξ** (φ = θ/ξ) before writing to the held tablet (off-hand first, then main). A slipped
-  roll spends the mana and writes nothing ("the recording slips away" — overreaching your mastery).
+  reject; this is gambit-closure for free), then charges a **severe mana toll**
+  (`recordBase + recordPerMana × functional μ`) before writing to the held tablet (off-hand first, then
+  main). There is no affordability gate or slip roll: a shortfall is blood-paid (reserve→HP) like any
+  other charge, and only a toll that outruns reserve + blood is refused — `LethalRecord`, the caster
+  dies paying it and nothing is written.
 - **Read** — `read_runic_tablet` (value role) drawn into any value slot is replaced **in place** by the
   held tablet's recorded subtree: `EditorShell.place` reconstructs it (`EditorReconstructor`), clears ids
   (the host renumbers on commit), and splices it in. The read glyph never enters the IR — it's an

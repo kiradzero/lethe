@@ -124,7 +124,10 @@ bends each effect's direct children — drift can amplify >1, and the caster pay
 magnitude), escalates `OverdrawDebuff`, then charges + applies each unit. A `Delay`/spread-`stagger`
 closes the current tick and parks the rest — **each parked element fires as its own metered tick**
 (span=period, so cost/period μ/tick) with its own pressure + drift roll (staggered elements now drift,
-which they couldn't before). **List budget:** `SpellContext.listBudget` (1-elem IntArray holder,
+which they couldn't before). An effect/stagger whose target tree resolves to **nothing** still pays its
+functional (calc) cost — the accessors/selectors + world query already ran, so the empty branch carries
+a target-less `TickUnit(fc, [])` rather than vanishing (charged per-execution, not per-existence; this
+is what makes an abandoned cyclic farm-altar self-bleed). **List budget:** `SpellContext.listBudget` (1-elem IntArray holder,
 survives `copy()`/delays) caps *total* generated list elements per cast at `MAX_LIST_ELEMENTS = 25³`;
 only `cube` draws from it.
 
