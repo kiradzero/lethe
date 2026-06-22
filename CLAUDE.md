@@ -11,9 +11,14 @@ Fabric mod (MC 26.1.2, Kotlin 2.4.0, Java 25). Magic system where spells are nes
   (`extractRenderState`, custom-geometry QUADS gotcha, text/input/keybind). Read before any
   vanilla-API or GUI work.
 - `docs/spell-editor.md` — editor spec (as-built); `docs/adding-glyphs.md` — **checklist for adding
-  a glyph** (GlyphRegistry → GlyphForms → SigilRuntime → SigilCompiler → `/lethe unlock`). A new
-  `GlyphForm` must be **Euler-traceable** (don't retrace a segment: figure connected, ≤2 odd-degree
-  vertices) or it's an undrawable dead glyph — `GlyphForms.init` asserts it at load.
+  a glyph**. Post-2026-06 refactor an additive **effect** glyph is **2 files**: its `GlyphDef`
+  **with the `form` inline** (`form = GlyphForm.parse(…)`) in `GlyphRegistry`, plus one entry in the
+  typed `entityEffects`/`blockEffects` table in `SigilRuntime` (keyed by `GlyphRegistry.X`, no
+  `when(id)`). `SigilCompiler` uses typed `GlyphRegistry.X.id`. A new `GlyphForm` must be
+  **Euler-traceable** (don't retrace a segment: figure connected, ≤2 odd-degree vertices) or it's an
+  undrawable dead glyph — `GlyphForms` (now a *derived* index over the registry) asserts it at load.
+  Don't edit `GlyphForms` to add a form, and don't put behaviour on `GlyphDef` (the glyph layer is
+  MC-world-free so JUnit runs headless).
 - `docs/gambit-value-reuse.md` — gambit design; `docs/user-glyphs.md` — **Runic Tablet** subtree
   record/read (write_runic_tablet / read_runic_tablet, `EditorReconstructor`).
 - `ROADMAP.md` — design intent, milestone history, library adoption decisions (don't re-audit).
@@ -48,12 +53,19 @@ Pipeline: text S-expr → `SigilParser` → `SigilNode` (untyped) → `SigilComp
 (typed `Expr` IR, `Step = Effect|Delay`) → `SpellCaster` → `SigilRuntime`. Casting is
 server-authoritative; the editor submits via C2S and the server re-compiles + re-gates.
 
-- `spell/glyph/` — `GlyphRegistry` dictionary + `GlyphForm` drawn-shape language (hex moves, 16-dir).
-- `spell/compiler/` — type-checking lowering; `Expr` evaluated at cast time.
-- `spell/metrics/` — pure ξ/μ/φ/P(drift); θ from `ModAttributes.THETA`.
-- `spell/runtime/` — `ManaPool`/`Drift`/`SpellScheduler` are **transient by design**.
+- `spell/glyph/` — `GlyphRegistry` dictionary (each `GlyphDef` carries its `form` inline) +
+  `GlyphForm` drawn-shape language (hex moves, 16-dir); `GlyphForms` is a *derived* recognition index.
+- `spell/compiler/` — type-checking lowering; `Expr` evaluated at cast time (glyph special-cases keyed
+  by typed `GlyphRegistry.X.id`).
+- `spell/metrics/` — pure **throughput** model (mana/tick, single axis).
+- `spell/runtime/` — `ManaPool`/`Drift`/`SpellScheduler` **transient by design**; effect behaviour =
+  typed `entityEffects`/`blockEffects` tables in `SigilRuntime` (keyed by `GlyphDef`).
+- `spell/mana/` — Ichor lattice (`Faction`/`ManaLattice`/`SourceResolver`); Chaos / 2 schools / 6 aspects.
 - `spell/editor/` — server-safe mutable authoring tree (sprouting, strict+lenient lowering).
 - `spell/lexicon/` — per-world unlocked-glyph `SavedData`; everything gates through it.
+- `block/` — altar multiblock blocks (Stage 0: `altar_core`+BE, `chaos_vessel_t1`, `structure_heart`);
+  `ModCreativeTab` (own tab, auto-collected `entries`); models via `client/ModModelProvider` datagen.
+  Design: `docs/altar-structure.md`.
 - `client/render/` — zappy double-line geometry (the only renderer); `client/editor/` —
   `SpellEditorScreen` shell + extracted helpers (suppliers/callbacks); `client/book/` — book UI
   (242×158 native canvas, uniform scale, sprite atlas).
@@ -64,11 +76,9 @@ server-authoritative; the editor submits via C2S and the server re-compiles + re
 
 - `SigilParser.Result` must be a direct nested class, NOT companion-nested — Kotlin can't resolve
   companion-nested types in `is` checks.
-- **There is no "Type-N condition" taxonomy.** The only conditional is the **`if_else`** node (its
-  `ConditionNode` circle folds a comparator + operands to `(op A B)`). The old root/per-effect gate
-  glyphs (`if_night`/…) and everything they implied — `GlyphType.CONDITION`, `GlyphRole.SPELL_CONDITION`,
-  `CompiledCondition`, the ξ `selectivity()` discount, `GlyphDef.xi` — were obliterated. `if_else` is
-  pure control flow with **no ξ effect** (ξ is purely structural); its nodes count like any other.
+- **No separate condition glyph type/role.** The only conditional is the **`if_else`** node (its
+  `ConditionNode` circle folds a comparator + operands to `(op A B)`) — pure control flow, its nodes
+  count like any other. Don't add per-root/per-effect gate glyphs (`if_night`/…).
 - Editor **placement is stroke-drawing only**; the still-formless glyphs (`get_entity_health`,
   `get_entity_max_health`) are currently **unplaceable** until forms are authored.
 - Book/editor text: every `Component` needs `.withoutShadow()`; `g.text()` doesn't work in
@@ -91,16 +101,13 @@ server-authoritative; the editor submits via C2S and the server re-compiles + re
 
 ## Status (2026-06)
 
-**Done & in-game verified:** M0–M5 (IR→runtime→metrics→lexicon→focus→editor), timer/if_else/
-continue/gambit, zappy render + editor redesign + refactor (thin Screen + helpers), Lethe book
-S0–S6 (spellbook item, Lexicon tab), **Runic Tablet subtree record/read** (write/read_runic_tablet —
-replaced the cut per-player macro system). **Ballistics glyphs (2026-06):** `pow`, `mul`-as-dot,
-`get_entity_velocity`, `break`, `add_entity_velocity`, `summon_entity_arrow_nograv` (ENTITY domain
-widened to `Entity`); gambit usable as a condition operand + "links: all" toggle. **Pending:** S7
-Guidebook, craft recipe + real textures, the two remaining formless glyphs (`get_entity_health`,
-`get_entity_max_health`), M6 unlock sources, **multi-mana system** (see `docs/dev-guide-2026-06.md`).
-Detail: `docs/architecture.md` "Feature notes" + `ROADMAP.md`; next-step candidates:
-`docs/ideas-2026-06.md`.
+**Done** (detail in `ROADMAP.md` + `docs/architecture.md` "Feature notes"): M0–M5 pipeline, editor +
+Lethe book (S0–S6), Runic Tablet record/read, ballistics glyphs, throughput-model + Ichor lattice
+(Stage 0–1), glyph subsystem refactor (`effect_bonemeal` worked example), altar **Stage 0** (blocks only).
+
+**Pending:** S7 Guidebook, craft recipe + real textures, the two formless glyphs (`get_entity_health`,
+`get_entity_max_health`), M6 unlock sources, altar membership/frequency/function (Stage 1+). Next-step
+candidates: `docs/ideas-2026-06.md`.
 
 ## Write it right the first time (lessons from the 2026-06 refactors)
 
