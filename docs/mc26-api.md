@@ -18,6 +18,35 @@ the real jars (workflow in `CLAUDE.md`). Add new findings here once confirmed.
 - Monotonic tick count: `serverLevel.server.tickCount` (no `Level.getGameTime()` in 26.x).
 - `CommandSourceStack.level` is already `ServerLevel` — no cast/null-check needed.
 
+## Blocks & block entities
+
+- Blocks register like items: `Properties.of()...setId(ResourceKey<Block>)` **before**
+  `Registry.register(BuiltInRegistries.BLOCK, key, block)`. The `BlockItem(block,
+  Item.Properties().setId(itemKey))` is a separate registration into `BuiltInRegistries.ITEM`.
+- For a block with a BE, implement `EntityBlock` directly on a plain `Block` and override
+  `newBlockEntity`. Do **not** extend `BaseEntityBlock` for a normally-modelled block — it forces a
+  `codec()` override and renders INVISIBLE (that's for BER-only blocks).
+- Build the `BlockEntityType` with Fabric's `FabricBlockEntityTypeBuilder.create({ pos, state ->
+  … }, block).build()` → register into `BuiltInRegistries.BLOCK_ENTITY_TYPE` (vanilla
+  `BlockEntityType$Builder` is not exposed). Kotlin SAM-converts the lambda to its `Factory`.
+- BE persistence is `saveAdditional(ValueOutput)` / `loadAdditional(ValueInput)` in 26.x — not
+  `CompoundTag`.
+- Creative tab: vanilla `CreativeModeTab.builder(Row.TOP, 0).title(Component).icon{ItemStack}
+  .displayItems{params,out -> out.accept(itemLike)}.build()` → register into
+  `BuiltInRegistries.CREATIVE_MODE_TAB` (`Registries.CREATIVE_MODE_TAB` key). `FabricItemGroup` is
+  not on the LSP classpath; vanilla builder works fine.
+- `Level.levelEvent(id, pos, data)` for the bonemeal/plant-growth effect
+  (`LevelEvent.PARTICLES_AND_SOUND_PLANT_GROWTH` = 1505, in `net.minecraft.world.level.block.LevelEvent`):
+  **`data` is the particle COUNT** — pass `15` like the vanilla `BoneMealItem`; `0` spawns nothing
+  (the growth still happens, it just looks/sounds silent). Server-side it broadcasts the packet to
+  nearby clients; the block-model textures of cube blocks come from `lethe:block/<name>` by convention.
+- Item models moved to `assets/<ns>/items/<name>.json` (`{"model":{"type":"minecraft:model","model":…}}`),
+  not `models/item/`. `BlockModelGenerators.createTrivialCube` emits all three (blockstate + block
+  model + this item def) into `src/main/generated` via Fabric datagen.
+- **Kotlin gotcha:** any Fabric package whose path contains the segment `object`
+  (`net.fabricmc.fabric.api.object.builder…`) must be backtick-escaped in the import — `object` is a
+  Kotlin keyword: `import net.fabricmc.fabric.api.`object`.builder.v1.block.entity.…`.
+
 ## Client GUI — retained mode
 
 - A `Screen` overrides `extractRenderState(GuiGraphicsExtractor, mx, my, partialTick)` (no

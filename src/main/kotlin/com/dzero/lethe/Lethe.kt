@@ -1,8 +1,10 @@
 package com.dzero.lethe
 
+import com.dzero.lethe.block.ModBlocks
 import com.dzero.lethe.command.LexiconCommands
 import com.dzero.lethe.command.SpellCommands
 import com.dzero.lethe.config.LetheConfig
+import com.dzero.lethe.item.ModCreativeTab
 import com.dzero.lethe.item.ModDataComponents
 import com.dzero.lethe.item.ModItems
 import com.dzero.lethe.net.LethePackets
@@ -19,6 +21,8 @@ object Lethe : ModInitializer {
     LetheConfig.register() // load config + mirror into LetheTunables before anything reads a tunable
     ModDataComponents.initialize()
     ModItems.initialize()
+    ModBlocks.initialize()
+    ModCreativeTab.initialize()
     ModAttributes.initialize()
     ModSounds.initialize()
     GlyphRegistry.initialize()

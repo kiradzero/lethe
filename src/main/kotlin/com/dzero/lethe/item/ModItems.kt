@@ -2,13 +2,11 @@ package com.dzero.lethe.item
 
 import com.dzero.lethe.Lethe
 import net.fabricmc.api.ModInitializer
-import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents
 import net.minecraft.core.Registry
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.core.registries.Registries
 import net.minecraft.resources.Identifier
 import net.minecraft.resources.ResourceKey
-import net.minecraft.world.item.CreativeModeTabs
 import net.minecraft.world.item.Item
 
 object ModItems {
@@ -31,17 +29,11 @@ object ModItems {
 
     val item: T = itemFactory(settings.setId(itemKey))
 
-    return Registry.register(BuiltInRegistries.ITEM, itemKey, item)
+    return Registry.register(BuiltInRegistries.ITEM, itemKey, item).also { ModCreativeTab.entries.add(it) }
   }
 
-  fun initialize() {
-    CreativeModeTabEvents.modifyOutputEvent(CreativeModeTabs.INGREDIENTS).register { creativeTab ->
-      creativeTab.accept(ModItems.SUSPICIOUS_SUBSTANCE)
-      creativeTab.accept(ModItems.FOCUS)
-      creativeTab.accept(ModItems.SPELLBOOK)
-      creativeTab.accept(ModItems.RUNIC_TABLET)
-    }
-  }
+  /** Forces object init so the items above register. Tab membership lives in [ModCreativeTab]. */
+  fun initialize() {}
 }
 
 class LetheItems : ModInitializer {

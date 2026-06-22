@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "lethe:block/altar_core"
+    }
+  }
+}

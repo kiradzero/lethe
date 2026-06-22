@@ -17,6 +17,7 @@ import net.minecraft.world.item.Items
 object LetheDataGenerator : DataGeneratorEntrypoint {
   override fun onInitializeDataGenerator(fabricDataGenerator: FabricDataGenerator) {
     val pack = fabricDataGenerator.createPack()
+    pack.addProvider { output, _ -> ModModelProvider(output) }
     pack.addProvider { output, registries -> ModRecipeProvider(output, registries) }
   }
 }
