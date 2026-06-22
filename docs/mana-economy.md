@@ -35,7 +35,7 @@ Three tiers, by **purity ν** (ν = spend efficiency: pure ichor spends 1:1, dil
 | Erebus | **Daimon** | δαίμων (spirit) | summoning (its own subsystem) |
 | Aether | **Physis** | φύσις (nature) | growth: fertilizer, breeding, acceleration |
 | Aether | **Techne** | τέχνη (craft) | mechanism: redstone interaction |
-| Aether | **Kosmos** | κόσμος (order/adornment) | placement: block-set, decoration (the word is *both* order and ornament) |
+| Aether | **Morphe** | μορφή (form/shape) | placement: block-set, decoration (visible form given to matter) |
 
 **Hidden 2×3 structure** (justifies "six", not arbitrary — it's 3 axes × 2 poles, dark/light):
 
@@ -43,10 +43,10 @@ Three tiers, by **purity ν** (ν = spend efficiency: pure ichor spends 1:1, dil
 |------|---------------|----------------|
 | **Time** | Phthora (decay) | Physis (growth) |
 | **Will** | Daimon (souled agent) | Techne (mechanical agent) |
-| **Form** | Pharmakon (changes state) | Kosmos (changes shape) |
+| **Form** | Pharmakon (changes state) | Morphe (changes shape) |
 
 Phthora↔Physis is the Aristotelian φθορά/γένεσις pair; Daimon↔Techne are the two kinds of agency;
-Pharmakon↔Kosmos are the two no-new-matter modifications (invisible state vs visible form). Not surfaced
+Pharmakon↔Morphe are the two no-new-matter modifications (invisible state vs visible form). Not surfaced
 in UI; it is the organizing principle that makes the set feel designed. **[I]**
 
 **Cosmogonic = thermodynamic framing (justifies the conversion asymmetry, §4).** The lattice is Hesiod
@@ -77,7 +77,7 @@ Aspect ↔ item-group mapping (from the grouped item list):
 | Daimon | mob skulls (dragon/piglin/skeleton/zombie/wither), totem of undying, sculk catalyst (death→soul) |
 | Physis | organics (coral, chorus, sea pickle, honey bottle, poisonous potato), bonemeal-likes |
 | Techne | redstone, nether quartz, slime ball |
-| Kosmos | glow ink sac, prismarine (all), glow dust, resin clump/brick (building/light palette) |
+| Morphe | glow ink sac, prismarine (all), glow dust, resin clump/brick (building/light palette) |
 
 **Two paths to an aspect** (re-creates the efficiency↔logistics choice at the *source* level): ingest
 the specific items (gather 6 families), **or** refine a school down (simpler logistics, pays §4 loss).
@@ -202,7 +202,7 @@ Glyphs and θ flow *through* infrastructure, not beside it — one system, not p
     (situational altar θ, rev2).
 
 Priority in one line: **throughput → (abilities ∥ power) by choice.** No linearity after tier 1; a
-builder pushes Kosmos/Physis + storage, a fighter pushes Phthora/Pharmakon + θ. Same efficiency↔playstyle
+builder pushes Morphe/Physis + storage, a fighter pushes Phthora/Pharmakon + θ. Same efficiency↔playstyle
 fork as everywhere else in the mod. **[I]**
 
 ### θ growth = altar craft, not use-grind
@@ -235,7 +235,7 @@ third justification for six types (alongside spend §5 and craft §6):
 | Daimon | summoned labor / mob processing | golems as factory workers, soul/XP farming |
 | Physis | agriculture / breeding | crops, food, animal products |
 | Techne | redstone logic / coordination | wireless redstone, powered crafter, item logistics |
-| Kosmos | construction / placement | mass building, landscaping, decorative blocks |
+| Morphe | construction / placement | mass building, landscaping, decorative blocks |
 
 **Energy + matter rule** keeps it vanilla: production scales with both mana *and* input matter, so
 industrial scale needs both farms and mana — no creation from nothing. **Techne is the glue** that turns

@@ -32,6 +32,10 @@ data class GlyphDef(
     // value/structural/functional glyphs pay perCast via Chaos by cost-class and leave this null.
     val preferredAspect: Faction? = null,
     val description: String = "",
+    // Canonical single-stroke drawing form, declared inline (colocated with the glyph). null =
+    // formless (falls back to a text label, still placeable). GlyphForms derives its recognition
+    // index from these and asserts them (collision-free + Euler-drawable) at load.
+    val form: GlyphForm? = null,
 )
 
 /**

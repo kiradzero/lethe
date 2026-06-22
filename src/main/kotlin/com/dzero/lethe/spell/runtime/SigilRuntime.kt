@@ -7,6 +7,7 @@ import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
 import com.dzero.lethe.spell.compiler.Step
+import com.dzero.lethe.spell.glyph.GlyphDef
 import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.ValueType
 import com.dzero.lethe.spell.mana.CostClass
@@ -26,12 +27,21 @@ import net.minecraft.world.entity.projectile.arrow.Arrow
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.BonemealableBlock
+import net.minecraft.world.level.block.LevelEvent
 import net.minecraft.world.level.block.LiquidBlock
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import kotlin.math.abs
+
+// Effect behaviour, one lambda per glyph, split by target shape (entity vs world position). The
+// runtime dispatches through [SigilRuntime.entityEffects]/[blockEffects] keyed by the typed GlyphDef
+// — no string ids. Adding an effect glyph = its GlyphDef (glyph layer) + one table entry here.
+private typealias EffectOnEntity = (CompiledEffect, Entity, SpellContext) -> Unit
+
+private typealias EffectOnPos = (CompiledEffect, Vec3, SpellContext) -> Unit
 
 object SigilRuntime {
   // Max ray length for get_ray_block, in blocks. Generous so a spell can reach across a vista.
@@ -540,75 +550,109 @@ object SigilRuntime {
   // that only make sense on something living (heal, status effects) no-op on a non-living target — the
   // mana was already charged in applyStep, so a mistargeted heal is the caster's wasted cast.
   private fun applyEffect(effect: CompiledEffect, entity: Entity, ctx: SpellContext) {
-    when (effect.glyph.id) {
-      // heal/damage carry vanilla instant_health/instant_damage semantics — undead invert (heal harms,
-      // harm heals) — but keep the spell's continuous magnitude as the HP amount (not vanilla 4<<amp).
-      "lethe:effect_heal" -> {
-        val le = entity as? LivingEntity ?: return
-        val amt = num(effect, ctx).toFloat().coerceAtLeast(0f)
-        if (le.isInvertedHealAndHarm) le.hurt(ctx.level.damageSources().magic(), amt) else le.heal(amt)
-      }
-      "lethe:effect_damage" -> {
-        val amt = num(effect, ctx).toFloat().coerceAtLeast(0f)
-        val le = entity as? LivingEntity
-        if (le != null && le.isInvertedHealAndHarm) le.heal(amt)
-        else entity.hurt(ctx.level.damageSources().magic(), amt)
-      }
-      "lethe:effect_ignite" -> entity.igniteForSeconds(num(effect, ctx).toFloat().coerceAtLeast(1f))
-      "lethe:effect_teleport" -> {
-        val d = evalVec3(effect.args[0], ctx)
-        entity.teleportTo(d.x, d.y, d.z)
-      }
-      "lethe:effect_slow" ->
-          (entity as? LivingEntity)?.addEffect(
-              MobEffectInstance(
-                  MobEffects.SLOWNESS,
-                  (num(effect, ctx) * 20).toInt().coerceAtLeast(20),
-                  1,
-              )
-          )
-      "lethe:effect_speed" ->
-          (entity as? LivingEntity)?.addEffect(
-              MobEffectInstance(
-                  MobEffects.SPEED,
-                  (num(effect, ctx) * 20).toInt().coerceAtLeast(20),
-                  1,
-              )
-          )
-      "lethe:add_entity_velocity" -> {
-        val v = evalVec3(effect.args[0], ctx)
-        entity.deltaMovement = entity.deltaMovement.add(v)
-        entity.hurtMarked = true // forces the server to sync the new velocity to clients
-      }
-    }
+    entityEffects[effect.glyph]?.invoke(effect, entity, ctx)
   }
 
-  // Position-targeted effects: act on a world position rather than an entity. 512 = vanilla's
-  // destroyBlock recursion limit.
+  // Position-targeted effects: act on a world position rather than an entity.
   private fun applyBlockEffect(effect: CompiledEffect, pos: Vec3, ctx: SpellContext) {
-    when (effect.glyph.id) {
-      "lethe:effect_break_block" ->
-          ctx.level.destroyBlock(BlockPos.containing(pos), true, ctx.caster, 512)
-      "lethe:effect_place_water" ->
-          ctx.level.setBlockAndUpdate(BlockPos.containing(pos), Blocks.WATER.defaultBlockState())
-      "lethe:effect_remove_liquid" -> {
-        // Only clear full liquid blocks (water/lava) — leaves waterlogged solids intact so the spell
-        // removes the liquid, not whatever it is sitting in.
-        // removeBlock() preserves the fluid (it sets the fluid's legacy block, i.e. water→water), so
-        // it's a no-op on a pure liquid. Set air to actually delete the liquid.
-        val bp = BlockPos.containing(pos)
-        if (ctx.level.getBlockState(bp).block is LiquidBlock)
-            ctx.level.setBlockAndUpdate(bp, Blocks.AIR.defaultBlockState())
-      }
-      "lethe:effect_explosion" -> {
-        val power = num(effect, ctx).toFloat().coerceIn(0f, 64f)
-        val interaction =
-            if (ModConfig.explosionGriefing) Level.ExplosionInteraction.TNT
-            else Level.ExplosionInteraction.NONE
-        ctx.level.explode(ctx.caster, pos.x, pos.y, pos.z, power, false, interaction)
-      }
-    }
+    blockEffects[effect.glyph]?.invoke(effect, pos, ctx)
   }
+
+  private val entityEffects: Map<GlyphDef, EffectOnEntity> =
+      mapOf(
+          // heal/damage carry vanilla instant_health/instant_damage semantics — undead invert (heal
+          // harms, harm heals) — but keep the spell's continuous magnitude as the HP amount (not
+          // vanilla 4<<amp).
+          GlyphRegistry.EFFECT_HEAL to
+              { effect, entity, ctx ->
+                (entity as? LivingEntity)?.let { le ->
+                  val amt = num(effect, ctx).toFloat().coerceAtLeast(0f)
+                  if (le.isInvertedHealAndHarm) le.hurt(ctx.level.damageSources().magic(), amt)
+                  else le.heal(amt)
+                }
+              },
+          GlyphRegistry.EFFECT_DAMAGE to
+              { effect, entity, ctx ->
+                val amt = num(effect, ctx).toFloat().coerceAtLeast(0f)
+                val le = entity as? LivingEntity
+                if (le != null && le.isInvertedHealAndHarm) le.heal(amt)
+                else entity.hurt(ctx.level.damageSources().magic(), amt)
+              },
+          GlyphRegistry.EFFECT_IGNITE to
+              { effect, entity, ctx ->
+                entity.igniteForSeconds(num(effect, ctx).toFloat().coerceAtLeast(1f))
+              },
+          GlyphRegistry.EFFECT_TELEPORT to
+              { effect, entity, ctx ->
+                val d = evalVec3(effect.args[0], ctx)
+                entity.teleportTo(d.x, d.y, d.z)
+              },
+          GlyphRegistry.EFFECT_SLOW to
+              { effect, entity, ctx ->
+                (entity as? LivingEntity)?.addEffect(
+                    MobEffectInstance(
+                        MobEffects.SLOWNESS, (num(effect, ctx) * 20).toInt().coerceAtLeast(20), 1))
+              },
+          GlyphRegistry.EFFECT_SPEED to
+              { effect, entity, ctx ->
+                (entity as? LivingEntity)?.addEffect(
+                    MobEffectInstance(
+                        MobEffects.SPEED, (num(effect, ctx) * 20).toInt().coerceAtLeast(20), 1))
+              },
+          GlyphRegistry.ADD_ENTITY_VELOCITY to
+              { effect, entity, ctx ->
+                val v = evalVec3(effect.args[0], ctx)
+                entity.deltaMovement = entity.deltaMovement.add(v)
+                entity.hurtMarked = true // forces the server to sync the new velocity to clients
+              },
+      )
+
+  private val blockEffects: Map<GlyphDef, EffectOnPos> =
+      mapOf(
+          // 512 = vanilla's destroyBlock recursion limit.
+          GlyphRegistry.EFFECT_BREAK_BLOCK to
+              { _, pos, ctx ->
+                ctx.level.destroyBlock(BlockPos.containing(pos), true, ctx.caster, 512)
+              },
+          GlyphRegistry.EFFECT_PLACE_WATER to
+              { _, pos, ctx ->
+                ctx.level.setBlockAndUpdate(
+                    BlockPos.containing(pos), Blocks.WATER.defaultBlockState())
+              },
+          GlyphRegistry.EFFECT_REMOVE_LIQUID to
+              { _, pos, ctx ->
+                // Only clear full liquid blocks (water/lava) — leaves waterlogged solids intact so
+                // the spell removes the liquid, not whatever it is sitting in. removeBlock() preserves
+                // the fluid (water→water), a no-op on a pure liquid; set air to actually delete it.
+                val bp = BlockPos.containing(pos)
+                if (ctx.level.getBlockState(bp).block is LiquidBlock)
+                    ctx.level.setBlockAndUpdate(bp, Blocks.AIR.defaultBlockState())
+              },
+          GlyphRegistry.EFFECT_EXPLOSION to
+              { effect, pos, ctx ->
+                val power = num(effect, ctx).toFloat().coerceIn(0f, 64f)
+                val interaction =
+                    if (ModConfig.explosionGriefing) Level.ExplosionInteraction.TNT
+                    else Level.ExplosionInteraction.NONE
+                ctx.level.explode(ctx.caster, pos.x, pos.y, pos.z, power, false, interaction)
+              },
+          // Bone meal: same path the vanilla item takes — only bonemealable blocks respond, and the
+          // growth still rolls its per-block success chance (no forced 100% grow).
+          GlyphRegistry.EFFECT_BONEMEAL to
+              { _, pos, ctx ->
+                val bp = BlockPos.containing(pos)
+                val state = ctx.level.getBlockState(bp)
+                val block = state.block
+                if (block is BonemealableBlock && block.isValidBonemealTarget(ctx.level, bp, state)) {
+                  if (block.isBonemealSuccess(ctx.level, ctx.level.random, bp, state))
+                      block.performBonemeal(ctx.level, ctx.level.random, bp, state)
+                  // Green particles + sound on any valid target (like the item), regardless of the
+                  // success roll — broadcast to nearby clients. data = particle count (vanilla uses
+                  // 15); 0 spawns none, which is why it looked silent before.
+                  ctx.level.levelEvent(LevelEvent.PARTICLES_AND_SOUND_PLANT_GROWTH, bp, 15)
+                }
+              },
+      )
 
   private fun num(effect: CompiledEffect, ctx: SpellContext): Double =
       effect.args.firstOrNull()?.let { evalNumber(it, ctx) } ?: 0.0

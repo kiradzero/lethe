@@ -25,7 +25,7 @@ enum class Faction(val tier: Tier, val school: Faction?) {
   DAIMON(Tier.ASPECT, EREBUS),
   PHYSIS(Tier.ASPECT, AETHER),
   TECHNE(Tier.ASPECT, AETHER),
-  KOSMOS(Tier.ASPECT, AETHER);
+  MORPHE(Tier.ASPECT, AETHER);
 
   /** One rung toward the Chaos hub: aspect → its school, school → Chaos, Chaos → none. */
   val parent: Faction?

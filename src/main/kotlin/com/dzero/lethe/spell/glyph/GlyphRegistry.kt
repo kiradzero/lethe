@@ -29,6 +29,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("self"),
+              form = GlyphForm.parse("28e"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
@@ -39,6 +40,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("area"),
+              form = GlyphForm.parse("53db"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.LIST_ENTITY,
@@ -60,6 +62,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_heal"),
+              form = GlyphForm.parse("66aaeeee222266aa"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -78,6 +81,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_damage"),
+              form = GlyphForm.parse("66aaeeee222266aaca00ac"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -96,6 +100,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_ignite"),
+              form = GlyphForm.parse("44d44d44dc886"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -114,6 +119,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_slow"),
+              form = GlyphForm.parse("000ccc8884400c8"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -132,6 +138,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_speed"),
+              form = GlyphForm.parse("4e4ea4a4"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -151,6 +158,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_teleport"),
+              form = GlyphForm.parse("69f28882cc6"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -171,6 +179,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("add_entity_velocity"),
+              form = GlyphForm.parse("ae26f9"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -194,6 +203,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_break_block"),
+              form = GlyphForm.parse("aaee2266ca00ac"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -212,6 +222,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_explosion"),
+              form = GlyphForm.parse("3df9b5712eeaa662c2ea6c004488"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -232,6 +243,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_place_water"),
+              form = GlyphForm.parse("ae26be25"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -239,7 +251,7 @@ object GlyphRegistry {
               inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
               // No scalar magnitude (slot 0 is a position), so price flat like break_block.
               mana = ManaCost.Const(2.0),
-              preferredAspect = Faction.KOSMOS,
+              preferredAspect = Faction.MORPHE,
               description = "Places a water source at a position",
           )
       )
@@ -247,6 +259,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("effect_remove_liquid"),
+              form = GlyphForm.parse("26ae36ad"),
               type = GlyphType.EFFECT,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -255,6 +268,24 @@ object GlyphRegistry {
               mana = ManaCost.Const(2.0),
               preferredAspect = Faction.PHTHORA,
               description = "Removes a liquid (water/lava) block at a position",
+          )
+      )
+  // Bone meal applied to a position: grows whatever sits there (crops, saplings, grass…) exactly as
+  // the vanilla item would. Growth → Physis aspect (mana-economy §2). Formless for now — draw a stroke
+  // in the editor and paste its code into `form` to make it placeable by drawing.
+  val EFFECT_BONEMEAL =
+      register(
+          GlyphDef(
+              id = id("effect_bonemeal"),
+              form = GlyphForm.parse("4449a00000067"),
+              type = GlyphType.EFFECT,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              returnKind = GlyphReturnKind.VOID,
+              inputs = listOf(InputSlot(ValueType.VEC3, "position", iterable = true)),
+              mana = ManaCost.Const(2.0),
+              preferredAspect = Faction.PHYSIS,
+              description = "Forces growth at a position as if bone meal were applied",
           )
       )
 
@@ -266,6 +297,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("timer"),
+              form = GlyphForm.parse("6ae28c"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -277,6 +309,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("no_effect"),
+              form = GlyphForm.parse("62ea"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -291,6 +324,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("write_runic_tablet"),
+              form = GlyphForm.parse("6266aae22"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.EFFECT,
               returns = ValueType.NONE,
@@ -305,6 +339,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("read_runic_tablet"),
+              form = GlyphForm.parse("2466aae"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ANY,
@@ -321,6 +356,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("stagger"),
+              form = GlyphForm.parse("0c0c0c"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NONE,
@@ -351,11 +387,13 @@ object GlyphRegistry {
       )
 
   /** Decimal digits 0–9, the sign, and the decimal point — only meaningful inside a [NUMBER]. */
+  private val digitForms = listOf("40c8", "c", "0a0", "0c8", "2c8", "8e8", "8c06", "0a", "28e8", "a060c")
   val DIGITS =
       (0..9).map { d ->
         register(
             GlyphDef(
                 id = id("val_$d"),
+                form = GlyphForm.parse(digitForms[d]),
                 type = GlyphType.TECHNICAL,
                 role = GlyphRole.VALUE,
                 returns = ValueType.NUMBER,
@@ -367,6 +405,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("val_neg"),
+              form = GlyphForm.parse("0c"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -377,6 +416,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("val_dot"),
+              form = GlyphForm.parse("2"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -388,6 +428,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("plus"),
+              form = GlyphForm.parse("006a"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -401,6 +442,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("minus"),
+              form = GlyphForm.parse("600a4"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -417,6 +459,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("mul"),
+              form = GlyphForm.parse("42ec88"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -430,6 +473,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("div"),
+              form = GlyphForm.parse("6400ca44"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -446,6 +490,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("pow"),
+              form = GlyphForm.parse("42ec882e"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -462,6 +507,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("length"),
+              form = GlyphForm.parse("44d44d44"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER,
@@ -477,6 +523,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("gambit"),
+              form = GlyphForm.parse("62ee26"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ANY,
@@ -493,6 +540,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("lt"),
+              form = GlyphForm.parse("2c3cc88"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
@@ -504,6 +552,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("gt"),
+              form = GlyphForm.parse("44d4e88"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
@@ -515,6 +564,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("le"),
+              form = GlyphForm.parse("24b04"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
@@ -526,6 +576,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("ge"),
+              form = GlyphForm.parse("6c05c"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
@@ -537,6 +588,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("eq"),
+              form = GlyphForm.parse("4e2c88"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
@@ -549,6 +601,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("neq"),
+              form = GlyphForm.parse("6c8d440"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.BOOL,
@@ -569,6 +622,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("if_else"),
+              form = GlyphForm.parse("ca006c"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NUMBER, // placeholder: SigilCompiler overrides from the branch type
@@ -586,6 +640,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("continue"),
+              form = GlyphForm.parse("0004ea46ae2"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NEVER,
@@ -596,6 +651,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("break"),
+              form = GlyphForm.parse("02e4e2cc6a4a6"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.NEVER,
@@ -611,6 +667,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("get_entity_feet"),
+              form = GlyphForm.parse("5e2b4"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -622,6 +679,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("get_entity_eyes"),
+              form = GlyphForm.parse("e5b24"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -633,6 +691,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("get_entity_view_direction"),
+              form = GlyphForm.parse("06ae2006"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -644,6 +703,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("get_entity_velocity"),
+              form = GlyphForm.parse("b2e5ae26c"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -680,6 +740,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("get_ray_block"),
+              form = GlyphForm.parse("06ae2007ea1400cc884"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -697,6 +758,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("make_vec3"),
+              form = GlyphForm.parse("7ea1"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -716,6 +778,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("vec_x"),
+              form = GlyphForm.parse("7ea15e2b"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -726,6 +789,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("vec_y"),
+              form = GlyphForm.parse("7ea11ae7"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -736,6 +800,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("vec_z"),
+              form = GlyphForm.parse("7ea1b2e5"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -746,6 +811,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("vec_one"),
+              form = GlyphForm.parse("7ea1b2e5f6293a6d"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -759,6 +825,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("get_raycast_entity"),
+              form = GlyphForm.parse("06ae2007ea120aa0288"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
@@ -774,6 +841,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("summon_entity_arrow_nograv"),
+              form = GlyphForm.parse("b005a006444a006be252c86c0"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.ENTITY,
@@ -791,6 +859,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("get_ray_facing"),
+              form = GlyphForm.parse("06ae2007ea11ae7400cc884"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.VEC3,
@@ -815,6 +884,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("cube"),
+              form = GlyphForm.parse("971fcc9744"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.VALUE,
               returns = ValueType.LIST_VEC3,
@@ -833,6 +903,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("embed"),
+              form = GlyphForm.parse("6ae288c004"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.META,
               returns = ValueType.NONE,
@@ -844,6 +915,7 @@ object GlyphRegistry {
       register(
           GlyphDef(
               id = id("on_use"),
+              form = GlyphForm.parse("cae2"),
               type = GlyphType.TECHNICAL,
               role = GlyphRole.META,
               returns = ValueType.NONE,

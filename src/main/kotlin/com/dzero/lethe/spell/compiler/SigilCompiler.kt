@@ -81,7 +81,7 @@ object SigilCompiler {
   }
 
   private fun compileRoot(node: SigilNode, def: GlyphDef, diag: Diag): CompiledSigil? {
-    if (def.id != nid("spell")) {
+    if (def.id != GlyphRegistry.SPELL.id) {
       diag.report(
           when (def.type) {
             GlyphType.EFFECT -> CompileError.EffectAtRoot
@@ -112,26 +112,26 @@ object SigilCompiler {
       }
       // The timer is an inner-ring item with no entity target, so it is special-cased by id ahead of
       // the type dispatch (mirroring how the embed root special-cases `spell`/activation).
-      if (cd.id == nid("timer")) {
+      if (cd.id == GlyphRegistry.TIMER.id) {
         compileDelay(child, cd, diag)?.let { steps += it } ?: run { ok = false }
         return@at
       }
       // The no_effect anchor is an inner-ring step with one polymorphic value input and no entity
       // target, so (like timer) it is special-cased ahead of the type dispatch.
-      if (cd.id == nid("no_effect")) {
+      if (cd.id == GlyphRegistry.NO_EFFECT.id) {
         compileNoEffect(child, cd, diag)?.let { steps += it } ?: run { ok = false }
         return@at
       }
       // write_runic_tablet has the same shape (one held value-subtree, no target) but compiles to a
       // Step.Record so it counts as a real step (a record-only spell is valid); the write is a
       // submit-time directive (SpellSubmission), never reaching the runtime.
-      if (cd.id == nid("write_runic_tablet")) {
+      if (cd.id == GlyphRegistry.WRITE_RUNIC_TABLET.id) {
         compileInputs(cd, child.args, diag)?.firstOrNull()?.let { steps += Step.Record(it) } ?: run { ok = false }
         return@at
       }
       // stagger wraps a child effect plus a period value — a mixed child set neither the effect nor
       // value dispatch handles, so (like timer) it is special-cased ahead of the type dispatch.
-      if (cd.id == nid("stagger")) {
+      if (cd.id == GlyphRegistry.STAGGER.id) {
         compileStagger(child, cd, diag)?.let { steps += it } ?: run { ok = false }
         return@at
       }
@@ -246,7 +246,7 @@ object SigilCompiler {
         return@at
       }
       when {
-        cd.id == nid("spell") ->
+        cd.id == GlyphRegistry.SPELL.id ->
             if (spellNode == null) spellNode = child else duplicateSpell = true
         cd.returnKind == GlyphReturnKind.ACTIVATION -> {
           val a = Activation.fromGlyphId(cd.id)
@@ -323,7 +323,7 @@ object SigilCompiler {
     var period: Expr? = null
     for (i in values.indices) {
       val v = values[i]
-      if (fullId(v.glyph) != nid("stagger")) continue
+      if (fullId(v.glyph) != GlyphRegistry.STAGGER.id) continue
       diag.at(v) {
         val slot = def.inputs.getOrNull(i)
         if (!allowStagger || slot?.iterable != true || period != null) {
@@ -419,37 +419,37 @@ object SigilCompiler {
 
     val def = lookup(node.glyph, diag) ?: return null
     return when (def.id) {
-      nid("number") -> number(node, diag)
-      nid("plus") -> arith(node, Expr.Op.PLUS, diag)
-      nid("minus") -> arith(node, Expr.Op.MINUS, diag)
-      nid("mul") -> arith(node, Expr.Op.MUL, diag)
-      nid("div") -> arith(node, Expr.Op.DIV, diag)
-      nid("pow") -> arith(node, Expr.Op.POW, diag)
-      nid("length") -> length(node, diag)
-      nid("lt") -> compare(node, Expr.CmpOp.LT, diag)
-      nid("gt") -> compare(node, Expr.CmpOp.GT, diag)
-      nid("le") -> compare(node, Expr.CmpOp.LE, diag)
-      nid("ge") -> compare(node, Expr.CmpOp.GE, diag)
-      nid("eq") -> compare(node, Expr.CmpOp.EQ, diag)
-      nid("neq") -> compare(node, Expr.CmpOp.NEQ, diag)
-      nid("if_else") -> ifElse(node, diag)
-      nid("continue") -> skip(node, diag)
-      nid("break") -> skip(node, diag, abort = true)
-      nid("get_ray_block") -> rayBlock(node, diag)
-      nid("get_ray_facing") -> rayFacing(node, diag)
-      nid("get_raycast_entity") -> rayEntity(node, diag)
-      nid("cube") -> cube(node, diag)
-      nid("make_vec3") -> makeVec3(node, diag)
-      nid("summon_entity_arrow_nograv") -> summonArrow(node, diag, noGravity = true)
-      nid("vec_x") -> constVec(node, 1.0, 0.0, 0.0, diag)
-      nid("vec_y") -> constVec(node, 0.0, 1.0, 0.0, diag)
-      nid("vec_z") -> constVec(node, 0.0, 0.0, 1.0, diag)
-      nid("vec_one") -> constVec(node, 1.0, 1.0, 1.0, diag)
-      nid("self") -> targets(node, Expr.TargetKind.SELF, diag)
-      nid("area") -> area(node, diag)
+      GlyphRegistry.NUMBER.id -> number(node, diag)
+      GlyphRegistry.PLUS.id -> arith(node, Expr.Op.PLUS, diag)
+      GlyphRegistry.MINUS.id -> arith(node, Expr.Op.MINUS, diag)
+      GlyphRegistry.MUL.id -> arith(node, Expr.Op.MUL, diag)
+      GlyphRegistry.DIV.id -> arith(node, Expr.Op.DIV, diag)
+      GlyphRegistry.POW.id -> arith(node, Expr.Op.POW, diag)
+      GlyphRegistry.LENGTH.id -> length(node, diag)
+      GlyphRegistry.LT.id -> compare(node, Expr.CmpOp.LT, diag)
+      GlyphRegistry.GT.id -> compare(node, Expr.CmpOp.GT, diag)
+      GlyphRegistry.LE.id -> compare(node, Expr.CmpOp.LE, diag)
+      GlyphRegistry.GE.id -> compare(node, Expr.CmpOp.GE, diag)
+      GlyphRegistry.EQ.id -> compare(node, Expr.CmpOp.EQ, diag)
+      GlyphRegistry.NEQ.id -> compare(node, Expr.CmpOp.NEQ, diag)
+      GlyphRegistry.IF_ELSE.id -> ifElse(node, diag)
+      GlyphRegistry.CONTINUE.id -> skip(node, diag)
+      GlyphRegistry.BREAK.id -> skip(node, diag, abort = true)
+      GlyphRegistry.GET_RAY_BLOCK.id -> rayBlock(node, diag)
+      GlyphRegistry.GET_RAY_FACING.id -> rayFacing(node, diag)
+      GlyphRegistry.GET_RAYCAST_ENTITY.id -> rayEntity(node, diag)
+      GlyphRegistry.CUBE.id -> cube(node, diag)
+      GlyphRegistry.MAKE_VEC3.id -> makeVec3(node, diag)
+      GlyphRegistry.SUMMON_ENTITY_ARROW_NOGRAV.id -> summonArrow(node, diag, noGravity = true)
+      GlyphRegistry.VEC_X.id -> constVec(node, 1.0, 0.0, 0.0, diag)
+      GlyphRegistry.VEC_Y.id -> constVec(node, 0.0, 1.0, 0.0, diag)
+      GlyphRegistry.VEC_Z.id -> constVec(node, 0.0, 0.0, 1.0, diag)
+      GlyphRegistry.VEC_ONE.id -> constVec(node, 1.0, 1.0, 1.0, diag)
+      GlyphRegistry.SELF.id -> targets(node, Expr.TargetKind.SELF, diag)
+      GlyphRegistry.AREA.id -> area(node, diag)
       // A stagger reached as a plain value (deep in an expr tree) is misplaced — it only lifts from
       // an effect's iterable slot (compileEffect) or wraps a body in the (stagger period effect) form.
-      nid("stagger") -> {
+      GlyphRegistry.STAGGER.id -> {
         diag.report(CompileError.StaggerBadSlot)
         null
       }
@@ -488,12 +488,12 @@ object SigilCompiler {
           diag.report(CompileError.MissingValue(ValueType.NUMBER))
           ok = false
         }
-        cid == nid("val_neg") ->
+        cid == GlyphRegistry.NEG.id ->
             if (i != 0) {
               diag.report(CompileError.ScalarError("a number's sign must be its first glyph"))
               ok = false
             } else sb.append('-')
-        cid == nid("val_dot") ->
+        cid == GlyphRegistry.DOT.id ->
             if (dot) {
               diag.report(CompileError.ScalarError("a number has at most one decimal point"))
               ok = false
@@ -536,7 +536,7 @@ object SigilCompiler {
       (0..9).firstOrNull { fullId == nid("val_$it") }?.digitToChar()
 
   private fun isDigitPart(fullId: String): Boolean =
-      digitOf(fullId) != null || fullId == nid("val_neg") || fullId == nid("val_dot")
+      digitOf(fullId) != null || fullId == GlyphRegistry.NEG.id || fullId == GlyphRegistry.DOT.id
 
   // self/single take no args; their entity set is resolved at cast time.
   private fun targets(node: SigilNode, kind: Expr.TargetKind, diag: Diag): Expr? {
@@ -765,12 +765,12 @@ object SigilCompiler {
   private fun isAccessor(id: String): Boolean =
       id in
           setOf(
-              nid("get_entity_feet"),
-              nid("get_entity_eyes"),
-              nid("get_entity_view_direction"),
-              nid("get_entity_velocity"),
-              nid("get_entity_health"),
-              nid("get_entity_max_health"),
+              GlyphRegistry.GET_ENTITY_FEET.id,
+              GlyphRegistry.GET_ENTITY_EYES.id,
+              GlyphRegistry.GET_ENTITY_VIEW_DIRECTION.id,
+              GlyphRegistry.GET_ENTITY_VELOCITY.id,
+              GlyphRegistry.GET_ENTITY_HEALTH.id,
+              GlyphRegistry.GET_ENTITY_MAX_HEALTH.id,
           )
 
   // Accessor head (coords/health/…) carries the read type; its single arg is the entity read from.
@@ -784,12 +784,12 @@ object SigilCompiler {
     val subject = compileExpr(node.args[0], ValueType.ENTITY, diag) ?: return null
     val property =
         when (def.id) {
-          nid("get_entity_feet") -> Expr.Property.COORDS
-          nid("get_entity_eyes") -> Expr.Property.EYES
-          nid("get_entity_view_direction") -> Expr.Property.VIEW_DIRECTION
-          nid("get_entity_velocity") -> Expr.Property.VELOCITY
-          nid("get_entity_health") -> Expr.Property.HEALTH
-          nid("get_entity_max_health") -> Expr.Property.MAX_HEALTH
+          GlyphRegistry.GET_ENTITY_FEET.id -> Expr.Property.COORDS
+          GlyphRegistry.GET_ENTITY_EYES.id -> Expr.Property.EYES
+          GlyphRegistry.GET_ENTITY_VIEW_DIRECTION.id -> Expr.Property.VIEW_DIRECTION
+          GlyphRegistry.GET_ENTITY_VELOCITY.id -> Expr.Property.VELOCITY
+          GlyphRegistry.GET_ENTITY_HEALTH.id -> Expr.Property.HEALTH
+          GlyphRegistry.GET_ENTITY_MAX_HEALTH.id -> Expr.Property.MAX_HEALTH
           else -> {
             diag.report(CompileError.ScalarError("'${def.id}' is not a known accessor"))
             return null
@@ -823,7 +823,7 @@ object SigilCompiler {
       }
     }
     // if_else lowers to (if_else cond then else): arg0 is unconditional, args 1/2 are the branches.
-    if (fullId(node.glyph) == nid("if_else") && node.args.size == 3) {
+    if (fullId(node.glyph) == GlyphRegistry.IF_ELSE.id && node.args.size == 3) {
       collectGambits(node.args[0], diag, underBranch)
       collectGambits(node.args[1], diag, underBranch = true)
       collectGambits(node.args[2], diag, underBranch = true)
@@ -863,6 +863,8 @@ object SigilCompiler {
 
   private fun fullId(id: String) = if (':' in id) id else "${Lethe.MOD_ID}:$id"
 
+  // Namespaced id for a computed glyph-name family (e.g. the val_0..val_9 digits). Single named
+  // glyphs use the typed `GlyphRegistry.X.id` instead — keep this only for generated families.
   private fun nid(name: String) = "${Lethe.MOD_ID}:$name"
 
   // ── Registry lookup (accepts bare names without namespace) ───────────────

@@ -12,18 +12,23 @@ CompiledSigil → SigilRuntime.execute                          (behaviour at ca
 ```
 
 A glyph is declared **once** (`GlyphDef`) and then wired into as many of the stages
-below as it needs. A pure additive glyph touches 3 files; one that introduces a new
+below as it needs. A pure additive **effect** glyph now touches **2 files** (its def+form
+in `GlyphRegistry`, one behaviour entry in `SigilRuntime`); a glyph that introduces a new
 *kind* of value or target also touches the compiler.
 
 ## Touch points
 
 | File | What you add | Needed when |
 |---|---|---|
-| `spell/glyph/GlyphRegistry.kt` | a `GlyphDef` (id, type, role, returns, inputs, mana, description) | **always** — this is what makes the glyph exist for the editor, compiler, metrics |
-| `spell/glyph/GlyphForms.kt` | the drawn stroke `GlyphForm.parse("…")` (16-neighbour hex, §8a) | to draw it in the editor; **omit → formless** (falls back to a text label, still placeable) |
-| `spell/runtime/SigilRuntime.kt` | a branch implementing behaviour (in `applyEffect` for effects, in `evalNumber`/`evalVec3`/`evalEntities` for values) | **always**, unless the glyph is purely structural |
-| `spell/compiler/SigilCompiler.kt` (+ `compiler/Expr.kt`) | map the glyph id → an `Expr` (and add an `Expr` variant / `Property` / `TargetKind` / `ValueType`) | **only** if the glyph yields a value shape the IR can't already express |
+| `spell/glyph/GlyphRegistry.kt` | a `GlyphDef` — id, type, role, returns, inputs, mana, `preferredAspect`, **and its `form` inline** (`form = GlyphForm.parse("…")`, 16-neighbour hex §8a; omit → formless, a text label, still placeable) | **always** — makes the glyph exist for editor/compiler/metrics, and (with the form) drawable. `GlyphForms` is a *derived* index now; don't edit it |
+| `spell/runtime/SigilRuntime.kt` | for an **effect**: one entry in the `entityEffects` or `blockEffects` table, keyed by the typed `GlyphRegistry.X` (no `when(id)`). For a **value**: a branch in `evalNumber`/`evalVec3`/`evalEntities` | **always**, unless the glyph is purely structural |
+| `spell/compiler/SigilCompiler.kt` (+ `compiler/Expr.kt`) | map the glyph → an `Expr` using the typed `GlyphRegistry.X.id` (and add an `Expr` variant / `Property` / `TargetKind` / `ValueType`) | **only** if the glyph yields a value shape the IR can't already express |
 | in-game `/lethe unlock <name>` | — | new glyphs are **locked per world**; unlock to use in `/cast` and the editor |
+
+> The form lives **on the `GlyphDef`** (colocated), not in `GlyphForms` — adding/changing a form is a
+> one-line edit to the same def. Effect behaviour is a **typed table entry** keyed by `GlyphRegistry.X`,
+> not a string `when` branch — a typo or rename is now a compile error. Accessors and control-flow glyphs
+> stay in the typed `Expr` IR (lowering + eval) by design; they aren't single-`execute` colocatable.
 
 ### GlyphDef fields (the metadata that drives everything)
 
@@ -48,14 +53,31 @@ below as it needs. A pure additive glyph touches 3 files; one that introduces a 
 
 A form is a single stroke as a hex string of 16-neighbour moves, **radial CCW**, y-up,
 translation/reverse-tolerant (`docs/spell-editor.md` §8a). Authoring loop: draw it in the
-editor (zoom in, LMB-drag), read the logged code (`LetheGlyphForm` logger), paste into
-`GlyphForms`. `GlyphForms` fails loudly at class-load if two forms collide (identical or
+editor (zoom in, LMB-drag), read the logged code (`LetheGlyphForm` logger), paste into the glyph's
+`form =` field in `GlyphRegistry`. `GlyphForms` (the derived index) fails loudly at class-load if two forms collide (identical or
 reverse) **or if a form isn't single-stroke drawable** — its figure must be Euler-traceable
 (connected, ≤2 odd-degree vertices: don't retrace a segment), else no player stroke can match it
 (`GlyphForm.isDrawable`). Hand-writing a code is error-prone on both counts — draw it instead.
 Prove a code round-trips with `GlyphFormTest` (`./gradlew test`).
 
 ---
+
+## Worked example: bone meal at a position (the clean 2-file effect)
+
+`effect_bonemeal` grows whatever sits at a `VEC3` position exactly as the vanilla item would — the
+**common case** the refactor optimises: a position-targeted effect with no new IR.
+
+- **GlyphRegistry** — `GlyphDef(id("effect_bonemeal"), form = GlyphForm.parse("…"), EFFECT/EFFECT,
+  returns = NONE, returnKind = VOID, inputs = [InputSlot(VEC3,"position", iterable = true)],
+  mana = Const(2.0), preferredAspect = PHYSIS)`. The `iterable` slot maps it over a list of positions
+  (e.g. a `cube` area). Growth ⇒ Physis (mana-economy §2).
+- **SigilRuntime** — one `blockEffects` entry keyed by `GlyphRegistry.EFFECT_BONEMEAL`: if the block
+  is `BonemealableBlock` and a valid target, roll `isBonemealSuccess` → `performBonemeal`, then
+  `level.levelEvent(LevelEvent.PARTICLES_AND_SOUND_PLANT_GROWTH, pos, 15)` for the green particles +
+  sound (data = particle **count**; `0` = silent — see `mc26-api.md`).
+- **Compiler — no change.** Slot 0 is a `VEC3` position; `compileInputs` is generic over `def.inputs`.
+
+Two files, both typed. Contrast the next example, where a new value shape pushes back on the IR.
 
 ## Worked example: "break the block you're looking at"
 
@@ -73,8 +95,8 @@ ray starts at the crosshair, not the feet.
 
 - **GlyphDef** — `id("get_entity_eyes")`, `TECHNICAL`/`VALUE`, `returns = VEC3`,
   `subject = true`, `xi = 0.0`.
-- **Compiler** — one line in `accessor()`: `nid("get_entity_eyes") -> Expr.Property.EYES`
-  (new `Expr.Property` enum case).
+- **Compiler** — one line in `accessor()`: `GlyphRegistry.GET_ENTITY_EYES.id -> Expr.Property.EYES`
+  (new `Expr.Property` enum case; use the typed id, not a `nid("…")` string).
 - **Runtime** — `evalVec3`'s `Read` branch: `Expr.Property.EYES -> e?.eyePosition ?: Vec3.ZERO`.
 - **Metrics** — `accessorGlyph()` maps `EYES -> GlyphRegistry.GET_ENTITY_EYES`.
 
@@ -95,7 +117,7 @@ so it composes with `get_entity_eyes` / `get_entity_view_direction` (or any vec3
   `when`: `constValue`/`describe` (Expr.kt), `evalVec3`/`evalNumber` (runtime), and **all four**
   whens in `SpellMetrics` (depth recurses both children; μ = its `Const(0)` mana; `estimate`
   → null, it's a vec3). Follow the compiler errors.
-- **Compiler** — `nid("get_ray_block") -> rayBlock(node, diag)` in `inferExpr`; `rayBlock`
+- **Compiler** — `GlyphRegistry.GET_RAY_BLOCK.id -> rayBlock(node, diag)` in `inferExpr`; `rayBlock`
   compiles both args as `VEC3`, *both* before bailing so two empty slots badge independently.
 - **Runtime** — `evalVec3`: `level.clip(ClipContext(origin, origin + dir.normalize()*64,
   OUTLINE, NONE, caster))`; a `BLOCK` hit → `hit.blockPos.center`, a miss → `Vec3.ZERO`.

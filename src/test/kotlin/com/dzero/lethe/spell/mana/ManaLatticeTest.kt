@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test
 class ManaLatticeTest {
 
   private val aspects = listOf(Faction.PHTHORA, Faction.PHARMAKON, Faction.DAIMON,
-      Faction.PHYSIS, Faction.TECHNE, Faction.KOSMOS)
+      Faction.PHYSIS, Faction.TECHNE, Faction.MORPHE)
 
   // ── lattice structure (verifies the inline enum forward-references resolved correctly) ──
 
@@ -20,7 +20,7 @@ class ManaLatticeTest {
 
   @Test
   fun aetherAspectsParentToAether() {
-    for (a in listOf(Faction.PHYSIS, Faction.TECHNE, Faction.KOSMOS))
+    for (a in listOf(Faction.PHYSIS, Faction.TECHNE, Faction.MORPHE))
         assertEquals(Faction.AETHER, a.school, "$a should belong to Aether")
   }
 

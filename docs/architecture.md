@@ -34,12 +34,15 @@ the caster (kill-feed attribution) and yields it. The runtime **ENTITY domain wi
 `damage`/`ignite`/`teleport`/`add_entity_velocity` work on any `Entity`. Selectors (`area`,
 `get_raycast_entity`) still resolve living entities only — no behaviour change to existing spells.
 
-`GlyphForm`/`GlyphForms` = the drawn-shape language: a single-stroke path as a hex string of
+`GlyphForm` = the drawn-shape language: a single-stroke path as a hex string of
 16-neighbour moves ordered **radially CCW** (index i = i·22.5°; `0x0`=(+1,0) … `0xf`=(+2,−1);
 inverse = i+8; **y-up**), translation/reverse-tolerant exact `match`. A form must be Euler-traceable
 (`GlyphForm.isDrawable`: figure connected with ≤2 odd-degree vertices — i.e. don't retrace a segment),
-else no single player stroke can match it; `GlyphForms.init` asserts collision-freedom **and**
-drawability for every form at load. `GlyphFormTest` proves match.
+else no single player stroke can match it. **Each form is declared inline on its `GlyphDef`**
+(`form = GlyphForm.parse(…)`, colocated; `null` = formless). `GlyphForms` is now a *derived*
+recognition index — it builds the by-id map from `GlyphRegistry.all()` and still asserts
+collision-freedom **and** drawability for every form at load (`formOf`/`all`/`match` API unchanged).
+`GlyphFormTest` proves match.
 
 ## spell/compiler — typed Expr IR
 
@@ -104,6 +107,18 @@ Constants in `Tuning` are first-pass (invariants in `SpellMetricsTest` + `Throug
 `ManaPool` (transient, lazy tick regen), `Drift` (pure over tree + RandomSource), `Interruption`
 (pure over (frac, rng)), `SpellCaster` (orchestration), `SigilRuntime` (executor + `Expr` evaluator),
 `SpellContext`, `SpellScheduler`.
+
+**Effect-behaviour tables (2026-06 glyph refactor):** `SigilRuntime` dispatches effects through two
+typed maps keyed by `GlyphDef` — `entityEffects` (heal/damage/ignite/teleport/slow/speed/add_velocity)
+and `blockEffects` (break_block/place_water/remove_liquid/explosion/**bonemeal**) — replacing the old
+`when(effect.glyph.id)` string switches; `applyEffect`/`applyBlockEffect` are one-line lookups. Adding
+an effect glyph = its `GlyphDef` (glyph layer) + one table entry (no string id; a typo/rename is a
+compile error). Behaviour can't live on `GlyphDef` itself — the glyph layer is MC-world-free so the
+JUnit suite runs headless. `effect_bonemeal` grows a `BonemealableBlock` at a VEC3 (vanilla
+`isBonemealSuccess` roll → `performBonemeal`) and emits `LevelEvent.PARTICLES_AND_SOUND_PLANT_GROWTH`
+(`data` = particle count, 15). `SigilCompiler` likewise uses typed `GlyphRegistry.X.id`, not `nid("…")`
+strings (the `val_$d` digit family stays computed). Accessors/control-flow remain in the typed `Expr`
+IR by design.
 
 **Delayed execution (timer glyph):** `SigilRuntime.execute` checks root gates once then `runFrom`
 walks `steps` — effects apply inline; a `Delay` with steps after it evaluates `ticks`, parks the
@@ -339,6 +354,28 @@ native sprite dimensions). `PAGE_LEFT`/`PAGE_RIGHT` are NOT separate blits — p
 `.withoutShadow()` on every `Component`; `g.text()` does NOT work in `extractRenderState`.
 `client/ui/TextField` — theme-agnostic single-line field, `bare=true` skips bg fill+outline (used
 for the search box which overlays the page_overlay sprite).
+
+## block — altar multiblock (Stage 0: blocks only)
+
+New top-level package `com.dzero.lethe.block`; design in `docs/altar-structure.md` (free-form,
+requirement-based components, frequency-tuned connections shown as particles/beam). **Only the blocks
+exist so far** — membership flood-fill, frequency tuning, and function are pending subtasks.
+
+- `ModBlocks` — vanilla-registry helper mirroring `ModItems`: registers a `Block` + its `BlockItem`
+  under one path and appends it to `ModCreativeTab.entries`. Blocks (tier I only for now):
+  `altar_core` (`AltarCoreBlock` : `Block`, `EntityBlock` carrying a stateless `AltarCoreBlockEntity`
+  — the flood-fill origin + frequency-tuning target, membership cache lands here later),
+  `chaos_vessel_t1` (storage rod segment, Chaos), `structure_heart` (generic anchor — component role
+  inferred from the adjacent structure). Storage/heart are plain blocks (no BE; counted by the Core's
+  scan later). Storage component shape (design): a rod of vessels, crying-obsidian end-caps, surrounded
+  by non-air, with a `structure_heart` adjacent; decor over it is inert.
+- `ModCreativeTab` — the mod's own tab `lethe`. `entries: MutableList<ItemLike>` is auto-collected by
+  the `register` helpers in both `ModItems` and `ModBlocks` (declaration order); `displayItems`
+  iterates it, so items/blocks are listed **once**, not duplicated.
+- **Datagen** (`client/ModModelProvider` : `FabricModelProvider`, wired in `LetheDataGenerator`):
+  `createTrivialCube` over a `trivialCubes` list emits blockstate + cube_all model + item-model into
+  `src/main/generated` (textures by convention `lethe:block/<name>`, placeholder PNGs in
+  `textures/block/`). A new cube block = one list entry + one PNG, no hand-written JSON.
 
 ## Commands & networking
 
