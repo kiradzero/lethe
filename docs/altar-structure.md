@@ -327,6 +327,24 @@ If ratified, this requires a §3 rewrite and an as-built change: the storage-der
     capped with **crying obsidian** (vanilla), the rod laterally surrounded by full blocks (for now
     just `!= air`), with a `structure_heart` attached to any block adjacent to the rod. Capacity =
     rod length. Tiers/types exist in design but **tier I + Chaos only** is built (`chaos_vessel_t1`).
+    *As-built v1 (`StorageScan`, JUnit-proven):* **straight-only** rods (bends/branches rejected),
+    caps required both ends; the **lateral surround is skipped for now** — re-add when full blocks are
+    a meaningful constraint.
+12. **Membership = core-anchored radius + channel, tier-scaled (supersedes §1 flood-fill & §2.2
+    frame).** There is **no frame block and no flood-fill** — those were the older framing decision 9
+    replaces. A subsystem = the `structure_heart`s tuned to the **same channel id** that lie within the
+    **core's radius**. Core **tier scales three things**: the radius, the **max number of member
+    structures**, and base throughput. There is **no separate connection/capacity budget** — the only
+    membership limit is the tier's max-structure count (a capacity budget was rejected as a third axis;
+    it was only ever needed for transmission lines, which are cut). The two functional axes stay:
+    `capacity = Σ storage`, `throughput = Σ throughput enhancers + core tier`.
+13. **No remote transmission lines.** BEs don't tick in unloaded chunks, so a line to a remote farm
+    can't run unattended without force-loading a corridor (server cost; contradicts the locality/raid
+    stance). Remote power is instead a future **portable mana store** item (charge at the main altar,
+    carry/hopper to a small local altar) — chunk-safe and lootable in transit.
+14. **Channel tuning = item + RMB on the heart.** A tuning item carries a frequency (set by writing
+    `freq N` on it, reusing the spell-on-item infra); held in the off-hand, RMB the `structure_heart`
+    to assign that channel. (Item infra is a later subtask; the heart BE stores the channel now.)
 
 ## 6. Remaining follow-up
 

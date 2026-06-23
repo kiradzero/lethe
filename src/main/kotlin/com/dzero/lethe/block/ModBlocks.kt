@@ -39,10 +39,10 @@ object ModBlocks {
       )
 
   /** Generic anchor — attaches adjacent to a structure rod; component role inferred from it. */
-  val STRUCTURE_HEART: Block =
+  val STRUCTURE_HEART: StructureHeartBlock =
       register(
           "structure_heart",
-          ::Block,
+          ::StructureHeartBlock,
           BlockBehaviour.Properties.of()
               .strength(3.0f, 6.0f)
               .requiresCorrectToolForDrops()
@@ -51,6 +51,10 @@ object ModBlocks {
 
   /** Set in [initialize]; read by [AltarCoreBlockEntity] only at BE construction (post-init). */
   lateinit var ALTAR_CORE_BE: BlockEntityType<AltarCoreBlockEntity>
+    private set
+
+  /** Set in [initialize]; read by [StructureHeartBlockEntity] at BE construction (post-init). */
+  lateinit var STRUCTURE_HEART_BE: BlockEntityType<StructureHeartBlockEntity>
     private set
 
   /** Registers the block plus its [BlockItem] under the same path. */
@@ -80,6 +84,16 @@ object ModBlocks {
             FabricBlockEntityTypeBuilder.create(
                     { pos, state -> AltarCoreBlockEntity(pos, state) },
                     ALTAR_CORE,
+                )
+                .build(),
+        )
+    STRUCTURE_HEART_BE =
+        Registry.register(
+            BuiltInRegistries.BLOCK_ENTITY_TYPE,
+            Identifier.fromNamespaceAndPath(Lethe.MOD_ID, "structure_heart"),
+            FabricBlockEntityTypeBuilder.create(
+                    { pos, state -> StructureHeartBlockEntity(pos, state) },
+                    STRUCTURE_HEART,
                 )
                 .build(),
         )

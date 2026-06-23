@@ -1,11 +1,16 @@
 package com.dzero.lethe.command
 
+import com.dzero.lethe.block.AltarCoreBlockEntity
+import com.dzero.lethe.block.StructureHeartBlockEntity
+import com.dzero.lethe.block.altar.AltarTier
 import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.runtime.MagicResist
 import com.dzero.lethe.spell.runtime.SigilRuntime
 import com.dzero.lethe.spell.runtime.SpellContext
 import kotlin.math.abs
 import net.minecraft.commands.CommandSourceStack
+import net.minecraft.world.phys.BlockHitResult
+import net.minecraft.world.phys.HitResult
 import net.silkmc.silk.commands.LiteralCommandBuilder
 import net.silkmc.silk.core.text.literalText
 
@@ -23,6 +28,7 @@ object DevCommands {
       literal("gambittest") { runs { gambitTest(source) } }
       literal("staggertest") { runs { staggerTest(source) } }
       literal("resisttest") { runs { resistTest(source) } }
+      literal("altar") { runs { altarInspect(source) } }
     }
   }
 
@@ -82,6 +88,52 @@ object DevCommands {
                   "  " +
                       SigilRuntime.gambitProof(SpellContext(player, source.level))
                           .replace("\n", "\n  "))
+        }
+    source.sendSuccess({ msg }, false)
+  }
+
+  // Altar readout: looking at a core prints its aggregated subsystem; looking at a heart prints its
+  // tuned channel + the storage component it anchors. Proves role inference + aggregation in-world
+  // (no caching / tuning item yet).
+  private fun altarInspect(source: CommandSourceStack) {
+    val player = source.player
+    val hit = player?.pick(8.0, 1.0f, false) as? BlockHitResult
+    val be =
+        if (hit?.type == HitResult.Type.BLOCK) source.level.getBlockEntity(hit.blockPos) else null
+    val msg =
+        literalText("") {
+          when {
+            player == null -> {
+              text("Altar") { color = GOLD }
+              newLine()
+              text("  (run as a player)") { color = RED }
+            }
+            be is AltarCoreBlockEntity -> {
+              val t = AltarTier.of(be.tier)
+              val sub = be.subsystem(source.level)
+              text("Altar core") { color = GOLD }
+              newLine()
+              text("  channel ${be.channel}, tier ${be.tier} (radius ${t.radius}, max ${t.maxStructures})")
+              newLine()
+              text("  subsystem: capacity ${sub.capacity}, ${sub.memberCount} structures, throughput ${sub.throughput}/t") {
+                color = GREEN
+              }
+            }
+            be is StructureHeartBlockEntity -> {
+              text("Altar heart") { color = GOLD }
+              newLine()
+              text("  channel = ${be.channel}")
+              newLine()
+              val rod = be.storageComponent(source.level)
+              if (rod == null) text("  storage: none (no valid rod)") { color = RED }
+              else text("  storage: ${rod.axis} rod, capacity ${rod.capacity}") { color = GREEN }
+            }
+            else -> {
+              text("Altar") { color = GOLD }
+              newLine()
+              text("  (look at an altar_core or structure_heart)") { color = RED }
+            }
+          }
         }
     source.sendSuccess({ msg }, false)
   }

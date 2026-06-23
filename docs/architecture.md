@@ -355,20 +355,38 @@ native sprite dimensions). `PAGE_LEFT`/`PAGE_RIGHT` are NOT separate blits — p
 `client/ui/TextField` — theme-agnostic single-line field, `bare=true` skips bg fill+outline (used
 for the search box which overlays the page_overlay sprite).
 
-## block — altar multiblock (Stage 0: blocks only)
+## block — altar multiblock (Stage 1 in progress)
 
 New top-level package `com.dzero.lethe.block`; design in `docs/altar-structure.md` (free-form,
-requirement-based components, frequency-tuned connections shown as particles/beam). **Only the blocks
-exist so far** — membership flood-fill, frequency tuning, and function are pending subtasks.
+requirement-based components; **membership = core-anchored radius + channel id, tier-scaled — NOT a
+frame/flood-fill**, see decision 12). **Built so far:** the blocks + the storage-component scanner
+(subtask 1) + the heart BE with channel + role inference (subtask 2) + core subsystem aggregation
+(subtask 3). **Pending:** casting tablets (caster entity), tier-upgrade ritual, visuals, tuning item.
 
 - `ModBlocks` — vanilla-registry helper mirroring `ModItems`: registers a `Block` + its `BlockItem`
   under one path and appends it to `ModCreativeTab.entries`. Blocks (tier I only for now):
   `altar_core` (`AltarCoreBlock` : `Block`, `EntityBlock` carrying a stateless `AltarCoreBlockEntity`
-  — the flood-fill origin + frequency-tuning target, membership cache lands here later),
-  `chaos_vessel_t1` (storage rod segment, Chaos), `structure_heart` (generic anchor — component role
-  inferred from the adjacent structure). Storage/heart are plain blocks (no BE; counted by the Core's
-  scan later). Storage component shape (design): a rod of vessels, crying-obsidian end-caps, surrounded
-  by non-air, with a `structure_heart` adjacent; decor over it is inert.
+  — the subsystem anchor, role/aggregation land here later), `chaos_vessel_t1` (storage rod segment,
+  Chaos), `structure_heart` (`StructureHeartBlock` : `Block`, `EntityBlock`). Two BE types are
+  registered in `initialize()`: `ALTAR_CORE_BE`, `STRUCTURE_HEART_BE`.
+- `block/altar/StorageScan` — **registry-free, JUnit-proven** (`StorageScanTest`, 9 cases) pure scan:
+  `scan(heart, (BlockPos)->BlockMark) -> Rod(axis, cells, capacity=length)`. v1 = **straight-only** rods
+  (bends/branches → null), crying-obsidian cap required both ends, **lateral surround skipped**.
+- `block/altar/AltarWorld` — the world-side bridge keeping `StorageScan` headless: `markAt(level,pos)`
+  maps `BlockState` → `BlockMark` (`chaos_vessel_t1`→VESSEL, `CRYING_OBSIDIAN`→CAP, else OTHER);
+  `scanStorage(level, heart)` runs the scan over the live world.
+- `StructureHeartBlockEntity` — holds `channel: Int` (persisted via `saveAdditional`/`loadAdditional`,
+  the tuning target); `storageComponent(level)` infers its role by delegating to `AltarWorld.scanStorage`
+  (decision 10). Decor built over the heart stays inert.
+- `block/altar/AltarTier` — per-tier caps (`radius`/`maxStructures`/`baseThroughput`); tier-I-only
+  placeholder table. Tier is earned via a surrounding-blocks ritual (future), stored on the core.
+- `block/altar/AltarAggregate` — **pure, JUnit-proven** (`AltarAggregateTest`, 4 cases): from a core's
+  channel + in-range `HeartInfo`s, keeps same-channel members, drops the farthest past `maxStructures`
+  (closest-first), sums capacity → `Subsystem(channel, capacity, memberCount, throughput=tier base)`.
+- `AltarCoreBlockEntity` — now holds `channel`/`tier` (persisted); `subsystem(level)` scans the cube
+  within `tier.radius` for member hearts and runs `AltarAggregate`. On-demand (no cache yet).
+- Debug: `/lethe altar` (`DevCommands.altarInspect`) branches — a **core** prints its channel/tier/
+  radius + aggregated capacity/members/throughput; a **heart** prints its channel + scanned capacity/axis.
 - `ModCreativeTab` — the mod's own tab `lethe`. `entries: MutableList<ItemLike>` is auto-collected by
   the `register` helpers in both `ModItems` and `ModBlocks` (declaration order); `displayItems`
   iterates it, so items/blocks are listed **once**, not duplicated.
