@@ -1,6 +1,5 @@
 package com.dzero.lethe.spell.runtime
 
-import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.metrics.SpellMetrics
 
@@ -31,7 +30,7 @@ object SpellCaster {
 
   fun cast(sigil: CompiledSigil, ctx: SpellContext): Report {
     val metrics = SpellMetrics.compute(sigil)
-    val maxMana = ctx.caster.getAttributeValue(ModAttributes.MANA_MAX)
+    val maxMana = ctx.source.manaMax
     val tick = ctx.level.server.tickCount
 
     // Run on a context carrying the spell's gambit bindings — completion/feedback must key off THIS
@@ -68,9 +67,9 @@ object SpellCaster {
           metrics = metrics,
           runtime = runtime,
           manaSpent = ctx.meter.total,
-          manaLeft = ManaPool.current(ctx.caster, maxMana, tick),
+          manaLeft = ctx.source.currentMana(tick),
           peakRate = ctx.meter.peakRate,
-          manaCap = ctx.caster.getAttributeValue(ModAttributes.MANA_RATE),
+          manaCap = ctx.source.manaRate,
           peakPressure = ctx.meter.peakPressure,
           blood = ctx.meter.blood,
           strains = ctx.meter.strains,

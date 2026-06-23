@@ -1,7 +1,6 @@
 package com.dzero.lethe.spell.runtime
 
 import com.dzero.lethe.config.ModConfig
-import com.dzero.lethe.spell.attribute.ModAttributes
 import com.dzero.lethe.spell.compiler.BindingId
 import com.dzero.lethe.spell.compiler.CompiledEffect
 import com.dzero.lethe.spell.compiler.CompiledSigil
@@ -34,6 +33,7 @@ import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
+import net.minecraft.world.phys.shapes.CollisionContext
 import kotlin.math.abs
 
 // Effect behaviour, one lambda per glyph, split by target shape (entity vs world position). The
@@ -76,7 +76,7 @@ object SigilRuntime {
     val c = ctx
     // Baseline for the interruption accumulator: damage taken from now on (e.g. during a timer delay)
     // is captured by the first parked sample.
-    c.interrupt.lastHealth = c.caster.health
+    c.interrupt.lastHealth = c.source.entity?.health ?: Float.NaN
     return runFrom(sigil, 0, c)
   }
 
@@ -148,7 +148,7 @@ object SigilRuntime {
               fireTick(tick, 1L, ctx)
               tick.clear()
               fireTick(listOf(TickUnit(0.0, listOf(elements[0]))), period, ctx)
-              if (!ctx.caster.isDeadOrDying)
+              if (ctx.source.alive)
                   scheduleStaggerTail(sigil, i + 1, elements, 1, period, ctx)
               return CastResult.Cast
             }
@@ -188,7 +188,7 @@ object SigilRuntime {
         TickUnit(
             fc,
             evalEntities(effect.target, ctx).map { e ->
-              val resist = MagicResist.entity(e, ctx.caster)
+              val resist = MagicResist.entity(e, ctx.source.entity)
               TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
                 applyEffect(Drift.scaleEffect(effect, f), e, ctx)
               }
@@ -248,7 +248,7 @@ object SigilRuntime {
       plan += fcDrained to hits
     }
 
-    val cap = ctx.caster.getAttributeValue(ModAttributes.MANA_RATE)
+    val cap = ctx.source.manaRate
     val perTick = throughput / span.coerceAtLeast(1L)
     val m = ctx.meter
     if (perTick > m.peakRate) m.peakRate = perTick
@@ -257,22 +257,23 @@ object SigilRuntime {
 
     // One drift roll for the whole tick; the (cost-neutral) factor bends every effect this tick.
     val factor =
-        if (ctx.caster.random.nextDouble() < SpellMetrics.driftChance(pressure)) {
+        if (ctx.source.random.nextDouble() < SpellMetrics.driftChance(pressure)) {
           m.drifts++
-          Drift.factor(SpellMetrics.driftSeverity(pressure), ctx.caster.random)
+          Drift.factor(SpellMetrics.driftSeverity(pressure), ctx.source.random)
         } else 1.0
 
-    // Escalating status-effect consequences (no instant kill) from the same curve.
+    // Escalating status-effect consequences (no instant kill) from the same curve. A tablet has no
+    // entity to debuff — its overload penalties are an altar-level concern (a later subtask).
     if (perTick > cap) {
       m.strains++
-      OverdrawDebuff.apply(ctx.caster, perTick - cap)
+      ctx.source.entity?.let { OverdrawDebuff.apply(it, perTick - cap) }
     }
 
     for ((functionalCost, hits) in plan) {
-      if (ctx.caster.isDeadOrDying) return
+      if (!ctx.source.alive) return
       if (!chargeMetered(functionalCost, ctx)) return
       for ((cost, apply) in hits) {
-        if (ctx.caster.isDeadOrDying) return
+        if (!ctx.source.alive) return
         if (!chargeMetered(cost, ctx)) return
         try {
           apply(factor)
@@ -289,8 +290,7 @@ object SigilRuntime {
     // A non-finite magnitude (e.g. pow producing NaN/∞) must never reach the pool — NaN slips past
     // `<= 0.0` and would poison the mana reserve / HP irrecoverably. Waive it.
     if (!amount.isFinite() || amount <= 0.0) return true
-    val max = ctx.caster.getAttributeValue(ModAttributes.MANA_MAX)
-    val r = ManaPool.charge(ctx.caster, amount, max, ctx.level.server.tickCount)
+    val r = ctx.source.charge(amount, ctx.level.server.tickCount)
     ctx.meter.blood += r.bloodPaid
     if (r.lethal) return false
     ctx.meter.total += amount
@@ -337,7 +337,7 @@ object SigilRuntime {
         val t = effect.target.type
         if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY)
             evalEntities(effect.target, ctx).map { entity ->
-              val resist = MagicResist.entity(entity, ctx.caster)
+              val resist = MagicResist.entity(entity, ctx.source.entity)
               TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
                 applyEffect(Drift.scaleEffect(effect, f), entity, ctx)
               }
@@ -375,7 +375,7 @@ object SigilRuntime {
         if (r.kind == Interruption.Kind.TERMINATE) return@schedule // stop the spread, drop the rest
         if (r.kind == Interruption.Kind.DEBUFF) applyInterruptDebuff(ctx)
         fireTick(listOf(TickUnit(0.0, listOf(elements[idx]))), period, ctx)
-        if (ctx.caster.isDeadOrDying) return@schedule // a lethal blood cost ended the cast
+        if (!ctx.source.alive) return@schedule // a lethal blood cost ended the cast
         if (idx + 1 < elements.size)
             scheduleStaggerTail(sigil, resumeAt, elements, idx + 1, period, ctx)
         else resumeAfterPark(sigil, resumeAt, ctx, period)
@@ -413,30 +413,32 @@ object SigilRuntime {
   // span decays the pressure toward 0, proportional to [elapsedTicks]. The pressure is both the chance
   // the cast is interrupted now and the severity selector. Echoed to the debug HUD.
   private fun rollInterruption(ctx: SpellContext, elapsedTicks: Long): Interruption.Result {
+    // No entity (a tablet) → nothing can be damaged mid-cast, so there is no interruption pressure.
+    val caster = ctx.source.entity ?: return Interruption.Result(Interruption.Kind.NONE, 1.0)
     val s = ctx.interrupt
-    val cur = ctx.caster.health
-    val maxH = ctx.caster.maxHealth.toDouble()
+    val cur = caster.health
+    val maxH = caster.maxHealth.toDouble()
     val dropped = if (s.lastHealth.isNaN()) 0f else (s.lastHealth - cur).coerceAtLeast(0f)
     s.lastHealth = cur
     s.pressure =
         if (dropped > 0f && maxH > 0.0) (s.pressure + dropped / maxH).coerceAtMost(1.0)
         else (s.pressure - PRESSURE_DECAY_PER_TICK * elapsedTicks).coerceAtLeast(0.0)
-    val r = Interruption.roll(s.pressure, ctx.caster.random)
+    val r = Interruption.roll(s.pressure, ctx.source.random)
     debugInterruption(ctx, s.pressure, r)
     return r
   }
 
   // A mid-cast hit weakens the caster — WEAKNESS only, distinct from SEVERE drift's weakness+nausea
-  // (SpellCaster), so the two feedbacks read apart.
+  // (SpellCaster), so the two feedbacks read apart. No-op without an entity (a tablet).
   private fun applyInterruptDebuff(ctx: SpellContext) {
-    ctx.caster.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 100, 0))
+    ctx.source.entity?.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 100, 0))
   }
 
   // Debug (ModConfig.interruptionDebug): echo the roll to the casting player on every parked resume,
   // so the otherwise-silent interruption path is observable in-game. Removed/flagged off for release.
   private fun debugInterruption(ctx: SpellContext, pressure: Double, r: Interruption.Result) {
     if (!ModConfig.interruptionDebug) return
-    val player = ctx.caster as? ServerPlayer ?: return
+    val player = ctx.source.entity as? ServerPlayer ?: return
     player.sendSystemMessage(
         Component.literal("[interrupt] pressure=%.0f%%  -> %s".format(pressure * 100.0, r.kind))
     )
@@ -466,15 +468,16 @@ object SigilRuntime {
         is Expr.SummonArrow -> listOfNotNull(spawnArrow(expr, ctx))
         is Expr.Targets ->
             when (expr.kind) {
-              Expr.TargetKind.SELF -> listOf(ctx.caster)
+              // SELF needs an entity; a tablet has none → no self target.
+              Expr.TargetKind.SELF -> ctx.source.entity?.let { listOf(it) } ?: emptyList()
               Expr.TargetKind.AREA -> {
                 val r = (expr.radius?.let { evalNumber(it, ctx) } ?: 0.0).coerceIn(1.0, 32.0)
-                val pos = expr.center?.let { evalVec3(it, ctx) } ?: ctx.caster.position()
+                val pos = expr.center?.let { evalVec3(it, ctx) } ?: ctx.source.position
                 ctx.level.getEntitiesOfClass(
                     LivingEntity::class.java,
                     AABB(pos.x - r, pos.y - r, pos.z - r, pos.x + r, pos.y + r, pos.z + r),
                 ) {
-                  it !== ctx.caster
+                  it !== ctx.source.entity
                 }
               }
             }
@@ -490,12 +493,15 @@ object SigilRuntime {
   // Ray-casts from origin along direction and returns the first living entity hit. The ray is clipped
   // at the first solid block (rayHit), so you can't target an entity through a wall.
   private fun rayEntity(origin: Expr, direction: Expr, ctx: SpellContext): LivingEntity? {
+    // getEntityHitResult needs a shooter entity (exclusion + canHitEntity). A tablet has none;
+    // entity-less ray-entity targeting is deferred to tablet support (4b).
+    val shooter = ctx.source.entity ?: return null
     val from = evalVec3(origin, ctx)
     val end = rayHit(origin, direction, ctx).location // block hit, or the ray end on a miss
     val box = AABB(from, end).inflate(1.0)
     val hit =
-        ProjectileUtil.getEntityHitResult(ctx.level, ctx.caster, from, end, box, {
-          it !== ctx.caster && it is LivingEntity
+        ProjectileUtil.getEntityHitResult(ctx.level, shooter, from, end, box, {
+          it !== shooter && it is LivingEntity
         }, 0.0f)
     return hit?.entity as? LivingEntity
   }
@@ -512,7 +518,7 @@ object SigilRuntime {
     val arrow = Arrow(EntityType.ARROW, ctx.level)
     arrow.setPos(pos.x, pos.y, pos.z)
     arrow.setNoGravity(expr.noGravity)
-    arrow.setOwner(ctx.caster)
+    arrow.setOwner(ctx.source.entity)
     ctx.level.addFreshEntity(arrow)
     return arrow
   }
@@ -612,7 +618,7 @@ object SigilRuntime {
           // 512 = vanilla's destroyBlock recursion limit.
           GlyphRegistry.EFFECT_BREAK_BLOCK to
               { _, pos, ctx ->
-                ctx.level.destroyBlock(BlockPos.containing(pos), true, ctx.caster, 512)
+                ctx.level.destroyBlock(BlockPos.containing(pos), true, ctx.source.entity, 512)
               },
           GlyphRegistry.EFFECT_PLACE_WATER to
               { _, pos, ctx ->
@@ -634,7 +640,7 @@ object SigilRuntime {
                 val interaction =
                     if (ModConfig.explosionGriefing) Level.ExplosionInteraction.TNT
                     else Level.ExplosionInteraction.NONE
-                ctx.level.explode(ctx.caster, pos.x, pos.y, pos.z, power, false, interaction)
+                ctx.level.explode(ctx.source.entity, pos.x, pos.y, pos.z, power, false, interaction)
               },
           // Bone meal: same path the vanilla item takes — only bonemealable blocks respond, and the
           // growth still rolls its per-block success chance (no forced 100% grow).
@@ -810,8 +816,11 @@ object SigilRuntime {
   private fun rayHit(origin: Expr, direction: Expr, ctx: SpellContext): BlockHitResult {
     val from = evalVec3(origin, ctx)
     val to = from.add(evalVec3(direction, ctx).normalize().scale(RAY_BLOCK_REACH))
+    // The Entity-taking ClipContext ctor just wraps CollisionContext.of(entity); pass that directly so
+    // a tablet (no entity) falls back to an empty collision context.
+    val collision = ctx.source.entity?.let { CollisionContext.of(it) } ?: CollisionContext.empty()
     return ctx.level.clip(
-        ClipContext(from, to, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, ctx.caster))
+        ClipContext(from, to, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, collision))
   }
 
   // An accessor's subject is any ENTITY expr; we read the first entity it yields (null if empty).
@@ -855,14 +864,15 @@ object SigilRuntime {
     val g = Expr.Gambit(id, ValueType.NUMBER)
     val c = ctx.copy(bindings = mapOf(id to healthBinding))
 
-    val before = c.caster.health
+    val caster = c.source.entity ?: return "[gambit] needs an entity caster (run as a player)"
+    val before = caster.health
     val mutated = (before - 2f).coerceAtLeast(1f)
 
     val read1 = evalNumber(g, c)
-    c.caster.health = mutated
+    caster.health = mutated
     val read2 = evalNumber(g, c) // cached snapshot — must still equal `before`, not `mutated`
     val directNow = evalNumber(healthBinding, c) // no gambit — re-reads live state -> `mutated`
-    c.caster.health = before // restore
+    caster.health = before // restore
 
     val memoOk = read1 == read2
     val snapshotOk = read1.toFloat() == before && directNow.toFloat() == mutated

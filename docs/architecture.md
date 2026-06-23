@@ -108,6 +108,15 @@ Constants in `Tuning` are first-pass (invariants in `SpellMetricsTest` + `Throug
 (pure over (frac, rng)), `SpellCaster` (orchestration), `SigilRuntime` (executor + `Expr` evaluator),
 `SpellContext`, `SpellScheduler`.
 
+**`CastSource` (the caster seam, 2026-06):** the runtime no longer hard-binds to a `LivingEntity`.
+`SpellContext.source: CastSource` exposes `level`/`position`/`random`/`alive`/`entity?`/`manaMax`/
+`manaRate`/`charge`/`currentMana` (`ctx.level` is now `source.level`). `EntityCastSource` wraps a
+player/mob (caps from `MANA_MAX`/`MANA_RATE`, mana via `ManaPool`, blood from HP) — behaviour
+identical to before. Entity-shaped ops degrade when `entity == null`: SELF → empty, AREA center →
+`source.position`, projectile/explosion/break owner → null, `MagicResist.entity(caster?)` self-rung
+off, interruption/WEAKNESS/overdraw-debuff skipped, ray-entity targeting returns null. This is the seam
+a casting tablet plugs into (a `TabletCastSource` drawing the altar pool, no blood — subtask 4b).
+
 **Effect-behaviour tables (2026-06 glyph refactor):** `SigilRuntime` dispatches effects through two
 typed maps keyed by `GlyphDef` — `entityEffects` (heal/damage/ignite/teleport/slow/speed/add_velocity)
 and `blockEffects` (break_block/place_water/remove_liquid/explosion/**bonemeal**) — replacing the old

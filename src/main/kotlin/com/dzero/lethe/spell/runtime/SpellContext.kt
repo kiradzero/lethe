@@ -3,7 +3,6 @@ package com.dzero.lethe.spell.runtime
 import com.dzero.lethe.spell.compiler.BindingId
 import com.dzero.lethe.spell.compiler.Expr
 import net.minecraft.server.level.ServerLevel
-import net.minecraft.world.entity.LivingEntity
 
 // Whole-cast ceiling on total generated list elements (cube positions). 25³ — a safety bound on the
 // server-trusted IR (it runs the full IR it is given), not a balance lever; mana/budget keep real
@@ -11,8 +10,7 @@ import net.minecraft.world.entity.LivingEntity
 const val MAX_LIST_ELEMENTS = 25 * 25 * 25
 
 data class SpellContext(
-    val caster: LivingEntity,
-    val level: ServerLevel,
+    val source: CastSource,
     // Gambit value-reuse: [bindings] are the cast's shared sub-expressions; [cache] memoizes each
     // binding's value. The cache lives on the context so it survives `timer` delays for free —
     // SpellScheduler captures the context, so a parked segment reuses the pre-delay snapshot.
@@ -37,7 +35,11 @@ data class SpellContext(
     // bindings-context the cast actually runs on.
     var feedback: ((String) -> Unit)? = null,
     var onComplete: ((SpellContext) -> Unit)? = null,
-)
+) {
+  /** The server level the cast runs in — always the source's level. */
+  val level: ServerLevel
+    get() = source.level
+}
 
 // total = cumulative mana charged across the whole cast (never reset) — reported as manaSpent.
 // peakRate = the highest per-tick μ/tick throughput seen across the cast; peakPressure = that rate over

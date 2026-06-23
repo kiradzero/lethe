@@ -57,7 +57,9 @@ object SpellScheduler {
   // Abort-on-interruption: a parked segment is dropped if the caster died, despawned, or left the
   // dimension the spell was cast in (mana was already spent up front).
   private fun casterValid(ctx: SpellContext): Boolean {
-    val c = ctx.caster
-    return c.isAlive && c.level() === ctx.level
+    // No entity (a tablet): validity is the source's own liveness — there is nothing to despawn or
+    // change dimension. With an entity, keep the original "alive and still in this dimension" check.
+    val e = ctx.source.entity ?: return ctx.source.alive
+    return e.isAlive && e.level() === ctx.level
   }
 }

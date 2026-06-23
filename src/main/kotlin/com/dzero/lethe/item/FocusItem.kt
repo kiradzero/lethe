@@ -6,6 +6,7 @@ import com.dzero.lethe.spell.glyph.GlyphRegistry
 import com.dzero.lethe.spell.glyph.GlyphType
 import com.dzero.lethe.spell.ir.Activation
 import com.dzero.lethe.spell.lexicon.Lexicon
+import com.dzero.lethe.spell.runtime.EntityCastSource
 import com.dzero.lethe.spell.runtime.SpellCaster
 import com.dzero.lethe.spell.runtime.SpellContext
 import java.util.function.Consumer
@@ -55,7 +56,7 @@ class FocusItem(properties: Properties) : Item(properties) {
     }
 
     val ctx =
-        SpellContext(player, level).apply {
+        SpellContext(EntityCastSource(player, level)).apply {
           feedback = { msg -> player.sendSystemMessage(Component.literal(msg)) }
         }
     SpellCaster.cast(compiled, ctx)

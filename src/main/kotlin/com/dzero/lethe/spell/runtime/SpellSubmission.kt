@@ -88,7 +88,7 @@ object SpellSubmission {
     // finishes (immediately for a synchronous cast, later for a delayed/staggered one). The SubmitResult
     // only carries success — so .feedback() returns no message for a Cast.
     val ctx =
-        SpellContext(player, level).apply {
+        SpellContext(EntityCastSource(player, level)).apply {
           feedback = { msg -> player.sendSystemMessage(Component.literal(msg)) }
         }
     return SubmitResult.Cast(SpellCaster.cast(compiled.sigil, ctx))

@@ -33,9 +33,10 @@ object MagicResist {
 
   fun fromHardness(hardness: Double): Double = maxOf(BLOCK_FLOOR, hardness * BLOCK_K)
 
-  fun entity(target: Entity, caster: LivingEntity): Double =
+  // [caster] is nullable: a tablet has no entity, so nothing is its "self" (the self rung never applies).
+  fun entity(target: Entity, caster: LivingEntity?): Double =
       when {
-        target === caster -> SELF_RESIST
+        caster != null && target === caster -> SELF_RESIST
         target is Player -> target.getAttributeValue(ModAttributes.MAGIC_RESIST)
         target is LivingEntity -> fromMaxHealth(target.maxHealth.toDouble())
         else -> 1.0 // a non-living entity (e.g. a summoned projectile) has no magic resistance

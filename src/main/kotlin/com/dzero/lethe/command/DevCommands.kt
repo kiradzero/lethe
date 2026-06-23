@@ -4,6 +4,7 @@ import com.dzero.lethe.block.AltarCoreBlockEntity
 import com.dzero.lethe.block.StructureHeartBlockEntity
 import com.dzero.lethe.block.altar.AltarTier
 import com.dzero.lethe.spell.attribute.ModAttributes
+import com.dzero.lethe.spell.runtime.EntityCastSource
 import com.dzero.lethe.spell.runtime.MagicResist
 import com.dzero.lethe.spell.runtime.SigilRuntime
 import com.dzero.lethe.spell.runtime.SpellContext
@@ -68,7 +69,7 @@ object DevCommands {
           else
               text(
                   "  " +
-                      SigilRuntime.staggerProof(SpellContext(player, source.level))
+                      SigilRuntime.staggerProof(SpellContext(EntityCastSource(player, source.level)))
                           .replace("\n", "\n  "))
         }
     source.sendSuccess({ msg }, false)
@@ -86,7 +87,7 @@ object DevCommands {
           else
               text(
                   "  " +
-                      SigilRuntime.gambitProof(SpellContext(player, source.level))
+                      SigilRuntime.gambitProof(SpellContext(EntityCastSource(player, source.level)))
                           .replace("\n", "\n  "))
         }
     source.sendSuccess({ msg }, false)
