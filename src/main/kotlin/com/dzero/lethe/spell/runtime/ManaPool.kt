@@ -32,8 +32,16 @@ object ManaPool {
 
   // Outcome of a metered charge. [manaPaid] came from the reserve, [bloodPaid] from HP (at
   // MANA_PER_HP). [lethal] means the charge needed more HP than the caster had: the caster is killed
-  // and the charge is NOT applied — the effect that requested it must not fire.
-  data class Charged(val manaPaid: Double, val bloodPaid: Double, val lethal: Boolean)
+  // and the charge is NOT applied — the effect that requested it must not fire. [stalled] is the
+  // non-lethal equivalent for a source with no blood to fall back on (a casting tablet): the reserve
+  // couldn't cover the charge, nothing was paid, and the effect must not fire — but the source lives
+  // on and retries later. The entity path here never stalls (it pays blood); only TabletCastSource does.
+  data class Charged(
+      val manaPaid: Double,
+      val bloodPaid: Double,
+      val lethal: Boolean,
+      val stalled: Boolean = false,
+  )
 
   // Charges [amount] μ: drains the reserve first, then pays any shortfall in HP (blood magic). HP is
   // reduced via setHealth — NOT hurt — so several charges in one tick don't get eaten by invulnerability

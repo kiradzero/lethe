@@ -38,6 +38,13 @@ object Drift {
                   is Step.Record -> step
                   is Step.Stagger -> step.copy(body = scaleEffect(step.body, factor))
                   is Step.Effect -> Step.Effect(scaleEffect(step.effect, factor))
+                  is Step.ForEach ->
+                      step.copy(
+                          body =
+                              step.body.map { b ->
+                                if (b is Step.Effect) Step.Effect(scaleEffect(b.effect, factor))
+                                else b
+                              })
                 }
               }
       )

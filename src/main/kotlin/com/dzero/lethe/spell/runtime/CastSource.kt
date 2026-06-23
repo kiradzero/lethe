@@ -19,6 +19,11 @@ import net.minecraft.world.phys.Vec3
 interface CastSource {
   val level: ServerLevel
   val position: Vec3
+
+  /** The source's facing as a unit vector — an entity's look angle, or a tablet's block orientation.
+   *  Lets self-anchored position/aim reads (get_entity_feet/eyes/view_direction on SELF) resolve for a
+   *  tablet, which has the position + orientation a `self` spell needs even without an entity. */
+  val viewDirection: Vec3
   val random: RandomSource
 
   /** Whether the source may still act; a cast aborts when this goes false (e.g. a lethal blood cost). */
@@ -49,6 +54,9 @@ class EntityCastSource(private val caster: LivingEntity, override val level: Ser
     CastSource {
   override val position: Vec3
     get() = caster.position()
+
+  override val viewDirection: Vec3
+    get() = caster.lookAngle
 
   override val random: RandomSource
     get() = caster.random

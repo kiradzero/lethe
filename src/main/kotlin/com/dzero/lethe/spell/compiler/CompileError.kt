@@ -113,4 +113,22 @@ sealed class CompileError {
     override fun toString() =
         "stagger only wraps an effect's list-capable argument (its target/position slot)"
   }
+
+  object ForEachNeedsList : CompileError() {
+    override fun toString() = "for_each needs exactly one list to iterate (e.g. an `area`)"
+  }
+
+  object ForEachNeedsEffect : CompileError() {
+    override fun toString() = "for_each needs at least one effect in its body"
+  }
+
+  object ForEachBodyTimeSpread : CompileError() {
+    override fun toString() =
+        "for_each body is effects only for now — no timer/stagger/nested for_each inside the loop"
+  }
+
+  object GambitReferencesEach : CompileError() {
+    override fun toString() =
+        "a reused value (gambit) can't read `each` — put the shared per-element value inside the for_each body"
+  }
 }

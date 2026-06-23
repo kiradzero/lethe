@@ -3,6 +3,7 @@ package com.dzero.lethe.spell.runtime
 import com.dzero.lethe.spell.compiler.BindingId
 import com.dzero.lethe.spell.compiler.Expr
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.entity.Entity
 
 // Whole-cast ceiling on total generated list elements (cube positions). 25³ — a safety bound on the
 // server-trusted IR (it runs the full IR it is given), not a balance lever; mana/budget keep real
@@ -16,6 +17,13 @@ data class SpellContext(
     // SpellScheduler captures the context, so a parked segment reuses the pre-delay snapshot.
     val bindings: Map<BindingId, Expr> = emptyMap(),
     val cache: MutableMap<BindingId, Any> = mutableMapOf(),
+    // Loop-local gambit reuse (for_each): [loopLocal] are the bindings that read `each` (from
+    // CompiledSigil.loopLocal); [loopCache] memoizes them per iteration. SigilRuntime hands each
+    // for_each element its own copy() with a FRESH loopCache (currentTarget bound to that element), so
+    // an `each`-dependent value is computed once per element, not once per cast like [cache]. Empty for
+    // a cast with no for_each. See docs/for-each.md §5.
+    val loopLocal: Set<BindingId> = emptySet(),
+    val loopCache: MutableMap<BindingId, Any> = mutableMapOf(),
     // Remaining list elements this cast may still generate, shared across every effect and delayed
     // segment (a 1-element array so copy() keeps the same holder, like [cache]).
     val listBudget: IntArray = intArrayOf(MAX_LIST_ELEMENTS),
@@ -35,6 +43,11 @@ data class SpellContext(
     // bindings-context the cast actually runs on.
     var feedback: ((String) -> Unit)? = null,
     var onComplete: ((SpellContext) -> Unit)? = null,
+    // The entity an effect is currently acting on, bound per-target by SigilRuntime.planEffect right
+    // before each target's cost/apply runs, and read by the `each` selector (Expr.TargetKind.EACH). It
+    // lets a per-target value arg reference the iterated entity (e.g. get_entity_velocity(each)). Null
+    // outside an effect's per-target evaluation.
+    var currentTarget: Entity? = null,
 ) {
   /** The server level the cast runs in — always the source's level. */
   val level: ServerLevel

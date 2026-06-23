@@ -144,7 +144,10 @@ sealed class Expr {
   /**
    * An entity selector — the target an effect acts on. `self` is a single [ValueType.ENTITY]
    * (0..1, also usable as an accessor subject); `area` is a [ValueType.LIST_ENTITY] (the entities
-   * within [radius]), consumed by an effect's iterable target slot.
+   * within [radius]), consumed by an effect's iterable target slot. `each` is the single
+   * [ValueType.ENTITY] currently being acted on while an effect iterates its target set — only
+   * meaningful inside that effect's value args (a `get_entity_*(each)` reads the iterated entity); it
+   * resolves to nothing outside iteration.
    */
   data class Targets(val kind: TargetKind, val radius: Expr? = null, val center: Expr? = null) :
       Expr() {
@@ -152,12 +155,14 @@ sealed class Expr {
       get() =
           when (kind) {
             TargetKind.SELF -> ValueType.ENTITY
+            TargetKind.EACH -> ValueType.ENTITY
             TargetKind.AREA -> ValueType.LIST_ENTITY
           }
   }
 
   enum class TargetKind {
     SELF,
+    EACH,
     AREA,
   }
 

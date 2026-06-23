@@ -13,7 +13,13 @@ import net.minecraft.client.data.models.ItemModelGenerators
  */
 class ModModelProvider(output: FabricPackOutput) : FabricModelProvider(output) {
 
-  private val trivialCubes = listOf(ModBlocks.ALTAR_CORE, ModBlocks.STRUCTURE_HEART, ModBlocks.CHAOS_VESSEL_T1)
+  private val trivialCubes =
+      listOf(
+          ModBlocks.ALTAR_CORE,
+          ModBlocks.STRUCTURE_HEART,
+          ModBlocks.CHAOS_VESSEL_T1,
+          ModBlocks.CASTING_TABLET,
+      )
 
   override fun generateBlockStateModels(generators: BlockModelGenerators) {
     trivialCubes.forEach(generators::createTrivialCube)

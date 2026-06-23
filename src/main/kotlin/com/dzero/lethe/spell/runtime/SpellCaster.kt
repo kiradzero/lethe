@@ -36,7 +36,9 @@ object SpellCaster {
     // Run on a context carrying the spell's gambit bindings — completion/feedback must key off THIS
     // object, since it (not the caller's) is what schedules parked segments. copy() shares the meter and
     // the feedback sink by reference; SigilRuntime.execute no longer re-copies.
-    val rc = if (sigil.bindings.isEmpty()) ctx else ctx.copy(bindings = sigil.bindings)
+    val rc =
+        if (sigil.bindings.isEmpty()) ctx
+        else ctx.copy(bindings = sigil.bindings, loopLocal = sigil.loopLocal)
 
     var outcome: SigilRuntime.CastResult = SigilRuntime.CastResult.Cast
 

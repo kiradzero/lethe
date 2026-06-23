@@ -173,6 +173,7 @@ object SpellMetrics {
         is Expr.Targets ->
             when (e.kind) {
               Expr.TargetKind.SELF -> GlyphRegistry.SELF.mana.eval(null)
+              Expr.TargetKind.EACH -> GlyphRegistry.EACH.mana.eval(null)
               Expr.TargetKind.AREA ->
                   GlyphRegistry.AREA.mana.eval(e.radius?.let { estimate(it) } ?: Tuning.NOMINAL_RADIUS)
             }

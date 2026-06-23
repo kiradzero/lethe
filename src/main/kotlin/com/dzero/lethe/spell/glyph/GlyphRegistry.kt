@@ -36,6 +36,20 @@ object GlyphRegistry {
               description = "The caster",
           )
       )
+  // The single entity an effect is currently acting on, as it iterates its target set. Use it as the
+  // entity arg to a get_entity_* glyph to read that exact target (e.g. push each entity opposite its
+  // own velocity). Outside an effect's per-target evaluation it resolves to nothing.
+  val EACH =
+      register(
+          GlyphDef(
+              id = id("each"),
+              form = GlyphForm.parse("ae26cca4400cc6"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.VALUE,
+              returns = ValueType.ENTITY,
+              description = "The entity this effect is currently affecting",
+          )
+      )
   val AREA =
       register(
           GlyphDef(
@@ -366,6 +380,23 @@ object GlyphRegistry {
                       InputSlot(ValueType.NUMBER, "period"),
                   ),
               description = "Spreads an effect over its list, one element per period of ticks",
+          )
+      )
+
+  // Explicit iteration: runs its body of effects once per element of a list (`area`), with `each`
+  // bound to the current element. Text/editor form `(for_each <list> <effect>…)`: the one value child
+  // is the list, the effect children are the body. An inner-ring step (role EFFECT, drag-reorderable);
+  // TECHNICAL/free — the body's own effects carry the mana. See docs/for-each.md.
+  val FOR_EACH =
+      register(
+          GlyphDef(
+              id = id("for_each"),
+              form = GlyphForm.parse("026ae"),
+              type = GlyphType.TECHNICAL,
+              role = GlyphRole.EFFECT,
+              returns = ValueType.NONE,
+              inputs = listOf(InputSlot(ValueType.LIST_ENTITY, "targets")),
+              description = "Runs its body once per entity in a list, binding `each` to the element",
           )
       )
 

@@ -1,6 +1,7 @@
 package com.dzero.lethe.command
 
 import com.dzero.lethe.block.AltarCoreBlockEntity
+import com.dzero.lethe.block.CastingTabletBlockEntity
 import com.dzero.lethe.block.StructureHeartBlockEntity
 import com.dzero.lethe.block.altar.AltarTier
 import com.dzero.lethe.spell.attribute.ModAttributes
@@ -28,6 +29,7 @@ object DevCommands {
     root.apply {
       literal("gambittest") { runs { gambitTest(source) } }
       literal("staggertest") { runs { staggerTest(source) } }
+      literal("foreachtest") { runs { forEachTest(source) } }
       literal("resisttest") { runs { resistTest(source) } }
       literal("altar") { runs { altarInspect(source) } }
     }
@@ -93,6 +95,24 @@ object DevCommands {
     source.sendSuccess({ msg }, false)
   }
 
+  // for_each proof. The compiler classification checks moved to SigilCompilerTest; the runtime
+  // per-element loop-local memoization proof stays here — it needs a player + world.
+  private fun forEachTest(source: CommandSourceStack) {
+    val player = source.player
+    val msg =
+        literalText("") {
+          text("for_each runtime") { color = GOLD }
+          newLine()
+          if (player == null) text("  (run as a player)") { color = RED }
+          else
+              text(
+                  "  " +
+                      SigilRuntime.forEachProof(SpellContext(EntityCastSource(player, source.level)))
+                          .replace("\n", "\n  "))
+        }
+    source.sendSuccess({ msg }, false)
+  }
+
   // Altar readout: looking at a core prints its aggregated subsystem; looking at a heart prints its
   // tuned channel + the storage component it anchors. Proves role inference + aggregation in-world
   // (no caching / tuning item yet).
@@ -129,10 +149,36 @@ object DevCommands {
               if (rod == null) text("  storage: none (no valid rod)") { color = RED }
               else text("  storage: ${rod.axis} rod, capacity ${rod.capacity}") { color = GREEN }
             }
+            be is CastingTabletBlockEntity -> {
+              val d = be.diagnostics(source.level)
+              text("Casting tablet") { color = GOLD }
+              newLine()
+              text("  channel ${d.channel}, facing ${d.facing}")
+              newLine()
+              text("  spell: ${if (d.hasSpell) "loaded" else "none/invalid"}") {
+                color = if (d.hasSpell) GREEN else RED
+              }
+              newLine()
+              text("  redstone: ${if (d.powered) "on" else "off"}") {
+                color = if (d.powered) GREEN else RED
+              }
+              newLine()
+              text("  core: ${if (d.coreFound) "found" else "none in range/channel"}") {
+                color = if (d.coreFound) GREEN else RED
+              }
+              newLine()
+              text(
+                  "  reserve: %.1f / %.1f μ (+%.1f/t)".format(d.reserveCurrent, d.reserveMax, d.reserveRate)
+              ) {
+                color = if (d.reserveMax > 0.0) GREEN else RED
+              }
+              newLine()
+              text("  last cast: ${d.lastOutcome}")
+            }
             else -> {
               text("Altar") { color = GOLD }
               newLine()
-              text("  (look at an altar_core or structure_heart)") { color = RED }
+              text("  (look at an altar_core, structure_heart, or casting_tablet)") { color = RED }
             }
           }
         }

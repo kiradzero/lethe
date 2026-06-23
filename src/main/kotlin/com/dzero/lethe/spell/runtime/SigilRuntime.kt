@@ -127,6 +127,56 @@ object SigilRuntime {
           tick += TickUnit(SpellMetrics.functionalCost(step.value, ctx.bindings), emptyList())
           forceValue(step.value, ctx)
         }
+        is Step.ForEach -> {
+          // Resolve the list once. Each element gets its own context copy with `each` bound to it and a
+          // FRESH loopCache — copy() shares the cache/listBudget/meter/interrupt holders, so throughput
+          // and budget stay coherent across the whole loop, while currentTarget + loopCache are private
+          // to the element (so an `each`-dependent loop-local value is computed once per element, and
+          // the body's lazy fire closures read the right one).
+          val elements =
+              try {
+                evalEntities(step.source, ctx)
+              } catch (_: SkipEffect) {
+                emptyList()
+              }
+          val period =
+              step.period?.let {
+                try {
+                  evalNumber(it, ctx).toLong()
+                } catch (_: SkipEffect) {
+                  0L
+                }
+              } ?: 0L
+          if (period > 0L && elements.size > 1) {
+            // Body-level stagger (phase 2a): close the instant tick (prior steps), fire element 0's
+            // whole body over the period, and park the rest one element per period — later steps block
+            // until the loop drains (§2 windowing), exactly like Step.Stagger but for a multi-effect body.
+            fireTick(tick, 1L, ctx)
+            tick.clear()
+            fireForEachElement(step.body, elements[0], period, ctx, step.needsPerElementCtx)
+            if (ctx.source.alive)
+                scheduleForEachTail(
+                    sigil, i + 1, step.body, elements, 1, period, ctx, step.needsPerElementCtx)
+            return CastResult.Cast
+          }
+          // Synchronous: period ≤ 0 or a single element → expand every body into THIS tick. Only a body
+          // that uses a loop-local binding needs a per-element ctx copy (to isolate its loopCache);
+          // otherwise iterate in place — each effect's fire closure re-binds currentTarget anyway, so a
+          // plain AoE loop allocates nothing per element (docs/for-each.md §4b).
+          if (step.needsPerElementCtx) {
+            for (el in elements) {
+              val elemCtx = ctx.copy(currentTarget = el, loopCache = mutableMapOf())
+              if (planForEachBody(step.body, elemCtx, tick)) anyTarget = true
+            }
+          } else {
+            val saved = ctx.currentTarget
+            for (el in elements) {
+              ctx.currentTarget = el
+              if (planForEachBody(step.body, ctx, tick)) anyTarget = true
+            }
+            ctx.currentTarget = saved // don't leak the last element to steps after the loop
+          }
+        }
         is Step.Record -> {} // write happened at submission; never reached (submit short-circuits)
         is Step.Stagger -> {
           val elements = staggerElements(step.body, ctx)
@@ -189,9 +239,18 @@ object SigilRuntime {
             fc,
             evalEntities(effect.target, ctx).map { e ->
               val resist = MagicResist.entity(e, ctx.source.entity)
-              TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
-                applyEffect(Drift.scaleEffect(effect, f), e, ctx)
-              }
+              // Bind `e` as the current target so the effect's value args can read it via `each`
+              // (get_entity_velocity(each) etc.). Set right before each cost/apply, since the closures
+              // run later in fireTick and a single shared holder is reused across targets.
+              TargetFire(
+                  {
+                    ctx.currentTarget = e
+                    manaPerTarget(effect, ctx) * resist
+                  },
+                  effect.glyph.preferredAspect) { f ->
+                    ctx.currentTarget = e
+                    applyEffect(Drift.scaleEffect(effect, f), e, ctx)
+                  }
             },
         )
       } else {
@@ -284,15 +343,17 @@ object SigilRuntime {
 
   // ── μ metering ──────────────────────────────────────────────────────────────
   // Charges [amount] μ against the caster (reserve, then blood) and folds it into the cast total.
-  // Returns false if the charge was lethal — the caster is dead and the effect must NOT fire. The
-  // per-tick rate/pressure (drift + overdraw) is handled in [fireTick]; this only moves mana.
+  // Returns false if the charge could not be paid — either lethal (the entity caster is dead) or
+  // stalled (a tablet's reserve ran dry; nothing was paid, no harm). In both cases the effect must NOT
+  // fire and the cast-tick aborts. The per-tick rate/pressure (drift + overdraw) is handled in
+  // [fireTick]; this only moves mana.
   private fun chargeMetered(amount: Double, ctx: SpellContext): Boolean {
     // A non-finite magnitude (e.g. pow producing NaN/∞) must never reach the pool — NaN slips past
     // `<= 0.0` and would poison the mana reserve / HP irrecoverably. Waive it.
     if (!amount.isFinite() || amount <= 0.0) return true
     val r = ctx.source.charge(amount, ctx.level.server.tickCount)
     ctx.meter.blood += r.bloodPaid
-    if (r.lethal) return false
+    if (r.lethal || r.stalled) return false // stalled paid nothing — don't fold it into the total
     ctx.meter.total += amount
     return true
   }
@@ -385,6 +446,83 @@ object SigilRuntime {
     }
   }
 
+  // ── for_each (body-level stagger, phase 2a) ─────────────────────────────────
+  // Plans a for_each body's steps into [units] under [bodyCtx] (whose currentTarget is the element):
+  // effects → one TickUnit each; a no_effect anchor forces its loop-local value to compute (snapshot
+  // into the element's loopCache) even if a later branch would skip it. Returns whether any effect
+  // resolved a target. Shared by the synchronous loop and the periodic tail.
+  private fun planForEachBody(
+      body: List<Step>,
+      bodyCtx: SpellContext,
+      units: MutableList<TickUnit>,
+  ): Boolean {
+    var any = false
+    for (b in body) when (b) {
+      is Step.Effect -> planEffect(b.effect, bodyCtx).let { units += it; if (it.hasTargets) any = true }
+      is Step.Hold -> {
+        units += TickUnit(SpellMetrics.functionalCost(b.value, bodyCtx.bindings), emptyList())
+        forceValue(b.value, bodyCtx)
+      }
+      else -> {} // compiler-enforced: body is effects + no_effect only
+    }
+    return any
+  }
+
+  // Fires ONE for_each element's whole body as a single tick over [span] ticks. [needsPerElementCtx]
+  // (compile-time tag): a body using a loop-local binding gets a fresh per-element ctx (isolated
+  // loopCache); otherwise iterate in place (each effect's fire closure re-binds currentTarget anyway).
+  // Resolved + fired as its own metered tick (cost/span μ/tick), like a stagger element.
+  private fun fireForEachElement(
+      body: List<Step>,
+      el: Entity,
+      span: Long,
+      ctx: SpellContext,
+      needsPerElementCtx: Boolean,
+  ) {
+    val units = ArrayList<TickUnit>(body.size)
+    if (needsPerElementCtx) {
+      planForEachBody(body, ctx.copy(currentTarget = el, loopCache = mutableMapOf()), units)
+      fireTick(units, span, ctx)
+    } else {
+      val saved = ctx.currentTarget
+      ctx.currentTarget = el
+      planForEachBody(body, ctx, units)
+      fireTick(units, span, ctx)
+      ctx.currentTarget = saved
+    }
+  }
+
+  // Parks a periodic for_each's remaining elements one body per [period], then resumes the spell at
+  // [resumeAt] once the last element has fired — the steps after the loop block until it drains. The
+  // exact shape of [scheduleStaggerTail], firing a whole body per element instead of one TargetFire:
+  // each period is an interruption sample (TERMINATE stops the spread, DEBUFF weakens but continues),
+  // each element its own metered tick, and a `break` (AbortCast) in a body magnitude ends the cast.
+  private fun scheduleForEachTail(
+      sigil: CompiledSigil,
+      resumeAt: Int,
+      body: List<Step>,
+      elements: List<Entity>,
+      idx: Int,
+      period: Long,
+      ctx: SpellContext,
+      needsPerElementCtx: Boolean,
+  ) {
+    SpellScheduler.schedule(ctx, period) {
+      try {
+        val r = rollInterruption(ctx, period)
+        if (r.kind == Interruption.Kind.TERMINATE) return@schedule // stop the spread, drop the rest
+        if (r.kind == Interruption.Kind.DEBUFF) applyInterruptDebuff(ctx)
+        fireForEachElement(body, elements[idx], period, ctx, needsPerElementCtx)
+        if (!ctx.source.alive) return@schedule // a lethal blood cost ended the cast
+        if (idx + 1 < elements.size)
+            scheduleForEachTail(sigil, resumeAt, body, elements, idx + 1, period, ctx, needsPerElementCtx)
+        else resumeAfterPark(sigil, resumeAt, ctx, period)
+      } catch (_: AbortCast) {
+        SpellScheduler.cancel(ctx)
+      }
+    }
+  }
+
   // Re-enters a parked spell at [resumeAt], first sampling the interruption accumulator ([elapsedTicks]
   // = ticks the segment waited). Ladder (Interruption): a wobble rescales the remaining magnitudes, a
   // debuff also weakens the caster, a terminate drops the rest. With nothing left after [resumeAt]
@@ -470,11 +608,17 @@ object SigilRuntime {
             when (expr.kind) {
               // SELF needs an entity; a tablet has none → no self target.
               Expr.TargetKind.SELF -> ctx.source.entity?.let { listOf(it) } ?: emptyList()
+              // EACH = the entity this effect is currently acting on (bound per-target in planEffect);
+              // nothing outside an effect's per-target evaluation.
+              Expr.TargetKind.EACH -> ctx.currentTarget?.let { listOf(it) } ?: emptyList()
               Expr.TargetKind.AREA -> {
                 val r = (expr.radius?.let { evalNumber(it, ctx) } ?: 0.0).coerceIn(1.0, 32.0)
                 val pos = expr.center?.let { evalVec3(it, ctx) } ?: ctx.source.position
+                // All entities in range (not just living): a velocity barrier must catch arrows and
+                // other projectiles too. Living-only effects (slow/heal/…) already null-degrade on a
+                // non-living target — they just pay its per-target cost for no result.
                 ctx.level.getEntitiesOfClass(
-                    LivingEntity::class.java,
+                    Entity::class.java,
                     AABB(pos.x - r, pos.y - r, pos.z - r, pos.x + r, pos.y + r, pos.z + r),
                 ) {
                   it !== ctx.source.entity
@@ -608,7 +752,7 @@ object SigilRuntime {
           GlyphRegistry.ADD_ENTITY_VELOCITY to
               { effect, entity, ctx ->
                 val v = evalVec3(effect.args[0], ctx)
-                entity.deltaMovement = entity.deltaMovement.add(v)
+                entity.push(v.x, v.y, v.z) // Entity.push adds to deltaMovement (Hex's OpAddMotion path)
                 entity.hurtMarked = true // forces the server to sync the new velocity to clients
               },
       )
@@ -672,12 +816,17 @@ object SigilRuntime {
   // stored/read by exactly one evaluator — the Any cache never type-confuses.
   @Suppress("UNCHECKED_CAST")
   private fun <T> gambit(g: Expr.Gambit, ctx: SpellContext, eval: (Expr) -> T): T {
-    ctx.cache[g.id]?.let {
+    // A loop-local binding (reads `each`) memoizes on the per-element loopCache — reset for each
+    // for_each element (a fresh copy() per iteration), so it is computed once per element. Everything
+    // else memoizes whole-cast on [cache] (survives timer delays). The compiler guarantees a loop-local
+    // binding is only referenced inside a for_each body, so its loopCache is always element-fresh here.
+    val store = if (g.id in ctx.loopLocal) ctx.loopCache else ctx.cache
+    store[g.id]?.let {
       return it as T
     }
     val binding = ctx.bindings[g.id] ?: throw IllegalStateException("unbound gambit ${g.id.raw}")
     val v = eval(binding) as Any
-    ctx.cache[g.id] = v
+    store[g.id] = v
     return v as T
   }
 
@@ -765,11 +914,20 @@ object SigilRuntime {
       when (expr) {
         is Expr.Read -> {
           val e = subject(expr.subject, ctx)
+          // No entity (a tablet) but the subject is SELF: the source still has a position + orientation
+          // (the tablet block). Fall back to those so a self-anchored area/ray spell casts from the
+          // tablet (doc §2.8). For a non-SELF subject (raycast/area hit), null stays ZERO — the miss
+          // sentinel. feet == eyes for a tablet (no eye height).
+          val self = expr.subject.let { it is Expr.Targets && it.kind == Expr.TargetKind.SELF }
           when (expr.property) {
-            Expr.Property.COORDS -> e?.position() ?: Vec3.ZERO
-            Expr.Property.EYES -> e?.eyePosition ?: Vec3.ZERO
-            Expr.Property.VIEW_DIRECTION -> e?.lookAngle ?: Vec3.ZERO
-            Expr.Property.VELOCITY -> e?.deltaMovement ?: Vec3.ZERO
+            Expr.Property.COORDS -> e?.position() ?: if (self) ctx.source.position else Vec3.ZERO
+            Expr.Property.EYES -> e?.eyePosition ?: if (self) ctx.source.position else Vec3.ZERO
+            Expr.Property.VIEW_DIRECTION ->
+                e?.lookAngle ?: if (self) ctx.source.viewDirection else Vec3.ZERO
+            // A player's true velocity is its position delta, not its (~0) server deltaMovement; mobs
+            // /projectiles use deltaMovement. A tablet (no entity) is static → ZERO.
+            Expr.Property.VELOCITY ->
+                (e as? ServerPlayer)?.let { PlayerMotion.velocity(it) } ?: e?.deltaMovement ?: Vec3.ZERO
             else -> Vec3.ZERO // unreachable: compiler types these as NUMBER
           }
         }
@@ -884,6 +1042,55 @@ object SigilRuntime {
           "[gambit] snapshot: gambit kept $read1 while direct re-read=$directNow (=$mutated) -> ${mark(snapshotOk)}"
       )
       append("[gambit] cache:    size=${c.cache.size} -> ${mark(cacheOk)} (one binding)")
+    }
+  }
+
+  // Phase 1b proof (/lethe foreachtest): a loop-local binding (reads `each`) is memoized PER ELEMENT,
+  // not whole-cast. Binds health(each) loop-local and reads it through two simulated elements (a fresh
+  // loopCache each, like the for_each runtime), mutating the caster's health between them: element 2
+  // recomputes (sees the new health) while element 1's snapshot survives (per-element isolation). The
+  // contrast run binds the SAME expr NON-loop-local and shows it memoizes whole-cast instead. Health is
+  // restored. Uses the caster as both "elements" (mutating its health) so it needs no spawned mobs.
+  fun forEachProof(ctx: SpellContext): String {
+    val caster = ctx.source.entity ?: return "[for_each] needs an entity caster (run as a player)"
+    val id = BindingId(0)
+    val healthEach =
+        Expr.Read(Expr.Property.HEALTH, Expr.Targets(Expr.TargetKind.EACH), ValueType.NUMBER)
+    val g = Expr.Gambit(id, ValueType.NUMBER)
+    val before = caster.health
+    val lowered = (before - 5f).coerceAtLeast(1f)
+
+    // Loop-local: gambit() resolves it on the per-element loopCache.
+    val loop = ctx.copy(bindings = mapOf(id to healthEach), loopLocal = setOf(id))
+    val e1 = loop.copy(currentTarget = caster, loopCache = mutableMapOf())
+    val read1 = evalNumber(g, e1) // snapshots `before` into e1's loopCache
+    caster.health = lowered
+    val e2 = loop.copy(currentTarget = caster, loopCache = mutableMapOf())
+    val read2 = evalNumber(g, e2) // fresh loopCache → recomputes against `lowered`
+    val reread1 = evalNumber(g, e1) // e1's snapshot survives the change
+    caster.health = before
+
+    // Contrast: the same binding NOT marked loop-local memoizes whole-cast (the old, wrong behaviour).
+    val whole = ctx.copy(bindings = mapOf(id to healthEach)) // loopLocal empty → uses `cache`
+    val w1 = evalNumber(g, whole)
+    caster.health = lowered
+    val w2 = evalNumber(g, whole) // memoized → still w1 despite the change
+    caster.health = before
+
+    val perElement = read1.toFloat() == before && read2.toFloat() == lowered
+    val isolated = reread1 == read1
+    val freshCaches = e1.loopCache.size == 1 && e2.loopCache.size == 1
+    val wholeMemo = w1 == w2
+    fun mark(ok: Boolean) = if (ok) "OK" else "FAIL"
+    return buildString {
+      appendLine(
+          "[for_each] per-element: read1=$read1 read2=$read2 (= $before, $lowered) -> ${mark(perElement)}")
+      appendLine(
+          "[for_each] isolation:  element-1 reread=$reread1 == $read1 -> ${mark(isolated)} (own loopCache)")
+      appendLine(
+          "[for_each] caches:     e1=${e1.loopCache.size} e2=${e2.loopCache.size} -> ${mark(freshCaches)} (one binding each)")
+      append(
+          "[for_each] contrast:   non-loop-local w1=$w1 w2=$w2 -> ${mark(wholeMemo)} (memoized whole-cast)")
     }
   }
 }

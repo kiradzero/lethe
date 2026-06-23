@@ -49,12 +49,27 @@ object ModBlocks {
               .sound(SoundType.METAL),
       )
 
+  /** Standing production-spell caster — slots a focus, auto-fires on redstone, mana from the altar. */
+  val CASTING_TABLET: CastingTabletBlock =
+      register(
+          "casting_tablet",
+          ::CastingTabletBlock,
+          BlockBehaviour.Properties.of()
+              .strength(3.0f, 6.0f)
+              .requiresCorrectToolForDrops()
+              .sound(SoundType.STONE),
+      )
+
   /** Set in [initialize]; read by [AltarCoreBlockEntity] only at BE construction (post-init). */
   lateinit var ALTAR_CORE_BE: BlockEntityType<AltarCoreBlockEntity>
     private set
 
   /** Set in [initialize]; read by [StructureHeartBlockEntity] at BE construction (post-init). */
   lateinit var STRUCTURE_HEART_BE: BlockEntityType<StructureHeartBlockEntity>
+    private set
+
+  /** Set in [initialize]; read by [CastingTabletBlockEntity] at BE construction (post-init). */
+  lateinit var CASTING_TABLET_BE: BlockEntityType<CastingTabletBlockEntity>
     private set
 
   /** Registers the block plus its [BlockItem] under the same path. */
@@ -94,6 +109,16 @@ object ModBlocks {
             FabricBlockEntityTypeBuilder.create(
                     { pos, state -> StructureHeartBlockEntity(pos, state) },
                     STRUCTURE_HEART,
+                )
+                .build(),
+        )
+    CASTING_TABLET_BE =
+        Registry.register(
+            BuiltInRegistries.BLOCK_ENTITY_TYPE,
+            Identifier.fromNamespaceAndPath(Lethe.MOD_ID, "casting_tablet"),
+            FabricBlockEntityTypeBuilder.create(
+                    { pos, state -> CastingTabletBlockEntity(pos, state) },
+                    CASTING_TABLET,
                 )
                 .build(),
         )

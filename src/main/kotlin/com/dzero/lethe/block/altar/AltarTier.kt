@@ -25,5 +25,8 @@ data class AltarTier(
 
     /** Caps for tier [level] (1-based); clamps to the highest defined tier. */
     fun of(level: Int): AltarTier = TABLE.getOrElse(level - 1) { TABLE.last() }
+
+    /** Largest radius any tier reaches — the cube a casting tablet must search to find its core. */
+    val maxRadius: Int = TABLE.maxOf { it.radius }
   }
 }

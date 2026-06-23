@@ -27,6 +27,16 @@ object LetheTunables {
   var recordBase = 40.0
   var recordPerMana = 8.0
 
+  // ── Server: casting tablet ([com.dzero.lethe.block.CastingTabletBlockEntity], subtask 4b) ──
+  // Ticks between auto-cast attempts while a tablet has a redstone signal. 1 = every tick (a
+  // continuous barrier/field). Throughput (the reserve's refill rate) is the real balance lever — it
+  // caps sustained spend, so a too-hungry every-tick spell stalls until the reserve recovers.
+  var tabletCastInterval = 1
+  // μ of reserve capacity per storage block (rod length → μ). Raw block count is far below the 100 μ
+  // player MANA_MAX baseline, so a short rod could never afford a normal spell; this scales the buffer
+  // (a length-4 rod → 100 μ at the default). Capacity caps a single synchronous cast's spend.
+  var storageCapacityPerBlock = 25.0
+
   // ── Server: mana lattice efficiency ([com.dzero.lethe.spell.mana.ManaLattice]) ──
   // Effect-glyph (perTarget) spend efficiency by purity tier (ν): drained = nominal / efficiency, so a
   // higher value spends further. Aspect is 1:1; Chaos is the premium floor (docs/mana-economy.md §5).

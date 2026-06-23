@@ -109,6 +109,246 @@ class SigilCompilerTest {
   }
 
   @Nested
+  inner class EachSelector {
+
+    // `each` lowers to Targets(EACH) typed ENTITY and works as a get_entity_* subject, so an effect's
+    // per-target value arg can read the very entity it acts on (the velocity-reflect barrier).
+    @Test
+    fun eachLowersAsEntitySubject() {
+      val ok = compile("(spell (add_entity_velocity self (get_entity_velocity each)))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      ok as SigilCompiler.Result.Ok
+      val eff = ok.sigil.steps.filterIsInstance<Step.Effect>().first().effect
+      val subject = (eff.args.first() as Expr.Read).subject
+      assertEquals(Expr.TargetKind.EACH, (subject as? Expr.Targets)?.kind)
+      assertEquals(ValueType.ENTITY, subject.type)
+    }
+  }
+
+  @Nested
+  inner class NodeId {
+
+    // The editor node's stable id (SigilNode.id, the VFX-annotation key) survives compilation onto the
+    // runtime CompiledEffect, so the VFX layer can later address "this effect fired".
+    @Test
+    fun effectCarriesNodeId() {
+      val ignite =
+          SigilNode(
+              "effect_ignite",
+              listOf(SigilNode("self"), SigilNode("number", listOf(SigilNode("val_2")))),
+              id = 42)
+      val r = SigilCompiler.compile(SigilNode("spell", listOf(ignite)))
+      assertTrue(r is SigilCompiler.Result.Ok)
+      assertEquals(42, (r as SigilCompiler.Result.Ok).sigil.effects.single().id)
+    }
+
+    // A for_each body effect keeps its own node id (1:1 even through the loop remap).
+    @Test
+    fun loopBodyEffectCarriesNodeId() {
+      val area =
+          SigilNode("area", listOf(SigilNode("number", listOf(SigilNode("val_3"))), SigilNode("get_entity_feet", listOf(SigilNode("self")))))
+      val ignite =
+          SigilNode("effect_ignite", listOf(SigilNode("each"), SigilNode("number", listOf(SigilNode("val_2")))), id = 7)
+      val r = SigilCompiler.compile(SigilNode("spell", listOf(SigilNode("for_each", listOf(area, ignite)))))
+      assertTrue(r is SigilCompiler.Result.Ok)
+      assertEquals(7, (r as SigilCompiler.Result.Ok).sigil.effects.single().id)
+    }
+  }
+
+  @Nested
+  inner class ForEach {
+
+    private val area = "(area (number val_3) (get_entity_feet self))"
+
+    // SigilNode builders for the loop-local gambit cases (text has no label/gambit syntax).
+    private fun nd(g: String, vararg a: SigilNode, label: Int? = null) = SigilNode(g, a.toList(), label)
+    private fun gref(l: Int) = SigilNode(SigilNode.GAMBIT, label = l)
+    private fun areaNode() = nd("area", nd("number", nd("val_3")), nd("get_entity_feet", nd("self")))
+
+    // A valid for_each lowers to one Step.ForEach: source is the iterated list, body is its effects
+    // (each acting on `each`).
+    @Test
+    fun compilesToForEachStep() {
+      val ok = compile("(spell (for_each $area (effect_ignite each (number val_2))))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      ok as SigilCompiler.Result.Ok
+      val fe = ok.sigil.steps.singleOrNull() as? Step.ForEach
+      assertTrue(fe != null)
+      assertEquals(Expr.TargetKind.AREA, (fe!!.source as? Expr.Targets)?.kind)
+      val body = fe.body.filterIsInstance<Step.Effect>()
+      assertEquals(1, body.size)
+      assertEquals("lethe:effect_ignite", body.first().effect.glyph.id)
+      assertEquals(Expr.TargetKind.EACH, (body.first().effect.target as? Expr.Targets)?.kind)
+    }
+
+    // Several effects share one iteration — the multi-effect-per-element case implicit iteration
+    // can't express.
+    @Test
+    fun multipleBodyEffects() {
+      val ok =
+          compile(
+              "(spell (for_each $area (effect_ignite each (number val_2)) (effect_heal each (number val_1))))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      ok as SigilCompiler.Result.Ok
+      assertEquals(2, (ok.sigil.steps.single() as Step.ForEach).body.size)
+    }
+
+    // A for_each is the spell's only step yet satisfies the "needs an effect" guard (its body counts).
+    @Test
+    fun loneForEachSatisfiesEffectGuard() {
+      assertTrue(
+          compile("(spell (for_each $area (effect_ignite each (number val_2))))")
+              is SigilCompiler.Result.Ok)
+    }
+
+    @Test
+    fun emptyBodyErrors() {
+      assertTrue(hasError<CompileError.ForEachNeedsEffect>(compile("(spell (for_each $area))")))
+    }
+
+    // Phase 2a: an extra NUMBER value child is the stagger period (a body-level stagger). Classified
+    // by type, so list/period order is free.
+    @Test
+    fun periodLifts() {
+      val ok =
+          compile(
+              "(spell (for_each $area (number val_5) (effect_ignite each (number val_2))))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      ok as SigilCompiler.Result.Ok
+      val fe = ok.sigil.steps.single() as Step.ForEach
+      assertEquals(5.0, (fe.period as? Expr.Num)?.value)
+      assertEquals(Expr.TargetKind.AREA, (fe.source as? Expr.Targets)?.kind)
+    }
+
+    // A no-period for_each leaves the period null (synchronous expansion).
+    @Test
+    fun noPeriodIsNull() {
+      val ok = compile("(spell (for_each $area (effect_ignite each (number val_2))))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      assertTrue(((ok as SigilCompiler.Result.Ok).sigil.steps.single() as Step.ForEach).period == null)
+    }
+
+    // Two periods (two NUMBER value children) is ambiguous.
+    @Test
+    fun twoPeriodsErrors() {
+      assertTrue(
+          hasError<CompileError.WrongArity>(
+              compile(
+                  "(spell (for_each $area (number val_5) (number val_3) (effect_ignite each (number val_2))))")))
+    }
+
+    @Test
+    fun missingOrDuplicateListErrors() {
+      // No list child at all.
+      assertTrue(
+          hasError<CompileError.ForEachNeedsList>(
+              compile("(spell (for_each (effect_ignite each (number val_2))))")))
+      // Two lists — ambiguous.
+      assertTrue(
+          hasError<CompileError.ForEachNeedsList>(
+              compile("(spell (for_each $area $area (effect_ignite each (number val_2))))")))
+    }
+
+    // Phase 1a: time-spreading / nested control inside the body is not yet supported (the
+    // continuation-VM work). timer, stagger, and a nested for_each all badge.
+    @Test
+    fun timeSpreadInBodyRejected() {
+      assertTrue(
+          hasError<CompileError.ForEachBodyTimeSpread>(
+              compile("(spell (for_each $area (timer (number val_5))))")))
+      assertTrue(
+          hasError<CompileError.ForEachBodyTimeSpread>(
+              compile(
+                  "(spell (for_each $area (stagger (number val_5) (effect_ignite each (number val_2)))))")))
+      assertTrue(
+          hasError<CompileError.ForEachBodyTimeSpread>(
+              compile(
+                  "(spell (for_each $area (for_each $area (effect_ignite each (number val_2)))))")))
+    }
+
+    // A gambit reading `each` referenced OUTSIDE a for_each is still the latent memoize bug —
+    // forbidden (the per-element value would be computed once and reused for the whole cast).
+    @Test
+    fun eachInGambitOutsideLoopRejected() {
+      val healthOfEach = nd("get_entity_health", nd("each"), label = 1)
+      val root =
+          nd(
+              "spell",
+              nd("effect_heal", nd("self"), healthOfEach),
+              nd("effect_damage", nd("self"), gref(1)))
+      assertTrue(hasError<CompileError.GambitReferencesEach>(SigilCompiler.compile(root)))
+    }
+
+    // 1b: an `each`-reading value defined and reused INSIDE a for_each body is allowed — it is
+    // classified loop-local (memoized per element), the whole point of the feature.
+    @Test
+    fun loopLocalReuseInsideBodyAllowed() {
+      val maxHpOfEach = nd("get_entity_max_health", nd("each"), label = 1)
+      val root =
+          nd(
+              "spell",
+              nd(
+                  "for_each",
+                  areaNode(),
+                  nd("effect_heal", nd("each"), maxHpOfEach),
+                  nd("effect_damage", nd("each"), gref(1))))
+      val r = SigilCompiler.compile(root)
+      assertTrue(r is SigilCompiler.Result.Ok)
+      r as SigilCompiler.Result.Ok
+      assertEquals(1, r.sigil.bindings.size)
+      // The shared binding is loop-local (memoized per element), not whole-cast.
+      assertEquals(r.sigil.bindings.keys, r.sigil.loopLocal)
+    }
+
+    // The needsPerElementCtx tag (perf: §4b) is true only when the body actually reuses a loop-local
+    // binding — a plain AoE loop iterates in place (no per-element ctx copy).
+    @Test
+    fun plainLoopNeedsNoPerElementCtx() {
+      val ok = compile("(spell (for_each $area (effect_ignite each (number val_2))))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      assertTrue(!((ok as SigilCompiler.Result.Ok).sigil.steps.single() as Step.ForEach).needsPerElementCtx)
+    }
+
+    @Test
+    fun loopLocalBodyNeedsPerElementCtx() {
+      val maxHpOfEach = nd("get_entity_max_health", nd("each"), label = 1)
+      val root =
+          nd(
+              "spell",
+              nd(
+                  "for_each",
+                  areaNode(),
+                  nd("effect_heal", nd("each"), maxHpOfEach),
+                  nd("effect_damage", nd("each"), gref(1))))
+      val r = SigilCompiler.compile(root)
+      assertTrue(r is SigilCompiler.Result.Ok)
+      assertTrue(((r as SigilCompiler.Result.Ok).sigil.steps.single() as Step.ForEach).needsPerElementCtx)
+    }
+
+    // Loop-local-ness is transitive: a binding that reuses another `each`-reading binding is itself
+    // loop-local. Both must classify as loop-local.
+    @Test
+    fun loopLocalIsTransitive() {
+      val maxHpOfEach = nd("get_entity_max_health", nd("each"), label = 1)
+      val derived = nd("plus", gref(1), nd("number", nd("val_1")), label = 2)
+      val root =
+          nd(
+              "spell",
+              nd(
+                  "for_each",
+                  areaNode(),
+                  nd("effect_heal", nd("each"), maxHpOfEach),
+                  nd("effect_damage", nd("each"), derived),
+                  nd("effect_ignite", nd("each"), gref(2))))
+      val r = SigilCompiler.compile(root)
+      assertTrue(r is SigilCompiler.Result.Ok)
+      r as SigilCompiler.Result.Ok
+      assertEquals(2, r.sigil.bindings.size)
+      assertEquals(r.sigil.bindings.keys, r.sigil.loopLocal) // both loop-local
+    }
+  }
+
+  @Nested
   inner class Gambit {
 
     private fun nd(g: String, vararg a: SigilNode, label: Int? = null) =

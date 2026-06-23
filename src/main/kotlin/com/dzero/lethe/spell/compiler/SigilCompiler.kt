@@ -135,6 +135,12 @@ object SigilCompiler {
         compileStagger(child, cd, diag)?.let { steps += it } ?: run { ok = false }
         return@at
       }
+      // for_each is the same shape (one list child + effect-body children) — special-cased like
+      // stagger ahead of the type dispatch.
+      if (cd.id == GlyphRegistry.FOR_EACH.id) {
+        compileForEach(child, cd, diag)?.let { steps += it } ?: run { ok = false }
+        return@at
+      }
       when (cd.type) {
         GlyphType.EFFECT ->
             compileEffect(child, cd, diag)?.let { (effect, period) ->
@@ -148,13 +154,221 @@ object SigilCompiler {
     }
 
     // A spell needs at least one real effect; a body of only delays (or empty) is meaningless. A
-    // stagger carries an effect body, so it counts.
-    if (steps.none { it is Step.Effect || it is Step.Stagger || it is Step.Record }) {
+    // stagger or for_each carries an effect body, so it counts.
+    if (steps.none { it is Step.Effect || it is Step.Stagger || it is Step.Record || it is Step.ForEach }) {
       diag.report(CompileError.NoEffect)
       ok = false
     }
-    // Every label occurrence compiled above into one Expr.Gambit; carry the accumulated table along.
-    return if (ok) CompiledSigil(steps, diag.gambits.bindings.toMap()) else null
+    // Classify bindings: a binding that reads `each` (directly, or transitively via another such
+    // binding) is loop-local — memoized per for_each element, not whole-cast (docs/for-each.md §5).
+    val bindings = diag.gambits.bindings.toMap()
+    val loopLocal = loopLocalBindings(bindings)
+    // A loop-local value is only meaningful per-iteration: referencing it outside a for_each body (or
+    // in a for_each's *source*, evaluated before iteration) would memoize one element's value for the
+    // whole cast — the latent bug. Forbid it; the per-element body is the only valid home.
+    val outsideRefs = HashSet<BindingId>()
+    for (e in outsideExprs(steps)) collectGambitIds(e, outsideRefs)
+    if (outsideRefs.any { it in loopLocal }) {
+      diag.report(CompileError.GambitReferencesEach)
+      ok = false
+    }
+    // Tag each for_each with whether its body actually uses a loop-local binding — the runtime only
+    // needs a per-element context copy then; otherwise it iterates in place (docs/for-each.md §4b). Run
+    // unconditionally: an empty loopLocal means every loop tags false (the IR default is conservative).
+    val tagged = steps.map { tagForEach(it, loopLocal) }
+    return if (ok) CompiledSigil(tagged, bindings, loopLocal) else null
+  }
+
+  // Sets [Step.ForEach.needsPerElementCtx] = "this body references a loop-local binding". Recurses into
+  // a nested for_each body (none today — the body rejects nested loops — but future-proof + free).
+  private fun tagForEach(step: Step, loopLocal: Set<BindingId>): Step =
+      when (step) {
+        is Step.ForEach -> {
+          val refs = HashSet<BindingId>()
+          for (b in step.body) when (b) {
+            is Step.Effect -> {
+              collectGambitIds(b.effect.target, refs)
+              b.effect.args.forEach { collectGambitIds(it, refs) }
+            }
+            is Step.Hold -> collectGambitIds(b.value, refs)
+            else -> {}
+          }
+          step.copy(
+              needsPerElementCtx = refs.any { it in loopLocal },
+              body = step.body.map { tagForEach(it, loopLocal) },
+          )
+        }
+        else -> step
+      }
+
+  // ── for_each (explicit iteration) ────────────────────────────────────────────
+  // `(for_each <list> [<period>] <effect>…)`: partitions children like compileStagger. The EFFECT
+  // children are the body (each acting on `each`); `no_effect` is a body step (a loop-local `let`
+  // anchor). The remaining value children are classified by type — the one `LIST_ENTITY` is the list
+  // to iterate, an optional `NUMBER` is the stagger period (phase 2a). Phase 2b: a `delay` *between*
+  // body steps (arbitrary mid-body time-spreading) is still rejected.
+  private fun compileForEach(node: SigilNode, def: GlyphDef, diag: Diag): Step.ForEach? {
+    val valueChildren = mutableListOf<SigilNode>()
+    val body = mutableListOf<Step>()
+    var ok = true
+
+    for (child in node.args) {
+      // HOLE / GAMBIT are always value slots → list or period (classified by type below).
+      if (child.glyph == SigilNode.HOLE || child.glyph == SigilNode.GAMBIT) {
+        valueChildren += child
+        continue
+      }
+      val cd = diag.at(child) { lookup(child.glyph, diag) }
+      if (cd == null) {
+        ok = false
+        continue
+      }
+      when (cd.type) {
+        GlyphType.EFFECT ->
+            diag.at(child) { compileEffect(child, cd, diag, allowStagger = false) }
+                ?.let { body += Step.Effect(it.effect) } ?: run { ok = false }
+        GlyphType.TECHNICAL -> {
+          // A control-flow technical (timer/stagger/for_each) in the body is the deferred mid-body
+          // time-spread case (2b). no_effect is a body step (Step.Hold) — the clean home for a
+          // loop-local `let` anchor. Everything else (number/accessor/area/…) is a value child.
+          if (cd.id == GlyphRegistry.TIMER.id ||
+              cd.id == GlyphRegistry.STAGGER.id ||
+              cd.id == GlyphRegistry.FOR_EACH.id) {
+            diag.at(child) { diag.report(CompileError.ForEachBodyTimeSpread) }
+            ok = false
+          } else if (cd.id == GlyphRegistry.NO_EFFECT.id) {
+            diag.at(child) { compileNoEffect(child, cd, diag) }?.let { body += it } ?: run { ok = false }
+          } else {
+            valueChildren += child
+          }
+        }
+      }
+    }
+
+    // Classify the value children: the LIST_ENTITY is the list; a NUMBER is the (optional) period.
+    var source: Expr? = null
+    var listCount = 0
+    var period: Expr? = null
+    var periodCount = 0
+    for (v in valueChildren) {
+      if (v.glyph == SigilNode.HOLE) {
+        // An empty value slot — treat as the (missing) list so its slot badges MissingValue.
+        listCount++
+        if (source == null) source = compileExpr(v, ValueType.LIST_ENTITY, diag)
+        continue
+      }
+      val e = diag.at(v) { inferExpr(v, diag) }
+      if (e == null) {
+        ok = false
+      } else when (e.type) {
+        ValueType.LIST_ENTITY -> { listCount++; if (source == null) source = e }
+        ValueType.NUMBER -> { periodCount++; if (period == null) period = e }
+        else -> {
+          diag.at(v) { diag.report(CompileError.TypeMismatch(v.glyph, ValueType.LIST_ENTITY, e.type)) }
+          ok = false
+        }
+      }
+    }
+
+    if (listCount != 1) {
+      diag.report(CompileError.ForEachNeedsList)
+      ok = false
+    }
+    if (periodCount > 1) {
+      diag.report(CompileError.WrongArity(def.id, 1, periodCount))
+      ok = false
+    }
+    if (body.isEmpty()) {
+      diag.report(CompileError.ForEachNeedsEffect)
+      ok = false
+    }
+    if (!ok || source == null) return null
+    return Step.ForEach(source, body, period)
+  }
+
+  // The bindings that read `each` directly, or transitively via another such binding — loop-local
+  // (memoized per for_each element). A gambit cycle is already rejected (GambitCycle), so the DFS over
+  // the binding graph terminates; the memo doubles as the visited guard.
+  private fun loopLocalBindings(bindings: Map<BindingId, Expr>): Set<BindingId> {
+    val memo = HashMap<BindingId, Boolean>()
+    for (id in bindings.keys) bindingReadsEach(id, bindings, memo)
+    return memo.filterValues { it }.keys
+  }
+
+  private fun bindingReadsEach(
+      id: BindingId,
+      bindings: Map<BindingId, Expr>,
+      memo: HashMap<BindingId, Boolean>,
+  ): Boolean {
+    memo[id]?.let { return it }
+    memo[id] = false // visited guard (acyclic, so the real value overwrites below)
+    val r = bindings[id]?.let { exprReadsEach(it, bindings, memo) } ?: false
+    memo[id] = r
+    return r
+  }
+
+  // Whether [e] reads `each` — following a Gambit into its (transitively classified) binding.
+  private fun exprReadsEach(
+      e: Expr,
+      bindings: Map<BindingId, Expr>,
+      memo: HashMap<BindingId, Boolean>,
+  ): Boolean {
+    fun rec(x: Expr) = exprReadsEach(x, bindings, memo)
+    return when (e) {
+      is Expr.Targets ->
+          e.kind == Expr.TargetKind.EACH ||
+              e.radius?.let { rec(it) } == true ||
+              e.center?.let { rec(it) } == true
+      is Expr.Arith -> rec(e.lhs) || rec(e.rhs)
+      is Expr.Compare -> rec(e.lhs) || rec(e.rhs)
+      is Expr.If -> rec(e.cond) || rec(e.then) || rec(e.otherwise)
+      is Expr.Read -> rec(e.subject)
+      is Expr.Length -> rec(e.vector)
+      is Expr.RayBlock -> rec(e.origin) || rec(e.direction)
+      is Expr.RayFacing -> rec(e.origin) || rec(e.direction)
+      is Expr.RayEntity -> rec(e.origin) || rec(e.direction)
+      is Expr.Cube -> rec(e.cornerA) || rec(e.cornerB)
+      is Expr.MakeVec3 -> rec(e.x) || rec(e.y) || rec(e.z)
+      is Expr.SummonArrow -> rec(e.pos)
+      is Expr.Gambit -> bindingReadsEach(e.id, bindings, memo)
+      is Expr.Num,
+      is Expr.Skip -> false
+    }
+  }
+
+  // The exprs that run OUTSIDE per-element context: every step's exprs, except a for_each body (whose
+  // exprs run per element). A for_each's *source* is outside — it is evaluated once at loop entry,
+  // before `each` is bound. A loop-local binding referenced from here is the latent bug.
+  private fun outsideExprs(steps: List<Step>): List<Expr> = buildList {
+    for (s in steps) when (s) {
+      is Step.Effect -> { add(s.effect.target); addAll(s.effect.args) }
+      is Step.Hold -> add(s.value)
+      is Step.Record -> add(s.value)
+      is Step.Delay -> add(s.ticks)
+      is Step.Stagger -> { add(s.period); add(s.body.target); addAll(s.body.args) }
+      is Step.ForEach -> { add(s.source); s.period?.let { add(it) } } // body is INSIDE — not collected
+    }
+  }
+
+  // Every BindingId referenced (as an Expr.Gambit) anywhere in [e]'s subtree.
+  private fun collectGambitIds(e: Expr, into: MutableSet<BindingId>) {
+    when (e) {
+      is Expr.Gambit -> into += e.id
+      is Expr.Targets -> { e.radius?.let { collectGambitIds(it, into) }; e.center?.let { collectGambitIds(it, into) } }
+      is Expr.Arith -> { collectGambitIds(e.lhs, into); collectGambitIds(e.rhs, into) }
+      is Expr.Compare -> { collectGambitIds(e.lhs, into); collectGambitIds(e.rhs, into) }
+      is Expr.If -> { collectGambitIds(e.cond, into); collectGambitIds(e.then, into); collectGambitIds(e.otherwise, into) }
+      is Expr.Read -> collectGambitIds(e.subject, into)
+      is Expr.Length -> collectGambitIds(e.vector, into)
+      is Expr.RayBlock -> { collectGambitIds(e.origin, into); collectGambitIds(e.direction, into) }
+      is Expr.RayFacing -> { collectGambitIds(e.origin, into); collectGambitIds(e.direction, into) }
+      is Expr.RayEntity -> { collectGambitIds(e.origin, into); collectGambitIds(e.direction, into) }
+      is Expr.Cube -> { collectGambitIds(e.cornerA, into); collectGambitIds(e.cornerB, into) }
+      is Expr.MakeVec3 -> { collectGambitIds(e.x, into); collectGambitIds(e.y, into); collectGambitIds(e.z, into) }
+      is Expr.SummonArrow -> collectGambitIds(e.pos, into)
+      is Expr.Num,
+      is Expr.Skip -> {}
+    }
   }
 
   // ── Delay (timer) ──────────────────────────────────────────────────────────
@@ -342,7 +556,7 @@ object SigilCompiler {
     val inputs = compileInputs(def, values, diag)
     if (inputs == null) return null
     val target = inputs.firstOrNull() ?: return null // slot 0 is always the target by metadata
-    return if (ok) EffectStep(CompiledEffect(def, target, inputs.drop(1)), period) else null
+    return if (ok) EffectStep(CompiledEffect(def, target, inputs.drop(1), node.id), period) else null
   }
 
   // ── Input slots → typed exprs ─────────────────────────────────────────────
@@ -446,6 +660,7 @@ object SigilCompiler {
       GlyphRegistry.VEC_Z.id -> constVec(node, 0.0, 0.0, 1.0, diag)
       GlyphRegistry.VEC_ONE.id -> constVec(node, 1.0, 1.0, 1.0, diag)
       GlyphRegistry.SELF.id -> targets(node, Expr.TargetKind.SELF, diag)
+      GlyphRegistry.EACH.id -> targets(node, Expr.TargetKind.EACH, diag)
       GlyphRegistry.AREA.id -> area(node, diag)
       // A stagger reached as a plain value (deep in an expr tree) is misplaced — it only lifts from
       // an effect's iterable slot (compileEffect) or wraps a body in the (stagger period effect) form.

@@ -2,6 +2,9 @@ package com.dzero.lethe.block
 
 import com.dzero.lethe.block.altar.AltarAggregate
 import com.dzero.lethe.block.altar.AltarTier
+import com.dzero.lethe.config.LetheTunables
+import com.dzero.lethe.spell.runtime.ManaPool
+import com.dzero.lethe.spell.runtime.SubsystemReserve
 import net.minecraft.core.BlockPos
 import net.minecraft.world.level.BlockGetter
 import net.minecraft.world.level.block.entity.BlockEntity
@@ -49,6 +52,28 @@ class AltarCoreBlockEntity(pos: BlockPos, state: BlockState) :
     }
     return AltarAggregate.aggregate(channel, hearts, t)
   }
+
+  // ── Shared mana reserve (subtask 4b) ────────────────────────────────────────
+  // The live pool the subsystem's casting tablets draw from. Capacity (Σ storage) and refill rate
+  // (tier throughput) come from the current [subsystem] aggregate each access; the reserve itself
+  // (transient, like [ManaPool]) only holds the level + lazily regenerates. Recomputed per access for
+  // now — a [subsystem] cache with neighbor-change invalidation lands in subtask 4c.
+  private val reserve = SubsystemReserve()
+
+  private fun reserveMax(): Double =
+      level?.let { subsystem(it).capacity * LetheTunables.storageCapacityPerBlock } ?: 0.0
+
+  private fun reserveRate(): Double = level?.let { subsystem(it).throughput } ?: 0.0
+
+  /** Charges [amount] μ against the reserve for a tablet (all-or-nothing, never lethal, no blood). */
+  fun chargeReserve(amount: Double, nowTick: Int): ManaPool.Charged =
+      reserve.tryCharge(amount, reserveMax(), reserveRate(), nowTick)
+
+  /** Current reserve mana at [nowTick]. */
+  fun currentReserve(nowTick: Int): Double = reserve.current(reserveMax(), reserveRate(), nowTick)
+
+  /** Caps a tablet's [com.dzero.lethe.spell.runtime.CastSource] reports (μ capacity, μ/tick rate). */
+  fun reserveCaps(): Pair<Double, Double> = reserveMax() to reserveRate()
 
   override fun saveAdditional(output: ValueOutput) {
     super.saveAdditional(output)

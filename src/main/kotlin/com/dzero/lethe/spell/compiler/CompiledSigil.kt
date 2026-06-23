@@ -14,6 +14,14 @@ data class CompiledEffect(
     val glyph: GlyphDef,
     val target: Expr,
     val args: List<Expr> = emptyList(),
+    /**
+     * The originating editor node's stable id ([com.dzero.lethe.spell.ir.SigilNode.id]), carried
+     * through compilation so the runtime can address this execution point — the VFX-annotation key
+     * ("when this effect fires, play that effect"). Null for a synthetic/unannotated effect (e.g. a
+     * dev-command-built proof). The whole-spell chain editor `stableId` → `SigilNode.id` →
+     * `CompiledEffect.id` now reaches the runtime; the VFX layer (future) keys triggers off it.
+     */
+    val id: Int? = null,
 )
 
 /**
@@ -49,6 +57,31 @@ sealed interface Step {
    * (counts as a "real" step) and so its subtree's ξ/μ show in the editor HUD.
    */
   data class Record(val value: Expr) : Step
+
+  /**
+   * Explicit iteration (`for_each`): runs [body] once per element of [source] (a `LIST_ENTITY`),
+   * with `each` bound to the current element for that iteration. The sole iteration construct going
+   * forward (supersedes implicit per-effect iteration + [Stagger]); see docs/for-each.md.
+   *
+   * [period] (NUMBER ticks, optional) spreads the iteration over time: when > 0 and the list has > 1
+   * element, one element's [body] fires every [period] ticks and later steps block until the loop
+   * drains — the body-level generalisation of [Stagger] (phase 2a). Null / ≤ 0 / a single element runs
+   * the whole loop synchronously into the current tick. [body] is effects + `no_effect` only; a
+   * `delay` *between* body steps (arbitrary mid-body time-spreading) is the phase-2b continuation VM,
+   * still rejected by the compiler.
+   *
+   * [needsPerElementCtx] is a compile-time tag (set by `SigilCompiler`, default conservatively `true`):
+   * does this body reference a loop-local binding (one in [CompiledSigil.loopLocal])? Only then does the
+   * runtime need a per-element `SpellContext` copy to isolate the `loopCache`; otherwise it sets
+   * `currentTarget` in place per element (each effect's fire closure re-binds it anyway), so a plain AoE
+   * loop costs zero per-element allocation. See docs/for-each.md §4b.
+   */
+  data class ForEach(
+      val source: Expr,
+      val body: List<Step>,
+      val period: Expr? = null,
+      val needsPerElementCtx: Boolean = true,
+  ) : Step
 }
 
 /**
@@ -59,18 +92,28 @@ data class CompiledSigil(
     val steps: List<Step>,
     /** Shared sub-expressions reused via [Expr.Gambit]; evaluated once per cast (memoized). */
     val bindings: Map<BindingId, Expr> = emptyMap(),
+    /**
+     * Bindings that read `each` (directly or transitively) — **loop-local**: memoized per for_each
+     * element rather than whole-cast, so a value like `velocity(each)` shared by several body effects
+     * is computed once per element. The compiler guarantees these are only referenced inside a
+     * for_each body; the runtime resolves them on [com.dzero.lethe.spell.runtime.SpellContext.loopCache]
+     * (reset per element) instead of the whole-cast cache. See docs/for-each.md §5.
+     */
+    val loopLocal: Set<BindingId> = emptySet(),
 ) {
   /** Effects only, in order — a stagger's wrapped body included, so μ/ξ price it like any effect.
    * Metrics/describe read this — delays are uncounted (free, v1). */
   val effects: List<CompiledEffect>
     get() =
-        steps.mapNotNull {
+        steps.flatMap {
           when (it) {
-            is Step.Effect -> it.effect
-            is Step.Stagger -> it.body
+            is Step.Effect -> listOf(it.effect)
+            is Step.Stagger -> listOf(it.body)
+            // A for_each body's effects are priced once each (a per-element estimate, like `area`).
+            is Step.ForEach -> it.body.filterIsInstance<Step.Effect>().map { e -> e.effect }
             is Step.Delay,
             is Step.Hold,
-            is Step.Record -> null
+            is Step.Record -> emptyList()
           }
         }
 
@@ -93,6 +136,19 @@ data class CompiledSigil(
                 append("effect: ${e.glyph.id} @ ${e.target.describe()}")
                 if (e.args.isNotEmpty()) append(" (${e.args.joinToString { it.describe() }})")
                 appendLine()
+              }
+              is Step.ForEach -> {
+                val every = step.period?.let { " every ${it.describe()}" } ?: ""
+                appendLine("for_each ${step.source.describe()}$every:")
+                for (b in step.body) when (b) {
+                  is Step.Effect -> {
+                    val e = b.effect
+                    append("  effect: ${e.glyph.id} @ ${e.target.describe()}")
+                    if (e.args.isNotEmpty()) append(" (${e.args.joinToString { it.describe() }})")
+                    appendLine()
+                  }
+                  else -> appendLine("  $b")
+                }
               }
             }
           }

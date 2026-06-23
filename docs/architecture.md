@@ -14,9 +14,17 @@ weight (ξ was excised — see spell/metrics). Editor metadata: `inputs` (typed 
 role** and **no `subject` concept** — an accessor is a head with an `ENTITY` input like any other
 glyph: accessors are standalone selector-as-head, named by domain convention
 (`get_entity_feet`/`get_entity_health`/`get_entity_view_direction`); ENTITY-valued value glyphs
-`self` (caster), `area` (radius + center), and `get_raycast_entity` (origin + direction). An
-accessor's subject is any ENTITY expr, so `get_entity_health(get_raycast_entity(…))` reads a
-ray-hit entity. `make_vec3`/`vec_x`/`vec_y`/`vec_z`/`vec_one` build VEC3s; `get_ray_facing` is the
+`self` (caster), `each` (the entity an effect is currently affecting), `area` (radius + center), and
+`get_raycast_entity` (origin + direction). An accessor's subject is any ENTITY expr, so
+`get_entity_health(get_raycast_entity(…))` reads a ray-hit entity, and `get_entity_velocity(each)`
+reads the velocity of the very target an effect is acting on — `each` (`Expr.TargetKind.EACH`) is
+bound per-target in `SigilRuntime.planEffect` via `SpellContext.currentTarget` (null outside an
+effect's per-target eval), so a per-target value arg can reference the iterated entity (e.g. push each
+entity opposite its own velocity: `add_entity_velocity(area(r, …), mul(-2, get_entity_velocity(each)))`).
+`get_entity_velocity` reads a **player's** true velocity from `PlayerMotion` (per-tick position delta,
+recorded on END_SERVER_TICK) — a player's server `deltaMovement` is ~0 (client-authoritative movement),
+so reflecting it would only fling the leftover gravity term upward; mobs/projectiles still use
+`deltaMovement`. `make_vec3`/`vec_x`/`vec_y`/`vec_z`/`vec_one` build VEC3s; `get_ray_facing` is the
 hit block's face normal. `ValueType` += STRING/NBT/INVENTORY/LIST; `ShapeClass`/
 `ValueType.shapeClass()` kept as latent data — data-type now renders on the **edge**
 (`client/editor/TypePalette` hue + mana flow), not as a shape.
@@ -31,8 +39,10 @@ whole-cast abort, the `continue` sibling (both are `Expr.Skip`, `break` sets `ab
 the caster (kill-feed attribution) and yields it. The runtime **ENTITY domain widened from
 `LivingEntity` to `Entity`** so a summoned projectile flows through it; living-only effects
 (`heal`/`slow`/`speed`) no-op on a non-living target (mana already charged = caster's mistake),
-`damage`/`ignite`/`teleport`/`add_entity_velocity` work on any `Entity`. Selectors (`area`,
-`get_raycast_entity`) still resolve living entities only — no behaviour change to existing spells.
+`damage`/`ignite`/`teleport`/`add_entity_velocity` work on any `Entity`. `area` now resolves **all
+entities in range** (arrows/projectiles/items, not just living — so a velocity barrier catches them);
+living-only effects pay the per-target cost on a non-living target but no-op. `get_raycast_entity`
+still returns living only.
 
 `GlyphForm` = the drawn-shape language: a single-stroke path as a hex string of
 16-neighbour moves ordered **radially CCW** (index i = i·22.5°; `0x0`=(+1,0) … `0xf`=(+2,−1);
@@ -110,12 +120,19 @@ Constants in `Tuning` are first-pass (invariants in `SpellMetricsTest` + `Throug
 
 **`CastSource` (the caster seam, 2026-06):** the runtime no longer hard-binds to a `LivingEntity`.
 `SpellContext.source: CastSource` exposes `level`/`position`/`random`/`alive`/`entity?`/`manaMax`/
-`manaRate`/`charge`/`currentMana` (`ctx.level` is now `source.level`). `EntityCastSource` wraps a
-player/mob (caps from `MANA_MAX`/`MANA_RATE`, mana via `ManaPool`, blood from HP) — behaviour
-identical to before. Entity-shaped ops degrade when `entity == null`: SELF → empty, AREA center →
-`source.position`, projectile/explosion/break owner → null, `MagicResist.entity(caster?)` self-rung
-off, interruption/WEAKNESS/overdraw-debuff skipped, ray-entity targeting returns null. This is the seam
-a casting tablet plugs into (a `TabletCastSource` drawing the altar pool, no blood — subtask 4b).
+`manaRate`/`charge`/`currentMana`/`viewDirection` (`ctx.level` is now `source.level`). `EntityCastSource`
+wraps a player/mob (caps from `MANA_MAX`/`MANA_RATE`, mana via `ManaPool`, blood from HP, `viewDirection
+= lookAngle`) — behaviour identical to before. Entity-shaped ops degrade when `entity == null`: the SELF
+*entity* target → empty (you can't slow a tablet), projectile/explosion/break owner → null,
+`MagicResist.entity(caster?)` self-rung off, interruption/WEAKNESS/overdraw-debuff skipped, the ray-*entity*
+hit → null. But **self *coordinates* still resolve**: `get_entity_feet/eyes(self)` → `source.position`
+and `get_entity_view_direction(self)` → `source.viewDirection` (feet==eyes for a tablet, no eye height),
+so a tablet casts self-anchored area/ray spells from its own block (doc §2.8); a non-SELF null read stays
+the `Vec3.ZERO` miss sentinel. `TabletCastSource` (in `block/altar/`, so the runtime stays block-free) is
+the no-entity caster: `entity == null`, `alive == true`, `viewDirection` = the tablet block's facing,
+mana from an altar core's shared `SubsystemReserve` (no blood). Its shortfall is the non-lethal
+`ManaPool.Charged.stalled` outcome — `chargeMetered` aborts the cast-tick on `lethal || stalled` (player
+path unchanged: it never stalls), so an over-demand tablet just skips that interval.
 
 **Effect-behaviour tables (2026-06 glyph refactor):** `SigilRuntime` dispatches effects through two
 typed maps keyed by `GlyphDef` — `entityEffects` (heal/damage/ignite/teleport/slow/speed/add_velocity)
@@ -370,14 +387,17 @@ New top-level package `com.dzero.lethe.block`; design in `docs/altar-structure.m
 requirement-based components; **membership = core-anchored radius + channel id, tier-scaled — NOT a
 frame/flood-fill**, see decision 12). **Built so far:** the blocks + the storage-component scanner
 (subtask 1) + the heart BE with channel + role inference (subtask 2) + core subsystem aggregation
-(subtask 3). **Pending:** casting tablets (caster entity), tier-upgrade ritual, visuals, tuning item.
+(subtask 3) + the casting tablet (subtask 4: `CastSource` seam + `TabletCastSource` + the
+`casting_tablet` block). **Pending:** 4c centralized core tick (shared per-tick budget across tablets,
+per-subsystem rate meter, `subsystem()` cache); tier-upgrade ritual, visuals, tuning item.
 
 - `ModBlocks` — vanilla-registry helper mirroring `ModItems`: registers a `Block` + its `BlockItem`
   under one path and appends it to `ModCreativeTab.entries`. Blocks (tier I only for now):
   `altar_core` (`AltarCoreBlock` : `Block`, `EntityBlock` carrying a stateless `AltarCoreBlockEntity`
   — the subsystem anchor, role/aggregation land here later), `chaos_vessel_t1` (storage rod segment,
-  Chaos), `structure_heart` (`StructureHeartBlock` : `Block`, `EntityBlock`). Two BE types are
-  registered in `initialize()`: `ALTAR_CORE_BE`, `STRUCTURE_HEART_BE`.
+  Chaos), `structure_heart` (`StructureHeartBlock` : `Block`, `EntityBlock`), `casting_tablet`
+  (`CastingTabletBlock` : `Block`, `EntityBlock`). Three BE types are registered in `initialize()`:
+  `ALTAR_CORE_BE`, `STRUCTURE_HEART_BE`, `CASTING_TABLET_BE`.
 - `block/altar/StorageScan` — **registry-free, JUnit-proven** (`StorageScanTest`, 9 cases) pure scan:
   `scan(heart, (BlockPos)->BlockMark) -> Rod(axis, cells, capacity=length)`. v1 = **straight-only** rods
   (bends/branches → null), crying-obsidian cap required both ends, **lateral surround skipped**.
@@ -393,7 +413,19 @@ frame/flood-fill**, see decision 12). **Built so far:** the blocks + the storage
   channel + in-range `HeartInfo`s, keeps same-channel members, drops the farthest past `maxStructures`
   (closest-first), sums capacity → `Subsystem(channel, capacity, memberCount, throughput=tier base)`.
 - `AltarCoreBlockEntity` — now holds `channel`/`tier` (persisted); `subsystem(level)` scans the cube
-  within `tier.radius` for member hearts and runs `AltarAggregate`. On-demand (no cache yet).
+  within `tier.radius` for member hearts and runs `AltarAggregate`. On-demand (no cache yet). Also owns
+  the subsystem's live `SubsystemReserve` (transient): `chargeReserve`/`currentReserve`/`reserveCaps`
+  feed a tablet's `TabletCastSource`, caps (μ capacity, μ/tick refill) recomputed from `subsystem()`.
+- `spell/runtime/SubsystemReserve` — **pure, JUnit-proven** (`SubsystemReserveTest`, 5 cases): a
+  lazily-regenerating mana pool (seeds full, refills at the throughput rate, clamps to capacity);
+  `tryCharge` is all-or-nothing → `ManaPool.Charged.stalled` when it can't cover the cost.
+- `CastingTabletBlockEntity` — slots one focus (`slotted: ItemStack`, persisted), a `channel`, a
+  `facing` (set from the placer's look in `setPlacedBy`, feeds `viewDirection`), and a lazily-compiled
+  `CompiledSigil` cache; server-ticks every `LetheTunables.tabletCastInterval`, and only while
+  `hasNeighborSignal` (redstone-gated), finds the nearest same-channel core covering it, re-gates the
+  lexicon, and casts via `TabletCastSource`. `CastingTabletBlock` handles slot (`useItemOn`) / retrieve
+  (`useWithoutItem`) / break-drop (`getDrops` reads the loot `BLOCK_ENTITY`). `diagnostics()` backs the
+  `/lethe altar` tablet branch (spell loaded? powered? core found? reserve level).
 - Debug: `/lethe altar` (`DevCommands.altarInspect`) branches — a **core** prints its channel/tier/
   radius + aggregated capacity/members/throughput; a **heart** prints its channel + scanned capacity/axis.
 - `ModCreativeTab` — the mod's own tab `lethe`. `entries: MutableList<ItemLike>` is auto-collected by
