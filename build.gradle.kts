@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.JavaExec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -176,3 +177,7 @@ publishing {
     // retrieving dependencies.
   }
 }
+
+val devUsername = providers.gradleProperty("dev_username").orElse("Kirachan")
+
+tasks.named<JavaExec>("runClient") { args("--username", devUsername.get()) }
