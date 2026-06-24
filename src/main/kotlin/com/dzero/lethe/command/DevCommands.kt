@@ -5,12 +5,16 @@ import com.dzero.lethe.block.CastingTabletBlockEntity
 import com.dzero.lethe.block.StructureHeartBlockEntity
 import com.dzero.lethe.block.altar.AltarTier
 import com.dzero.lethe.spell.attribute.ModAttributes
+import com.dzero.lethe.spell.compiler.SigilCompiler
+import com.dzero.lethe.spell.parser.SigilParser
 import com.dzero.lethe.spell.runtime.EntityCastSource
 import com.dzero.lethe.spell.runtime.MagicResist
 import com.dzero.lethe.spell.runtime.SigilRuntime
+import com.dzero.lethe.spell.runtime.SpellCaster
 import com.dzero.lethe.spell.runtime.SpellContext
 import kotlin.math.abs
 import net.minecraft.commands.CommandSourceStack
+import net.minecraft.network.chat.Component
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.HitResult
 import net.silkmc.silk.commands.LiteralCommandBuilder
@@ -24,6 +28,7 @@ object DevCommands {
   private const val RED = 0xFF5555
   private const val GREEN = 0x55FF55
   private const val GOLD = 0xFFAA00
+  private const val GRAY = 0xAAAAAA
 
   fun attach(root: LiteralCommandBuilder<CommandSourceStack>) {
     root.apply {
@@ -32,8 +37,63 @@ object DevCommands {
       literal("foreachtest") { runs { forEachTest(source) } }
       literal("resisttest") { runs { resistTest(source) } }
       literal("altar") { runs { altarInspect(source) } }
+      // Cast hardcoded spells through the REAL pipeline (parse → compile → SpellCaster.cast → execute) —
+      // exercises the continuation-frame VM / each_pos runtime without the editor.
+      literal("cast") {
+        literal("aoe") { runs { devCast(source, CAST_AOE) } }
+        literal("cube") { runs { devCast(source, CAST_CUBE) } }
+        literal("timer") { runs { devCast(source, CAST_TIMER) } }
+        literal("periodic") { runs { devCast(source, CAST_PERIODIC) } }
+      }
     }
   }
+
+  // entity loop: ignite every mob within 8 blocks (needs mobs nearby to resolve targets).
+  private const val CAST_AOE =
+      "(spell (for_each (area (number val_8) (get_entity_feet self)) (effect_ignite each (number val_3))))"
+  // position loop (each_pos), synchronous: break the 3×1×3 patch at the caster's feet all at once.
+  private const val CAST_CUBE =
+      "(spell (for_each (cube (get_entity_feet self) " +
+          "(plus (get_entity_feet self) (make_vec3 (number val_2) (number val_0) (number val_2)))) " +
+          "(effect_break_block each)))"
+  // parking: ignite now, wait 20 ticks (timer), then heal — exercises the delay-park continuation.
+  private const val CAST_TIMER =
+      "(spell (effect_ignite self (number val_2)) (timer (number val_2 val_0)) (effect_heal self (number val_5)))"
+  // periodic position loop: break the patch one block every 5 ticks (visible staggering + each_pos park).
+  private const val CAST_PERIODIC =
+      "(spell (for_each (cube (get_entity_feet self) " +
+          "(plus (get_entity_feet self) (make_vec3 (number val_2) (number val_0) (number val_2)))) " +
+          "(number val_5) (effect_break_block each)))"
+
+  // Compiles [src] and casts it as the player through the full runtime, streaming the cast report to
+  // chat (immediate for synchronous, deferred for parked/periodic). A dev harness — no lexicon gate, no
+  // cost guard beyond the runtime's own metering.
+  private fun devCast(source: CommandSourceStack, src: String) {
+    val player = source.player ?: run { source.sendFailure(Component.literal("run as a player")); return }
+    val node =
+        when (val p = SigilParser.parse(src)) {
+          is SigilParser.Result.Ok -> p.node
+          is SigilParser.Result.Err -> {
+            source.sendFailure(Component.literal("parse error"))
+            return
+          }
+        }
+    val sigil =
+        when (val r = SigilCompiler.compile(node)) {
+          is SigilCompiler.Result.Ok -> r.sigil
+          is SigilCompiler.Result.Err -> {
+            source.sendFailure(Component.literal("compile error: ${r.errors.joinToString()}"))
+            return
+          }
+        }
+    val ctx =
+        SpellContext(
+            EntityCastSource(player, source.level),
+            feedback = { line -> player.sendSystemMessage(Component.literal("[lethe] $line")) },
+        )
+    SpellCaster.cast(sigil, ctx)
+  }
+
 
   // The pure MagicResist math moved to MagicResistTest; only the player-attribute calibration stays
   // here — ModAttributes.MAGIC_RESIST reads the vanilla attribute registry (no JUnit bootstrap).

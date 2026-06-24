@@ -8,7 +8,4 @@ package com.dzero.lethe.config
 object ModConfig {
   /** Whether spell explosions break terrain (TNT-style) or only damage/knockback entities. */
   var explosionGriefing: Boolean = true
-
-  /** Debug: print the interruption roll (frac / P / outcome) to the casting player on each resume. */
-  var interruptionDebug: Boolean = false
 }

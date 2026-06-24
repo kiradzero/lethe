@@ -60,10 +60,28 @@ class AltarCoreBlockEntity(pos: BlockPos, state: BlockState) :
   // now — a [subsystem] cache with neighbor-change invalidation lands in subtask 4c.
   private val reserve = SubsystemReserve()
 
-  private fun reserveMax(): Double =
-      level?.let { subsystem(it).capacity * LetheTunables.storageCapacityPerBlock } ?: 0.0
+  // Per-tick memo of the subsystem aggregate. reserveMax/reserveRate — and thus every
+  // TabletCastSource cap read + charge (charge runs once per target) — need it within one tick;
+  // recomputing the O(r³) heart scan on every access was the dominant tablet cost. Keyed on gameTime,
+  // so a structural change (a heart added/removed) is reflected next tick (docs/cast-performance.md
+  // §L2). Transient; rebuilt on demand after a reload.
+  private var aggCache: AltarAggregate.Subsystem? = null
+  private var aggTick: Long = Long.MIN_VALUE
 
-  private fun reserveRate(): Double = level?.let { subsystem(it).throughput } ?: 0.0
+  private fun currentSubsystem(): AltarAggregate.Subsystem? {
+    val lvl = level ?: return null
+    val now = lvl.gameTime
+    aggCache?.let { if (aggTick == now) return it }
+    return subsystem(lvl).also {
+      aggCache = it
+      aggTick = now
+    }
+  }
+
+  private fun reserveMax(): Double =
+      currentSubsystem()?.let { it.capacity * LetheTunables.storageCapacityPerBlock } ?: 0.0
+
+  private fun reserveRate(): Double = currentSubsystem()?.throughput ?: 0.0
 
   /** Charges [amount] μ against the reserve for a tablet (all-or-nothing, never lethal, no blood). */
   fun chargeReserve(amount: Double, nowTick: Int): ManaPool.Charged =

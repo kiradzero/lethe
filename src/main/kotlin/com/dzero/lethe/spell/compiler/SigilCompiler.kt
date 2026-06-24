@@ -9,6 +9,7 @@ import com.dzero.lethe.spell.glyph.ValueType
 import com.dzero.lethe.spell.glyph.asList
 import com.dzero.lethe.spell.ir.Activation
 import com.dzero.lethe.spell.ir.SigilNode
+import com.dzero.lethe.spell.metrics.SpellMetrics
 import java.util.IdentityHashMap
 
 /** Present when the root was an `embed` wrapper: the sigil is to be stored, not cast. */
@@ -176,8 +177,28 @@ object SigilCompiler {
     // needs a per-element context copy then; otherwise it iterates in place (docs/for-each.md §4b). Run
     // unconditionally: an empty loopLocal means every loop tags false (the IR default is conservative).
     val tagged = steps.map { tagForEach(it, loopLocal) }
-    return if (ok) CompiledSigil(tagged, bindings, loopLocal) else null
+    // Bake each effect/hold step's functional (perCast) μ now, so the runtime charges it from a field
+    // instead of re-walking the expr trees per effect per tick (docs/cast-performance.md §L1).
+    val priced = tagged.map { priceStep(it, bindings) }
+    return if (ok) CompiledSigil(priced, bindings, loopLocal) else null
   }
+
+  // Recursively stamps the compile-time functional cost onto every effect/hold step (a for_each body
+  // included). Pure over the IR + bindings — the live `× resist` and runtime magnitude stay
+  // runtime-unknown (SpellMetrics.uncertainties names them). The for_each source/period and the stagger
+  // period carry no per-tick functional charge in the runtime, so they are left unpriced here.
+  private fun priceStep(step: Step, bindings: Map<BindingId, Expr>): Step =
+      when (step) {
+        is Step.Effect -> Step.Effect(priceEffect(step.effect, bindings))
+        is Step.Stagger -> step.copy(body = priceEffect(step.body, bindings))
+        is Step.ForEach -> step.copy(body = step.body.map { priceStep(it, bindings) })
+        is Step.Hold -> step.copy(functionalCost = SpellMetrics.functionalCost(step.value, bindings))
+        is Step.Delay,
+        is Step.Record -> step
+      }
+
+  private fun priceEffect(e: CompiledEffect, bindings: Map<BindingId, Expr>): CompiledEffect =
+      e.copy(functionalCost = SpellMetrics.effectFunctionalCost(e, bindings))
 
   // Sets [Step.ForEach.needsPerElementCtx] = "this body references a loop-local binding". Recurses into
   // a nested for_each body (none today — the body rejects nested loops — but future-proof + free).
@@ -245,7 +266,8 @@ object SigilCompiler {
       }
     }
 
-    // Classify the value children: the LIST_ENTITY is the list; a NUMBER is the (optional) period.
+    // Classify the value children: a LIST_ENTITY or LIST_VEC3 is the list to iterate (entity loop vs
+    // position loop — `each` is ⊤, so one body shape serves both); a NUMBER is the (optional) period.
     var source: Expr? = null
     var listCount = 0
     var period: Expr? = null
@@ -261,7 +283,8 @@ object SigilCompiler {
       if (e == null) {
         ok = false
       } else when (e.type) {
-        ValueType.LIST_ENTITY -> { listCount++; if (source == null) source = e }
+        ValueType.LIST_ENTITY,
+        ValueType.LIST_VEC3 -> { listCount++; if (source == null) source = e }
         ValueType.NUMBER -> { periodCount++; if (period == null) period = e }
         else -> {
           diag.at(v) { diag.report(CompileError.TypeMismatch(v.glyph, ValueType.LIST_ENTITY, e.type)) }
@@ -591,10 +614,14 @@ object SigilCompiler {
           return@at null
         }
         val expr = inferExpr(node, diag) ?: return@at null
-        // ⊥ (continue) coerces to any expected type; ⊤ (an ANY slot, e.g. no_effect) accepts any type.
+        // ⊥ (continue) coerces to any expected type; ⊤ (ANY) is bidirectional — an ANY *slot* (no_effect)
+        // accepts any value, and an ANY *value* (`each`, resolved by the consuming slot at runtime) fits
+        // any slot. So a position loop's `break_block(each)` and an entity loop's `ignite(each)` both
+        // type-check off the one `each` glyph (docs/for-each.md §6).
         val matches =
             expr.type == ValueType.NEVER ||
                 expected == ValueType.ANY ||
+                expr.type == ValueType.ANY ||
                 expr.type == expected ||
                 (iterable && expr.type == expected.asList)
         if (!matches) {

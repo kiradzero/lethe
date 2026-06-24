@@ -155,7 +155,10 @@ sealed class Expr {
       get() =
           when (kind) {
             TargetKind.SELF -> ValueType.ENTITY
-            TargetKind.EACH -> ValueType.ENTITY
+            // `each` is the current loop element, typed ⊤ (ANY): one surface glyph serves both an entity
+            // loop and a position loop, the consuming slot picks how it resolves (entity → currentTarget,
+            // vec3 → currentPos). See docs/for-each.md §6.
+            TargetKind.EACH -> ValueType.ANY
             TargetKind.AREA -> ValueType.LIST_ENTITY
           }
   }

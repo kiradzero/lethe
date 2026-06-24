@@ -1,7 +1,29 @@
-# `for_each` — explicit iteration (design doc, pre-code)
+# `for_each` — explicit iteration (design doc)
 
-Status: **design only, no code** (2026-06-23). Supersedes the implicit per-effect iteration and the
-standalone `stagger`. Background + the rejected patches are in the `spell-iteration-redesign` memory.
+Status: **MID-IMPLEMENTATION (2026-06-24).** Supersedes the implicit per-effect iteration and the
+standalone `stagger`. Background + rejected patches: `spell-iteration-redesign` memory.
+
+> ## Mid-implementation checkpoint (2026-06-24) — READ THIS FIRST
+> Where the code actually is (uncommitted; build + 355 JUnit green; runtime verified in-game for the
+> shapes below):
+> - **DONE:** phases 1a/1b/2a + opt-(a). **L1** (compile-time `CompiledEffect.functionalCost` /
+>   `Step.Hold.functionalCost`; dead `Report.metrics` removed) + **L2** (per-tick `subsystem()` memo on
+>   the core; tablet core-ref cache + lexicon-epoch gate) from `docs/cast-performance.md`.
+> - **DONE — `each_pos`:** `each` is **⊤ (ANY)-typed** (one glyph; resolved by the consuming slot), NOT
+>   the `EACH_POS`/scope-threading sketch in §6 below. `for_each` source accepts `LIST_VEC3`; runtime
+>   adds `ctx.currentPos`, dispatches entity-vs-position by glyph domain, iterates `List<Any>` via
+>   `bindElement`/`copyForElement`. (Supersedes §6's "lowering splits to Expr.EachPos".)
+> - **DONE — 2b VM is now the SOLE engine.** The flat `runStepsFrom`/`resumeAfterPark`/stagger+foreach
+>   tails were DELETED (no flag, no A/B). `Frame.Ring/Loop/Gap/StaggerTail` per §4c.
+> - **DONE — damage-pressure interruption CUT** (too punishing): no `Interruption`/`castScale`/
+>   `Drift.scaled`. External break KEPT (`SpellScheduler.casterValid` death/dimension + `.cancel`).
+>   (Supersedes §4a/§4b/§4c interruption text.)
+> - **NOT YET DONE (A2 remainder, next):** (1) lift `ForEachBodyTimeSpread` — the compiler still rejects
+>   `timer`/nested `for_each` in a body even though the VM runs them; (2) `period`(ticks) → **batch size
+>   (elements/iteration)**, all time-spreading via `timer` in body; (3) DELETE `Stagger`. Then editor
+>   (phase 4 — the for_each body is NOT yet an editable effect-ring container; only castable via
+>   `/lethe cast`), L4, L5. Docs below (§4a/§4b/§4c/§6/§10) predate this checkpoint — trust this box on
+>   conflict.
 
 ## 1. Problem
 
@@ -73,6 +95,10 @@ all elements into one `TickUnit` burst (can't dodge the μ/tick cap); a periodic
 as its own separately-metered tick over the period (genuinely gentler), exactly as stagger does now.
 
 ## 4a. Continuation-VM spec (phase 2b, concrete)
+
+> **§4c below is the resolved, implement-against spec.** §4a/§4b are the original sketch; where §4c
+> differs (accumulator/span ownership, the interruption mechanism, nesting `currentTarget`, `Stagger`),
+> §4c wins.
 
 Phase 2a already does the *periodic* case (one body per `period`) by reusing the `scheduleStaggerTail`
 parking pattern — no general VM needed. Phase 2b is only for a `delay`/`timer` sitting **between body
@@ -176,6 +202,154 @@ tick would pile up overlapping continuations. The tablet/altar layer (4c) should
 call, but the VM already exposes the predicate (`SpellScheduler.pending.any { it.ctx === ctx }`, as in
 `signalIfIdle`).
 
+## 4c. Phase 2b — resolved implementation spec
+
+This section resolves the points §4a/§4b left open and is the spec to build against. Grounded in the
+real signatures: `fireTick(units, span, ctx)`, `planEffect`, `SpellScheduler.schedule(ctx, ticks){…}`,
+`SpellContext.copy(currentTarget=, loopCache=)`, `rollInterruption(ctx, elapsed)`.
+
+### Frames
+
+```kotlin
+private sealed interface Frame {
+  // A cursor into a step list. The root cast AND every loop-body instance are Rings — one code path.
+  // [element] (loop bodies only) is re-asserted as ctx.currentTarget on every visit, so the innermost
+  // `each` is correct after a park OR after a nested inner loop clobbered the shared ctx (null = root).
+  class Ring(val steps: List<Step>, var index: Int, val ctx: SpellContext, val element: Entity?) : Frame
+  // The only iteration-aware frame: spawns one body Ring per element; restores currentTarget on exit.
+  class Loop(
+      val elements: List<Entity>, var cursor: Int, val body: List<Step>,
+      val ctx: SpellContext, val period: Long, val needsPerElementCtx: Boolean,
+      val savedTarget: Entity?,  // ctx.currentTarget before the loop — restored when the Loop pops
+  ) : Frame
+  // A periodic element boundary: flush the open tick at span=period, then optionally park `period` ticks.
+  class Gap(val period: Long, val park: Boolean) : Frame
+}
+```
+
+The continuation is an `ArrayDeque<Frame>` (top = next to run). It is the **only** state captured across
+a park (see below).
+
+### Accumulator & span (resolved)
+
+The open tick (`ArrayList<TickUnit>`) is **local to one `drive()` call**, not threaded across parks:
+every park boundary flushes it (`fireTick(…); clear()`) before `schedule`, so each resumed `drive()`
+starts with an empty tick. Hence the captured continuation is the **deque alone** — no `(units, span)`
+travels with it (sharpens §4a/§4b). `span` is therefore not carried state; it is decided at the flush
+site: a `Delay` park and the final empty-deque flush use `span = 1`; a `Gap` uses `span = period`. A
+periodic element's body units are the only units open when its `Gap` flushes (the previous `Gap` / the
+loop-entry flush cleared the tick), so the span is unambiguous.
+
+### Driver
+
+```
+fun drive(cont: ArrayDeque<Frame>, ctx) {
+  val tick = ArrayList<TickUnit>()
+  try {
+    while (cont.isNotEmpty()) when (val f = cont.last()) {
+      is Ring -> { f.element?.let { f.ctx.currentTarget = it }; stepRing(f, cont, tick) }   // may RETURN on Delay
+      is Loop -> stepLoop(f, cont, tick)
+      is Gap  -> { fireTick(tick, f.period, ctx); tick.clear(); cont.removeLast()
+                   if (f.park) { schedule(ctx, f.period) { resumeDrive(cont, ctx, f.period) }; return } }
+    }
+    fireTick(tick, 1, ctx)                       // deque drained → final burst
+  } catch (_: AbortCast) { cont.clear(); SpellScheduler.cancel(ctx) }   // `break`: drop the continuation
+}
+```
+
+`stepRing(f)` handles `f.steps[f.index]` then `f.index++` (mirrors today's `runStepsFrom` body):
+- `Effect` → `tick += planEffect(effect, f.ctx)`; `Hold` → functional-cost unit + `forceValue`.
+- `Delay` (with a step still after it) → `fireTick(tick,1,ctx); tick.clear();
+  schedule(ctx, ticks){ resumeDrive(cont,ctx,ticks) }; return` (the deque *is* the saved tail). A
+  trailing delay is a no-op, as today.
+- `ForEach` → resolve `elements`/`period` (catch `SkipEffect` → empty/0). If `period>0 &&
+  elements.size>1`: **flush the open tick at span 1** (close the prior instant steps, as 2a does) then
+  push `Loop(period=…)`; else push `Loop(period=0)`. `f.index` is already advanced, so the suspended
+  Ring resumes after the loop when the `Loop` pops.
+- `Stagger` → see the Stagger note.
+- past the last step → `cont.removeLast()` (pop; control returns to the parent Loop, or drains the deque).
+
+`stepLoop(f)`:
+- `cursor == elements.size` → `f.ctx.currentTarget = f.savedTarget`; `cont.removeLast()`.
+- else `el = elements[cursor]`, `last = cursor == size-1`, `cursor++`:
+  - body ctx: `needsPerElementCtx ? f.ctx.copy(currentTarget=el, loopCache=mutableMapOf())` (then
+    `Ring.element = null` — the copy already carries it) `: f.ctx` (then `Ring.element = el`, re-asserted
+    per visit). The `copy()` (with a fresh `loopCache`) happens **once per element**, not per visit.
+  - `if (period>0)` push `Gap(period, park = !last)` first, then `Ring(body,0,bodyCtx,element)` on top
+    (so the Ring runs, then its trailing `Gap` flushes/parks). Else (sync) push only the `Ring`.
+
+`resumeDrive(cont, ctx, gap)` = sample interruption (below), then `drive(cont, ctx)`.
+
+### Mid-body delay & nesting (fall out)
+
+A body `delay` parks its own body `Ring` mid-list; on resume the **same** `Ring` (same `bodyCtx`, so the
+per-element `loopCache` survives the gap — §5) continues. Elements run **sequentially** (the `Loop`
+advances only after a body `Ring` pops), but tick boundaries are time-based: element *i*'s post-delay
+steps and element *i+1*'s pre-delay steps that land on the same server tick share one metered burst
+(can't dodge the μ/tick cap — correct). Nested loops need no depth handling: a body step that is itself
+a `Step.ForEach` pushes another `Loop`. `each` names the **innermost** element (decision 3): the in-place
+`Ring.element` re-assert restores the right `currentTarget` after an inner loop clobbers the shared ctx,
+and each `Loop` restores `savedTarget` on pop, so an outer-body `each` after an inner loop is correct.
+(Per-element `loopLocal` reuse + nesting uses `copy()` ctxs, which never alias — naturally correct.)
+
+### Allocation
+
+One `Frame.Ring` per element (vs. opt-(a)'s zero-alloc in-place loop), plus the deque. The expensive
+part — the `copy()` + `loopCache` map — is still gated by `needsPerElementCtx` (in-place otherwise). The
+body's per-effect functional cost reads the **compile-time precomputed field** (`docs/cast-performance.md`
+§L1), so a loop body costs no expr re-walk per element. Per §4b(4) / the perf doc the
+`getEntitiesOfClass` AABB scan dominates the per-tick budget, not the interpreter; pool the deque /
+`Ring`s (L5) only if profiling says so. The flat synchronous path may stay as a fast lane during
+transition, but the §4a goal is one driver.
+
+### break / continue
+
+- `continue` (`SkipEffect`): unchanged, stays **local** — caught in `planEffect` (target resolution)
+  and in `fireTick` (per-target magnitude); it never reaches the driver. §4b's correction holds.
+- `break` (`AbortCast`): the single `catch` in `drive()` clears the deque + `SpellScheduler.cancel(ctx)`.
+  Because `drive()` runs both the initial cast and every resumed segment, that one catch replaces
+  `runFrom`'s and both `scheduleTail`s'.
+
+### Interruption (resolved — replaces `Drift.scaled` + sigil swap)
+
+The flat path swaps in `Drift.scaled(sigil, factor)` for the remaining steps; a deque of frames over
+different step lists can't swap one sigil. Replace it with a **cumulative whole-cast magnitude scale**:
+- add `var castScale: Double = 1.0` to `SpellContext` (a whole-cast value; `copy()` carries it, like
+  `cache`/`listBudget`).
+- `resumeDrive` samples `rollInterruption(ctx, gap)` (exactly where `resumeAfterPark`/`scheduleStaggerTail`
+  do now): `NONE` → continue; `DRIFT` → `ctx.castScale *= r.magnitudeFactor`; `DEBUFF` → same `*=` +
+  `applyInterruptDebuff(ctx)`; `TERMINATE` → `cont.clear(); return` (drop the rest, fire nothing).
+- fold `castScale` into **both** cost and magnitude (so a fizzled cast is cheaper *and* weaker, exactly
+  as `Drift.scaled` did — it wrapped the NUMBER arg, which `manaPerTarget` reads):
+  - cost: `glyph.mana.eval(magnitude * ctx.castScale)` on the NUMBER-magnitude path (the
+    `add_entity_velocity` VEC3-length path stays unscaled, mirroring `scaleEffect`'s NUMBER-only rule).
+  - apply: `Drift.scaleEffect(effect, perTickFactor * ctx.castScale)`.
+- Multiplicative across successive interrupted parks — same compounding the flat path gets by re-scaling
+  an already-scaled sigil through successive `resumeAfterPark`s. `Drift.scaled` then has no caller and is
+  deleted with the flat path. (Asymmetry to keep in mind: per-tick φ-drift is **cost-neutral** — apply
+  only; the interruption `castScale` touches cost too. That is the existing behaviour, preserved.)
+
+### Stagger
+
+Phase 2b keeps `Step.Stagger` on a thin `Frame.Stagger(elements: List<TargetFire>, cursor, period)` — a
+`Gap`-parked periodic frame over a *pre-resolved* `TargetFire` list, whose tail re-enters `drive(cont)`
+instead of `resumeAfterPark(sigil, idx)`. It is **not** lowered to `Frame.Loop` yet: `Stagger` also
+covers `LIST_VEC3` (cube), which the entity-only `Loop` can't iterate until `each_pos` (§6) lands. Phase
+3 deletes `Frame.Stagger` once `Stagger`→`for_each` lowering + position loops exist.
+
+### Engagement, migration & proofs
+
+- `execute` seeds the deque: `drive(ArrayDeque(listOf(Ring(sigil.steps, 0, ctx, null))), ctx)`.
+- Land **behind the flat path**: a `LetheTunables` flag (or a parallel `executeVm`) routes to the VM;
+  default flat until the proofs re-green. Then lift `CompileError.ForEachBodyTimeSpread` (allow `delay` /
+  nested `for_each` in a body) and delete `runStepsFrom`, `resumeAfterPark`, `scheduleStaggerTail`,
+  `scheduleForEachTail`, `fireForEachElement`, and `Drift.scaled`.
+- Proofs are in-game (no MC in JUnit): re-run `/lethe staggertest|gambittest|foreachtest`, then manual
+  casts of (i) a `timer` between two root effects, (ii) a `delay` **inside** a `for_each` body, (iii) a
+  nested `for_each`, (iv) the interruption ladder under sustained damage (DRIFT/DEBUFF/TERMINATE).
+  A headless `/lethe vmtest` (drive the deque over a stub `fireTick` asserting tick/span/order) is worth
+  adding — the driver's step-walk is MC-free if `fireTick` is injectable.
+
 ## 5. Per-element value reuse (the core fix)
 
 The trap: cost/apply closures run *later* in `fireTick`, so a per-element local can't live in a shared
@@ -211,8 +385,19 @@ Barrier example becomes one loop:
 
 ## 6. Scope & nesting semantics (v1)
 
-- `each` = innermost loop element (entity). A position loop needs a `each_pos` (VEC3) analog, or `each`
-  is typed by the loop source — **open**, lean to a single `each` typed by source.
+- `each` = innermost loop element. **RESOLVED (2026-06-24): one surface `each` glyph, typed by the
+  enclosing loop's source** — `LIST_ENTITY` source ⇒ `each : ENTITY`, `LIST_VEC3` source ⇒ `each :
+  VEC3`. The editor shows one `each` leaf; the compiler infers its type from the (single) source and
+  errors if it lands in a slot of the wrong type. Lowering splits by inferred type: entity-each stays
+  `Expr.Targets(EACH)` (reads `ctx.currentTarget`); pos-each lowers to a new `Expr.EachPos` (VEC3,
+  reads a new `ctx.currentPos: Vec3?`). The IR has two each-forms regardless (typed `Expr` is the
+  pattern); "one glyph" is the surface/editor convenience. Runtime: `Frame.Loop` carries a sealed
+  `LoopSource { Entities(List<Entity>) | Positions(List<Vec3>) }`; the body Ring binds `currentTarget`
+  (entities) or `currentPos` (positions). `loopLocal`/`needsPerElementCtx` work unchanged for both.
+  This lets `for_each(cube(a,b)) { effect_break_block(each); effect_bonemeal(each) }` iterate positions
+  and **deletes `Step.Stagger` + `Frame.Stagger` entirely** (phase 3) — position loops are also the
+  *cheaper* iteration (no AABB scan, no `MagicResist` except `break_block`; `currentPos` is a value).
+  See `docs/cast-performance.md` §4.
 - A `for_each` inside a `for_each` is *allowed by the runtime* (frame stack handles it) but inner `each`
   shadows outer with no way to name the outer element. v1: **allow but document the shadowing**; revisit
   named loop vars before encouraging nested loops.
@@ -288,8 +473,10 @@ IR/runtime land. Lower via `EditorSerializer`/`EditorReconstructor` to `Step.For
   ahead of the VM (the `Frame.Loop` consumes the same tag). JUnit: `plainLoopNeedsNoPerElementCtx`,
   `loopLocalBodyNeedsPerElementCtx`.
 - **2b — continuation VM (TODO, the hard half).** A `delay`/`timer` *between* body steps (arbitrary
-  mid-body time-spreading) + nested for_each still need the frame-stack continuation; spec in §4a/§4b.
-  Land it behind the flat path; re-green stagger/timer/interruption proofs in-game.
+  mid-body time-spreading) + nested for_each still need the frame-stack continuation. **Resolved spec:
+  §4c** (Frame.Ring/Loop/Gap, deque-only continuation, span-at-flush, `ctx.castScale` replacing
+  `Drift.scaled`, thin `Frame.Stagger`). Land it behind the flat path; re-green stagger/timer/
+  interruption proofs in-game.
 - **3 — unify/migrate**: lists iterable *only* via `for_each`; migrate fixtures/tests (§9).
 - **4 — editor**: `for_each` node form (source region + body region) + `each` leaf; serializer/
   reconstructor; HUD pricing.

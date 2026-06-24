@@ -14,7 +14,6 @@ import com.dzero.lethe.spell.mana.Faction
 import com.dzero.lethe.spell.mana.SourceResolver
 import com.dzero.lethe.spell.metrics.SpellMetrics
 import net.minecraft.core.BlockPos
-import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.effect.MobEffects
@@ -50,11 +49,6 @@ object SigilRuntime {
   // Tolerance for == / != on floating-point operands.
   private const val EPSILON = 1e-9
 
-  // Interruption-pressure decay per undamaged tick (rev 2 §2, placeholder): pressure falls toward 0 at
-  // this rate while the caster takes no damage, so a recovered cast can resume. Full pressure clears in
-  // ~1/this ticks.
-  private const val PRESSURE_DECAY_PER_TICK = 0.003
-
   sealed class CastResult {
     object Cast : CastResult()
 
@@ -67,17 +61,15 @@ object SigilRuntime {
   private object SkipEffect : RuntimeException(null, null, false, false)
 
   // Thrown when evaluation reaches a `break` sentinel (Expr.Skip with abort = true): it unwinds past
-  // the per-effect SkipEffect catch up to runFrom, which drops any parked tail and ends the cast.
+  // the per-effect SkipEffect catch up to the driver's single catch, which drops the continuation and
+  // ends the cast.
   private object AbortCast : RuntimeException(null, null, false, false)
 
   fun execute(sigil: CompiledSigil, ctx: SpellContext): CastResult {
     // [ctx] already carries the spell's Gambit bindings (SpellCaster prepared it) — completion/feedback
-    // must key off this same object, so we do NOT re-copy here.
-    val c = ctx
-    // Baseline for the interruption accumulator: damage taken from now on (e.g. during a timer delay)
-    // is captured by the first parked sample.
-    c.interrupt.lastHealth = c.source.entity?.health ?: Float.NaN
-    return runFrom(sigil, 0, c)
+    // must key off this same object, so we do NOT re-copy here. Casting runs on the continuation-frame
+    // VM (docs/for-each.md §4c) — the sole engine.
+    return executeVm(sigil, ctx)
   }
 
   // One resolved effect for a tick: [functionalCost] (its branch's calc cost, charged once when the tick
@@ -96,145 +88,257 @@ object SigilRuntime {
       get() = targets.isNotEmpty()
   }
 
-  // A `break` anywhere in a synchronous tick unwinds here as AbortCast: drop any parked tail (a running
-  // stagger / pending timer) so nothing resumes, then close the cast normally.
-  private fun runFrom(sigil: CompiledSigil, start: Int, ctx: SpellContext): CastResult =
-      try {
-        runStepsFrom(sigil, start, ctx)
-      } catch (_: AbortCast) {
-        SpellScheduler.cancel(ctx)
-        CastResult.Cast
+  // ── Continuation-frame VM (docs/for-each.md §4c) ─────────────────────────────
+  // The sole cast engine: ONE driver over an ArrayDeque<Frame> continuation. The root cast and every
+  // for_each body are Frame.Ring (one code path); Frame.Loop is the only iteration-aware frame;
+  // Frame.Gap is a periodic element boundary; Frame.StaggerTail hosts the (being-removed) Stagger.
+  // Supports mid-body delay (a timer between body steps) and nested for_each — the continuation handles
+  // both for free. Reuses planEffect/fireTick/staggerElements.
+  private sealed interface Frame {
+    // A cursor into a step list — root cast AND every loop body (one code path). [element] (loop bodies
+    // in in-place mode) is re-asserted as the current target/pos on each visit, so innermost `each`
+    // survives a park or a nested inner loop clobbering the shared ctx; null for the root ring and
+    // copy-mode bodies (whose ctx already carries the element).
+    class Ring(val steps: List<Step>, var index: Int, val ctx: SpellContext, val element: Any?) : Frame
+
+    // The one iteration-aware frame: spawns a body Ring per element; restores currentTarget/Pos on pop.
+    class Loop(
+        val elements: List<Any>,
+        var cursor: Int,
+        val body: List<Step>,
+        val ctx: SpellContext,
+        val period: Long,
+        val needsPerElementCtx: Boolean,
+        val savedTarget: Entity?,
+        val savedPos: Vec3?,
+    ) : Frame
+
+    // A periodic element boundary: flush the open tick at span = period, then optionally park.
+    class Gap(val period: Long, val park: Boolean) : Frame
+
+    // The legacy Step.Stagger as a VM frame: one pre-resolved TargetFire fired per period. Element 0
+    // fires inline at the Step.Stagger site; this parks the rest. Deleted in phase 3 once Stagger lowers
+    // to a position for_each.
+    class StaggerTail(val elements: List<TargetFire>, var cursor: Int, val period: Long) : Frame
+  }
+
+  // The captured continuation: the deque plus cross-segment flags. ONLY this survives a park — the open
+  // tick is local to each drive() call (flushed at every park, so each resume starts with an empty one).
+  private class DriveState(val cont: ArrayDeque<Frame>, val ctx: SpellContext) {
+    var anyTarget = false
+    var parked = false
+  }
+
+  private fun executeVm(sigil: CompiledSigil, ctx: SpellContext): CastResult {
+    val st = DriveState(ArrayDeque(), ctx)
+    st.cont.addLast(Frame.Ring(sigil.steps, 0, ctx, null))
+    drive(st)
+    return if (st.parked || st.anyTarget) CastResult.Cast
+    else CastResult.Suppressed("no valid targets in range")
+  }
+
+  // The single driver. Walks the top frame, accumulating into a drive-local tick; flushes + schedules at
+  // every park (Delay, periodic Gap, stagger tail) where the deque IS the saved continuation. A `break`
+  // (AbortCast) unwinds to the one catch → drop the whole continuation. `continue` stays local (caught in
+  // planEffect / fireTick, never reaching here). span is decided at the flush site (Gap = period, else 1).
+  private fun drive(st: DriveState) {
+    val cont = st.cont
+    val ctx = st.ctx
+    st.parked = false
+    val tick = ArrayList<TickUnit>()
+    try {
+      while (cont.isNotEmpty()) {
+        when (val f = cont.last()) {
+          is Frame.Ring -> {
+            if (f.element != null) bindElement(f.ctx, f.element)
+            if (f.index >= f.steps.size) {
+              cont.removeLast()
+              continue
+            }
+            val step = f.steps[f.index]
+            f.index++
+            when (step) {
+              is Step.Effect ->
+                  planEffect(step.effect, f.ctx).let {
+                    tick += it
+                    if (it.hasTargets) st.anyTarget = true
+                  }
+              is Step.Hold -> {
+                tick += TickUnit(step.functionalCost, emptyList())
+                forceValue(step.value, f.ctx)
+              }
+              is Step.ForEach -> pushLoop(step, f.ctx, cont, tick)
+              is Step.Stagger -> if (pushStagger(step, f.ctx, cont, tick, st)) return
+              is Step.Delay ->
+                  if (hasMoreWork(cont)) {
+                    fireTick(tick, 1L, ctx)
+                    tick.clear()
+                    val ticks = evalNumber(step.ticks, f.ctx).toLong().coerceAtLeast(0L)
+                    park(st, ticks)
+                    return
+                  }
+              is Step.Record -> {}
+            }
+          }
+          is Frame.Loop -> stepLoop(f, cont)
+          is Frame.Gap -> {
+            fireTick(tick, f.period, ctx)
+            tick.clear()
+            cont.removeLast()
+            if (f.park) {
+              park(st, f.period)
+              return
+            }
+          }
+          is Frame.StaggerTail -> {
+            fireTick(listOf(TickUnit(0.0, listOf(f.elements[f.cursor]))), f.period, ctx)
+            if (!ctx.source.alive) {
+              cont.clear()
+              return
+            }
+            f.cursor++
+            if (f.cursor < f.elements.size) {
+              park(st, f.period)
+              return
+            }
+            cont.removeLast()
+          }
+        }
+      }
+      fireTick(tick, 1L, ctx)
+    } catch (_: AbortCast) {
+      cont.clear()
+      SpellScheduler.cancel(ctx)
+    }
+  }
+
+  // A Delay only parks when something would still run (a trailing delay is a no-op, as in flat).
+  private fun hasMoreWork(cont: ArrayDeque<Frame>): Boolean =
+      cont.any { f ->
+        when (f) {
+          is Frame.Ring -> f.index < f.steps.size
+          is Frame.Loop -> f.cursor < f.elements.size
+          is Frame.Gap -> true
+          is Frame.StaggerTail -> f.cursor < f.elements.size
+        }
       }
 
-  // Runs steps from [start] until the list ends or a delay/spread-stagger parks the remainder. Every
-  // Effect/Hold/instant-stagger accumulates into ONE tick, fired (charged + metered + drift-rolled) as a
-  // single throughput burst — so several effects in one tick can't dodge the μ/tick cap by splitting; the
-  // only way under the cap is spreading across ticks (delay/stagger), each its own separately-metered tick.
-  private fun runStepsFrom(sigil: CompiledSigil, start: Int, ctx: SpellContext): CastResult {
-    val tick = ArrayList<TickUnit>()
-    var anyTarget = false
-    var i = start
-    while (i < sigil.steps.size) {
-      when (val step = sigil.steps[i]) {
-        is Step.Effect ->
-            planEffect(step.effect, ctx).let {
-              tick += it
-              if (it.hasTargets) anyTarget = true
-            }
-        is Step.Hold -> {
-          // The held branch's calc cost is part of this tick's throughput; the value evaluates now
-          // (snapshotting any gambit) and applies nothing.
-          tick += TickUnit(SpellMetrics.functionalCost(step.value, ctx.bindings), emptyList())
-          forceValue(step.value, ctx)
+  // Pushes a Frame.Loop for a for_each. A periodic loop (period > 0, > 1 element) first flushes the open
+  // tick at span 1, closing the prior instant steps — the flat phase-2a behaviour, now a frame.
+  private fun pushLoop(
+      step: Step.ForEach,
+      ctx: SpellContext,
+      cont: ArrayDeque<Frame>,
+      tick: ArrayList<TickUnit>,
+  ) {
+    val elements: List<Any> =
+        try {
+          if (step.source.type == ValueType.LIST_VEC3) evalVec3List(step.source, ctx)
+          else evalEntities(step.source, ctx)
+        } catch (_: SkipEffect) {
+          emptyList()
         }
-        is Step.ForEach -> {
-          // Resolve the list once. Each element gets its own context copy with `each` bound to it and a
-          // FRESH loopCache — copy() shares the cache/listBudget/meter/interrupt holders, so throughput
-          // and budget stay coherent across the whole loop, while currentTarget + loopCache are private
-          // to the element (so an `each`-dependent loop-local value is computed once per element, and
-          // the body's lazy fire closures read the right one).
-          val elements =
-              try {
-                evalEntities(step.source, ctx)
-              } catch (_: SkipEffect) {
-                emptyList()
-              }
-          val period =
-              step.period?.let {
-                try {
-                  evalNumber(it, ctx).toLong()
-                } catch (_: SkipEffect) {
-                  0L
-                }
-              } ?: 0L
-          if (period > 0L && elements.size > 1) {
-            // Body-level stagger (phase 2a): close the instant tick (prior steps), fire element 0's
-            // whole body over the period, and park the rest one element per period — later steps block
-            // until the loop drains (§2 windowing), exactly like Step.Stagger but for a multi-effect body.
-            fireTick(tick, 1L, ctx)
-            tick.clear()
-            fireForEachElement(step.body, elements[0], period, ctx, step.needsPerElementCtx)
-            if (ctx.source.alive)
-                scheduleForEachTail(
-                    sigil, i + 1, step.body, elements, 1, period, ctx, step.needsPerElementCtx)
-            return CastResult.Cast
+    val period =
+        step.period?.let {
+          try {
+            evalNumber(it, ctx).toLong()
+          } catch (_: SkipEffect) {
+            0L
           }
-          // Synchronous: period ≤ 0 or a single element → expand every body into THIS tick. Only a body
-          // that uses a loop-local binding needs a per-element ctx copy (to isolate its loopCache);
-          // otherwise iterate in place — each effect's fire closure re-binds currentTarget anyway, so a
-          // plain AoE loop allocates nothing per element (docs/for-each.md §4b).
-          if (step.needsPerElementCtx) {
-            for (el in elements) {
-              val elemCtx = ctx.copy(currentTarget = el, loopCache = mutableMapOf())
-              if (planForEachBody(step.body, elemCtx, tick)) anyTarget = true
-            }
-          } else {
-            val saved = ctx.currentTarget
-            for (el in elements) {
-              ctx.currentTarget = el
-              if (planForEachBody(step.body, ctx, tick)) anyTarget = true
-            }
-            ctx.currentTarget = saved // don't leak the last element to steps after the loop
-          }
-        }
-        is Step.Record -> {} // write happened at submission; never reached (submit short-circuits)
-        is Step.Stagger -> {
-          val elements = staggerElements(step.body, ctx)
-          // The stagger body's calc cost is paid once this tick — resolving the set already ran the
-          // target tree, even if it yielded no elements (charged per-execution, not per-existence).
-          tick += TickUnit(SpellMetrics.effectFunctionalCost(step.body, ctx.bindings), emptyList())
-          if (elements.isNotEmpty()) {
-            anyTarget = true
-            val period =
-                try {
-                  evalNumber(step.period, ctx).toLong()
-                } catch (_: SkipEffect) {
-                  0L
-                }
-            if (period > 0L && elements.size > 1) {
-              // Close the instant tick (prior effects + the stagger's calc cost), then fire the first
-              // element as its own tick over the period and park the rest — each a separate tick. A
-              // longer period is genuinely gentler (cost/period μ/tick), not merely slower.
-              fireTick(tick, 1L, ctx)
-              tick.clear()
-              fireTick(listOf(TickUnit(0.0, listOf(elements[0]))), period, ctx)
-              if (ctx.source.alive)
-                  scheduleStaggerTail(sigil, i + 1, elements, 1, period, ctx)
-              return CastResult.Cast
-            }
-            // A single element, or period ≤ 0: everything fires THIS tick (instant), metered as one
-            // burst — so a 0-tick stagger can't launder an instant AoE past the rate cap.
-            tick += TickUnit(0.0, elements)
-          }
-        }
-        is Step.Delay -> {
-          val next = i + 1
-          // A trailing delay (nothing after it) is a no-op; only park when there is work to resume.
-          if (next < sigil.steps.size) {
-            fireTick(tick, 1L, ctx) // close this tick before the gap
-            tick.clear()
-            val ticks = evalNumber(step.ticks, ctx).toLong().coerceAtLeast(0L)
-            SpellScheduler.schedule(ctx, ticks) { resumeAfterPark(sigil, next, ctx, ticks) }
-            return CastResult.Cast
-          }
-        }
-      }
-      i++
+        } ?: 0L
+    val periodic = period > 0L && elements.size > 1
+    if (periodic) {
+      fireTick(tick, 1L, ctx)
+      tick.clear()
     }
-    fireTick(tick, 1L, ctx)
-    return if (anyTarget) CastResult.Cast else CastResult.Suppressed("no valid targets in range")
+    cont.addLast(
+        Frame.Loop(
+            elements,
+            0,
+            step.body,
+            ctx,
+            if (periodic) period else 0L,
+            step.needsPerElementCtx,
+            ctx.currentTarget,
+            ctx.currentPos,
+        ))
   }
+
+  // Advances a Frame.Loop by one element (spawning its body Ring) or pops it when exhausted. A periodic
+  // loop pushes a trailing Frame.Gap after the body Ring (park = not-last) — the gap flushes that
+  // element's tick at span = period and parks before the next, reproducing the flat cascade.
+  private fun stepLoop(f: Frame.Loop, cont: ArrayDeque<Frame>) {
+    if (f.cursor >= f.elements.size) {
+      f.ctx.currentTarget = f.savedTarget
+      f.ctx.currentPos = f.savedPos
+      cont.removeLast()
+      return
+    }
+    val el = f.elements[f.cursor]
+    val last = f.cursor == f.elements.size - 1
+    f.cursor++
+    val bodyCtx = if (f.needsPerElementCtx) f.ctx.copyForElement(el) else f.ctx
+    val element = if (f.needsPerElementCtx) null else el
+    if (f.period > 0L) cont.addLast(Frame.Gap(f.period, park = !last))
+    cont.addLast(Frame.Ring(f.body, 0, bodyCtx, element))
+  }
+
+  // The legacy Step.Stagger in the VM: charges the body's calc cost, fires element 0 inline this tick,
+  // and (periodic, > 1 element) flushes + parks the rest on a Frame.StaggerTail. Returns true if it
+  // parked (the caller then returns from drive). Mirrors the flat runStepsFrom Stagger branch.
+  private fun pushStagger(
+      step: Step.Stagger,
+      ctx: SpellContext,
+      cont: ArrayDeque<Frame>,
+      tick: ArrayList<TickUnit>,
+      st: DriveState,
+  ): Boolean {
+    val elements = staggerElements(step.body, ctx)
+    tick += TickUnit(step.body.functionalCost, emptyList())
+    if (elements.isEmpty()) return false
+    st.anyTarget = true
+    val period =
+        try {
+          evalNumber(step.period, ctx).toLong()
+        } catch (_: SkipEffect) {
+          0L
+        }
+    if (period > 0L && elements.size > 1) {
+      fireTick(tick, 1L, ctx)
+      tick.clear()
+      fireTick(listOf(TickUnit(0.0, listOf(elements[0]))), period, ctx)
+      cont.addLast(Frame.StaggerTail(elements, 1, period))
+      park(st, period)
+      return true
+    }
+    tick += TickUnit(0.0, elements)
+    return false
+  }
+
+  // Parks the continuation: marks parked + schedules a resume after [ticks] (skipped if the source died,
+  // exactly as the flat tails gate on alive). The deque (held by [st]) is the saved continuation.
+  private fun park(st: DriveState, ticks: Long) {
+    st.parked = true
+    if (st.ctx.source.alive) SpellScheduler.schedule(st.ctx, ticks) { resumeDrive(st) }
+  }
+
+  // Resumes a parked continuation by re-driving the saved deque. (SpellScheduler fires onComplete once
+  // nothing remains parked; it also drops the cast if the caster died / changed dimension.)
+  private fun resumeDrive(st: DriveState) = drive(st)
 
   // Resolves one effect's targets ONCE for the current tick (so the shared list budget is spent once),
   // returning a TickUnit of per-target fire closures. The functional (calc) cost is always carried —
   // resolving the target tree already ran its accessors/selectors and any world query, so an empty set
   // or a `continue` that abandoned the targets still pays for that work (charged per-execution, not
-  // per-existence). A `break` (AbortCast) propagates to runFrom.
+  // per-existence). A `break` (AbortCast) propagates to the driver's catch.
   private fun planEffect(effect: CompiledEffect, ctx: SpellContext): TickUnit {
-    val fc = SpellMetrics.effectFunctionalCost(effect, ctx.bindings)
+    val fc = effect.functionalCost
     return try {
-      val t = effect.target.type
-      if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY) {
+      // Dispatch by the glyph's domain, not the target expr's type: with `each` (⊤) the target type is
+      // ANY, so it can't pick entity vs position — but every effect glyph lives in exactly one of the
+      // entity/block tables, which IS its domain. A mistargeted `each` (entity glyph in a position loop
+      // or vice-versa) then resolves to an empty/ZERO target and no-ops, as a mistarget always has.
+      if (effect.glyph in entityEffects) {
         TickUnit(
             fc,
             evalEntities(effect.target, ctx).map { e ->
@@ -414,173 +518,23 @@ object SigilRuntime {
         emptyList()
       }
 
-  // Parks the stagger's remaining elements one per `period`, then resumes the spell at [resumeAt] once
-  // the last element has fired — so the steps after the stagger block until it drains (§2 windowing).
-  // Each element fires as its own tick (span = period, so cost/period μ/tick) with its own pressure +
-  // drift roll. Each period is also an interruption sample: TERMINATE stops the spread (and the rest of
-  // the spell); DEBUFF weakens the caster but the spread continues.
-  private fun scheduleStaggerTail(
-      sigil: CompiledSigil,
-      resumeAt: Int,
-      elements: List<TargetFire>,
-      idx: Int,
-      period: Long,
-      ctx: SpellContext,
-  ) {
-    SpellScheduler.schedule(ctx, period) {
-      // A `break` in this element's live magnitude throws AbortCast past fireTick's SkipEffect catch;
-      // the synchronous path catches it in runFrom, but outside runFrom there is no outer handler — an
-      // escaped AbortCast would surface in the server tick. Treat it as the cast ending: drop the tail.
-      try {
-        val r = rollInterruption(ctx, period)
-        if (r.kind == Interruption.Kind.TERMINATE) return@schedule // stop the spread, drop the rest
-        if (r.kind == Interruption.Kind.DEBUFF) applyInterruptDebuff(ctx)
-        fireTick(listOf(TickUnit(0.0, listOf(elements[idx]))), period, ctx)
-        if (!ctx.source.alive) return@schedule // a lethal blood cost ended the cast
-        if (idx + 1 < elements.size)
-            scheduleStaggerTail(sigil, resumeAt, elements, idx + 1, period, ctx)
-        else resumeAfterPark(sigil, resumeAt, ctx, period)
-      } catch (_: AbortCast) {
-        SpellScheduler.cancel(ctx)
+  // Binds one for_each element onto [ctx] for the body's evaluation: an entity → currentTarget, a
+  // position → currentPos. `each` (⊤) reads whichever the consuming slot needs (docs/for-each.md §6).
+  private fun bindElement(ctx: SpellContext, el: Any) {
+    when (el) {
+      is Entity -> ctx.currentTarget = el
+      is Vec3 -> ctx.currentPos = el
+    }
+  }
+
+  // A per-element ctx copy with a FRESH loopCache (isolated loop-local memo) and the element bound —
+  // entity → currentTarget, position → currentPos. Other holders (cache/listBudget/meter/…) stay shared.
+  private fun SpellContext.copyForElement(el: Any): SpellContext =
+      when (el) {
+        is Entity -> copy(currentTarget = el, loopCache = mutableMapOf())
+        is Vec3 -> copy(currentPos = el, loopCache = mutableMapOf())
+        else -> copy(loopCache = mutableMapOf())
       }
-    }
-  }
-
-  // ── for_each (body-level stagger, phase 2a) ─────────────────────────────────
-  // Plans a for_each body's steps into [units] under [bodyCtx] (whose currentTarget is the element):
-  // effects → one TickUnit each; a no_effect anchor forces its loop-local value to compute (snapshot
-  // into the element's loopCache) even if a later branch would skip it. Returns whether any effect
-  // resolved a target. Shared by the synchronous loop and the periodic tail.
-  private fun planForEachBody(
-      body: List<Step>,
-      bodyCtx: SpellContext,
-      units: MutableList<TickUnit>,
-  ): Boolean {
-    var any = false
-    for (b in body) when (b) {
-      is Step.Effect -> planEffect(b.effect, bodyCtx).let { units += it; if (it.hasTargets) any = true }
-      is Step.Hold -> {
-        units += TickUnit(SpellMetrics.functionalCost(b.value, bodyCtx.bindings), emptyList())
-        forceValue(b.value, bodyCtx)
-      }
-      else -> {} // compiler-enforced: body is effects + no_effect only
-    }
-    return any
-  }
-
-  // Fires ONE for_each element's whole body as a single tick over [span] ticks. [needsPerElementCtx]
-  // (compile-time tag): a body using a loop-local binding gets a fresh per-element ctx (isolated
-  // loopCache); otherwise iterate in place (each effect's fire closure re-binds currentTarget anyway).
-  // Resolved + fired as its own metered tick (cost/span μ/tick), like a stagger element.
-  private fun fireForEachElement(
-      body: List<Step>,
-      el: Entity,
-      span: Long,
-      ctx: SpellContext,
-      needsPerElementCtx: Boolean,
-  ) {
-    val units = ArrayList<TickUnit>(body.size)
-    if (needsPerElementCtx) {
-      planForEachBody(body, ctx.copy(currentTarget = el, loopCache = mutableMapOf()), units)
-      fireTick(units, span, ctx)
-    } else {
-      val saved = ctx.currentTarget
-      ctx.currentTarget = el
-      planForEachBody(body, ctx, units)
-      fireTick(units, span, ctx)
-      ctx.currentTarget = saved
-    }
-  }
-
-  // Parks a periodic for_each's remaining elements one body per [period], then resumes the spell at
-  // [resumeAt] once the last element has fired — the steps after the loop block until it drains. The
-  // exact shape of [scheduleStaggerTail], firing a whole body per element instead of one TargetFire:
-  // each period is an interruption sample (TERMINATE stops the spread, DEBUFF weakens but continues),
-  // each element its own metered tick, and a `break` (AbortCast) in a body magnitude ends the cast.
-  private fun scheduleForEachTail(
-      sigil: CompiledSigil,
-      resumeAt: Int,
-      body: List<Step>,
-      elements: List<Entity>,
-      idx: Int,
-      period: Long,
-      ctx: SpellContext,
-      needsPerElementCtx: Boolean,
-  ) {
-    SpellScheduler.schedule(ctx, period) {
-      try {
-        val r = rollInterruption(ctx, period)
-        if (r.kind == Interruption.Kind.TERMINATE) return@schedule // stop the spread, drop the rest
-        if (r.kind == Interruption.Kind.DEBUFF) applyInterruptDebuff(ctx)
-        fireForEachElement(body, elements[idx], period, ctx, needsPerElementCtx)
-        if (!ctx.source.alive) return@schedule // a lethal blood cost ended the cast
-        if (idx + 1 < elements.size)
-            scheduleForEachTail(sigil, resumeAt, body, elements, idx + 1, period, ctx, needsPerElementCtx)
-        else resumeAfterPark(sigil, resumeAt, ctx, period)
-      } catch (_: AbortCast) {
-        SpellScheduler.cancel(ctx)
-      }
-    }
-  }
-
-  // Re-enters a parked spell at [resumeAt], first sampling the interruption accumulator ([elapsedTicks]
-  // = ticks the segment waited). Ladder (Interruption): a wobble rescales the remaining magnitudes, a
-  // debuff also weakens the caster, a terminate drops the rest. With nothing left after [resumeAt]
-  // there is no work to disrupt, so the sample is skipped.
-  private fun resumeAfterPark(
-      sigil: CompiledSigil,
-      resumeAt: Int,
-      ctx: SpellContext,
-      elapsedTicks: Long,
-  ): CastResult {
-    if (resumeAt >= sigil.steps.size) return runFrom(sigil, resumeAt, ctx)
-    val r = rollInterruption(ctx, elapsedTicks)
-    return when (r.kind) {
-      Interruption.Kind.NONE -> runFrom(sigil, resumeAt, ctx)
-      Interruption.Kind.DRIFT -> runFrom(Drift.scaled(sigil, r.magnitudeFactor), resumeAt, ctx)
-      Interruption.Kind.DEBUFF -> {
-        applyInterruptDebuff(ctx)
-        runFrom(Drift.scaled(sigil, r.magnitudeFactor), resumeAt, ctx)
-      }
-      Interruption.Kind.TERMINATE -> CastResult.Suppressed("cast interrupted (damage)")
-    }
-  }
-
-  // Disruption-pressure accumulator (rev 2 §2): damage taken since the previous sample adds
-  // damage/maxHealth (healing and absolute HP ignored — only damage and time matter); an undamaged
-  // span decays the pressure toward 0, proportional to [elapsedTicks]. The pressure is both the chance
-  // the cast is interrupted now and the severity selector. Echoed to the debug HUD.
-  private fun rollInterruption(ctx: SpellContext, elapsedTicks: Long): Interruption.Result {
-    // No entity (a tablet) → nothing can be damaged mid-cast, so there is no interruption pressure.
-    val caster = ctx.source.entity ?: return Interruption.Result(Interruption.Kind.NONE, 1.0)
-    val s = ctx.interrupt
-    val cur = caster.health
-    val maxH = caster.maxHealth.toDouble()
-    val dropped = if (s.lastHealth.isNaN()) 0f else (s.lastHealth - cur).coerceAtLeast(0f)
-    s.lastHealth = cur
-    s.pressure =
-        if (dropped > 0f && maxH > 0.0) (s.pressure + dropped / maxH).coerceAtMost(1.0)
-        else (s.pressure - PRESSURE_DECAY_PER_TICK * elapsedTicks).coerceAtLeast(0.0)
-    val r = Interruption.roll(s.pressure, ctx.source.random)
-    debugInterruption(ctx, s.pressure, r)
-    return r
-  }
-
-  // A mid-cast hit weakens the caster — WEAKNESS only, distinct from SEVERE drift's weakness+nausea
-  // (SpellCaster), so the two feedbacks read apart. No-op without an entity (a tablet).
-  private fun applyInterruptDebuff(ctx: SpellContext) {
-    ctx.source.entity?.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 100, 0))
-  }
-
-  // Debug (ModConfig.interruptionDebug): echo the roll to the casting player on every parked resume,
-  // so the otherwise-silent interruption path is observable in-game. Removed/flagged off for release.
-  private fun debugInterruption(ctx: SpellContext, pressure: Double, r: Interruption.Result) {
-    if (!ModConfig.interruptionDebug) return
-    val player = ctx.source.entity as? ServerPlayer ?: return
-    player.sendSystemMessage(
-        Component.literal("[interrupt] pressure=%.0f%%  -> %s".format(pressure * 100.0, r.kind))
-    )
-  }
 
   // Forces a held value to evaluate (so a Gambit snapshots at this step), discarding the result. A
   // `continue` inside it is swallowed — a no_effect anchor has nothing to abort.
@@ -957,7 +911,9 @@ object SigilRuntime {
             Vec3(evalNumber(expr.x, ctx), evalNumber(expr.y, ctx), evalNumber(expr.z, ctx))
         is Expr.Num -> Vec3.ZERO // unreachable: a bare number is never typed VEC3
         is Expr.Length -> Vec3.ZERO // unreachable: compiler types this as NUMBER
-        is Expr.Targets,
+        // `each` (⊤) consumed in a VEC3 slot = the current position-loop element; ZERO (the miss
+        // sentinel) outside a position loop or for a non-EACH selector (self/area aren't VEC3).
+        is Expr.Targets -> if (expr.kind == Expr.TargetKind.EACH) ctx.currentPos ?: Vec3.ZERO else Vec3.ZERO
         is Expr.RayEntity -> Vec3.ZERO // unreachable: compiler types these as ENTITY
         is Expr.Cube -> Vec3.ZERO // unreachable: compiler types this as LIST_VEC3
         is Expr.SummonArrow -> Vec3.ZERO // unreachable: compiler types this as ENTITY

@@ -20,10 +20,20 @@ import net.minecraft.world.level.saveddata.SavedDataType
 class Lexicon(unlocked: Set<String> = emptySet()) : SavedData() {
   private val unlocked: MutableSet<String> = unlocked.toMutableSet()
 
+  /**
+   * Bumped on every mutation (unlock/reset). Lets a cast-time gate cache (a casting tablet re-gating
+   * its spell each fire) detect a change with one int compare instead of re-walking the spell tree
+   * every interval — see docs/cast-performance.md §L2. Transient: a reload starts at 0, which only
+   * forces one re-gate (tablet gate caches are transient too).
+   */
+  var epoch: Int = 0
+    private set
+
   fun isUnlocked(glyphId: String): Boolean = normalize(glyphId) in unlocked
 
   fun unlock(glyphId: String): Boolean {
     if (unlocked.add(normalize(glyphId))) {
+      epoch++
       setDirty()
       return true
     }
@@ -34,13 +44,17 @@ class Lexicon(unlocked: Set<String> = emptySet()) : SavedData() {
   fun unlockAll(): Int {
     val before = unlocked.size
     GlyphRegistry.all().forEach { unlocked.add(it.id) }
-    if (unlocked.size != before) setDirty()
+    if (unlocked.size != before) {
+      epoch++
+      setDirty()
+    }
     return unlocked.size - before
   }
 
   fun reset() {
     if (unlocked.isNotEmpty()) {
       unlocked.clear()
+      epoch++
       setDirty()
     }
   }

@@ -1,9 +1,7 @@
 package com.dzero.lethe.spell.runtime
 
 import com.dzero.lethe.spell.compiler.CompiledEffect
-import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.Expr
-import com.dzero.lethe.spell.compiler.Step
 import com.dzero.lethe.spell.glyph.ValueType
 import net.minecraft.util.RandomSource
 
@@ -25,29 +23,6 @@ object Drift {
     val spread = severity * MAX_SPREAD
     return (1.0 + (rng.nextDouble() * 2.0 - 1.0) * spread).coerceAtLeast(0.0)
   }
-
-  // Magnitude-only rescale of a whole sigil — used by the interruption ladder (Interruption.Result
-  // .magnitudeFactor), which owns its own damage-keyed consequence policy.
-  fun scaled(sigil: CompiledSigil, factor: Double): CompiledSigil =
-      sigil.copy(
-          steps =
-              sigil.steps.map { step ->
-                when (step) {
-                  is Step.Delay -> step
-                  is Step.Hold -> step
-                  is Step.Record -> step
-                  is Step.Stagger -> step.copy(body = scaleEffect(step.body, factor))
-                  is Step.Effect -> Step.Effect(scaleEffect(step.effect, factor))
-                  is Step.ForEach ->
-                      step.copy(
-                          body =
-                              step.body.map { b ->
-                                if (b is Step.Effect) Step.Effect(scaleEffect(b.effect, factor))
-                                else b
-                              })
-                }
-              }
-      )
 
   // Wrap each of the effect's DIRECT NUMBER children in `factor · arg` — no recursion into the tree, so
   // only the effect's own magnitude drifts, not nested computation. Vec3 args are left unscaled (v1).

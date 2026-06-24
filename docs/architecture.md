@@ -389,7 +389,9 @@ frame/flood-fill**, see decision 12). **Built so far:** the blocks + the storage
 (subtask 1) + the heart BE with channel + role inference (subtask 2) + core subsystem aggregation
 (subtask 3) + the casting tablet (subtask 4: `CastSource` seam + `TabletCastSource` + the
 `casting_tablet` block). **Pending:** 4c centralized core tick (shared per-tick budget across tablets,
-per-subsystem rate meter, `subsystem()` cache); tier-upgrade ritual, visuals, tuning item.
+per-subsystem rate meter, `subsystem()` cache); tier-upgrade ritual, visuals, tuning item. The per-tick
+cast hot-path cost inventory + optimization layers (compile-time hoist, per-tablet caches, ctx reuse,
+shared entity scan) are in `docs/cast-performance.md`.
 
 - `ModBlocks` — vanilla-registry helper mirroring `ModItems`: registers a `Block` + its `BlockItem`
   under one path and appends it to `ModCreativeTab.entries`. Blocks (tier I only for now):

@@ -8,6 +8,7 @@ import com.dzero.lethe.spell.editor.detach
 import com.dzero.lethe.spell.editor.validate
 import com.dzero.lethe.spell.glyph.ValueType
 import com.dzero.lethe.spell.ir.SigilNode
+import com.dzero.lethe.spell.metrics.SpellMetrics
 import com.dzero.lethe.spell.parser.SigilParser
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -111,17 +112,31 @@ class SigilCompilerTest {
   @Nested
   inner class EachSelector {
 
-    // `each` lowers to Targets(EACH) typed ENTITY and works as a get_entity_* subject, so an effect's
-    // per-target value arg can read the very entity it acts on (the velocity-reflect barrier).
+    // `each` lowers to Targets(EACH) typed ⊤ (ANY) and still works as a get_entity_* subject — an
+    // ANY value coerces into the ENTITY subject slot, so an effect's per-target value arg can read the
+    // very entity it acts on (the velocity-reflect barrier).
     @Test
-    fun eachLowersAsEntitySubject() {
+    fun eachLowersAsAnySubject() {
       val ok = compile("(spell (add_entity_velocity self (get_entity_velocity each)))")
       assertTrue(ok is SigilCompiler.Result.Ok)
       ok as SigilCompiler.Result.Ok
       val eff = ok.sigil.steps.filterIsInstance<Step.Effect>().first().effect
       val subject = (eff.args.first() as Expr.Read).subject
       assertEquals(Expr.TargetKind.EACH, (subject as? Expr.Targets)?.kind)
-      assertEquals(ValueType.ENTITY, subject.type)
+      assertEquals(ValueType.ANY, subject.type)
+    }
+
+    // A position loop: `for_each` over a LIST_VEC3 source (a cube) with `each` consumed in a VEC3 target
+    // slot (break_block). The ⊤ `each` type-checks into the position slot — one glyph, both loop kinds.
+    @Test
+    fun eachInPositionLoopTypeChecks() {
+      val ok = compile("(spell (for_each (cube $VEC0 $VEC2) (effect_break_block each)))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      ok as SigilCompiler.Result.Ok
+      val fe = ok.sigil.steps.single() as Step.ForEach
+      assertEquals(ValueType.LIST_VEC3, fe.source.type)
+      val target = fe.body.filterIsInstance<Step.Effect>().single().effect.target
+      assertEquals(Expr.TargetKind.EACH, (target as? Expr.Targets)?.kind)
     }
   }
 
@@ -598,6 +613,38 @@ class SigilCompilerTest {
       assertTrue(!d.ready)
       assertTrue(
           d.errorsByOrigin.values.any { errs -> errs.any { it is CompileError.GambitUnbound } })
+    }
+  }
+
+  // docs/cast-performance.md §L1: the compiler bakes each effect/hold step's functional (perCast) μ so
+  // the runtime never re-walks the expr trees per tick. Assert the baked value equals the live compute.
+  @Nested
+  inner class FunctionalCostPrecompute {
+
+    private fun ok(src: String) = (compile(src) as SigilCompiler.Result.Ok).sigil
+
+    @Test
+    fun effectStepIsPricedToLiveCost() {
+      val s = ok("(spell (effect_explosion (get_ray_block (get_entity_eyes self) " +
+          "(get_entity_view_direction self)) (number val_4)))")
+      val e = s.steps.filterIsInstance<Step.Effect>().single().effect
+      assertEquals(SpellMetrics.effectFunctionalCost(e, s.bindings), e.functionalCost)
+      assertTrue(e.functionalCost.isFinite())
+    }
+
+    @Test
+    fun forEachBodyEffectsArePriced() {
+      val s = ok("(spell (for_each (area (number val_3) (get_entity_feet self)) " +
+          "(effect_ignite each (number val_2))))")
+      val body = (s.steps.single() as Step.ForEach).body.filterIsInstance<Step.Effect>().single().effect
+      assertEquals(SpellMetrics.effectFunctionalCost(body, s.bindings), body.functionalCost)
+    }
+
+    @Test
+    fun staggerBodyIsPriced() {
+      val st = ok("(spell (stagger (number val_5) (effect_ignite self (number val_2))))")
+          .steps.filterIsInstance<Step.Stagger>().single()
+      assertEquals(SpellMetrics.effectFunctionalCost(st.body, emptyMap()), st.body.functionalCost)
     }
   }
 

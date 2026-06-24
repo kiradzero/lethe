@@ -1,16 +1,16 @@
 package com.dzero.lethe.spell.runtime
 
 import com.dzero.lethe.spell.compiler.CompiledSigil
-import com.dzero.lethe.spell.metrics.SpellMetrics
 
-// Cast orchestration: metrics → runtime execution. Mana, throughput pressure, drift and overdraw are all
-// metered per tick inside the runtime now; this keeps SigilRuntime the executor and SpellCommands a thin
-// frontend, and assembles the final report from the live meter when the whole cast finishes.
+// Cast orchestration: runtime execution + final report. Mana, throughput pressure, drift and overdraw
+// are all metered per tick inside the runtime now; this keeps SigilRuntime the executor and
+// SpellCommands a thin frontend, and assembles the final report from the live meter when the whole cast
+// finishes. (Static metrics — the editor/submission throughput estimate — are NOT computed here: the
+// cast reads only the live meter, so a per-tick tablet pays no SpellMetrics.compute walk per fire.)
 object SpellCaster {
 
   sealed class Report {
     data class Done(
-        val metrics: SpellMetrics.Metrics,
         val runtime: SigilRuntime.CastResult,
         val manaSpent: Double,
         val manaLeft: Double,
@@ -29,7 +29,6 @@ object SpellCaster {
   }
 
   fun cast(sigil: CompiledSigil, ctx: SpellContext): Report {
-    val metrics = SpellMetrics.compute(sigil)
     val maxMana = ctx.source.manaMax
     val tick = ctx.level.server.tickCount
 
@@ -46,7 +45,7 @@ object SpellCaster {
     // synchronous cast (signalIfIdle below), or from the scheduler once the last delayed/staggered
     // segment drains. outcome is captured by reference and read at fire time.
     rc.onComplete = { c ->
-      c.feedback?.invoke(CastFeedback.report(done(metrics, outcome, c, maxMana, c.level.server.tickCount)))
+      c.feedback?.invoke(CastFeedback.report(done(outcome, c, maxMana, c.level.server.tickCount)))
     }
 
     // No affordability gate or up-front charge — all μ (functional + per-target) is metered per tick in
@@ -55,18 +54,16 @@ object SpellCaster {
     outcome = SigilRuntime.execute(sigil, rc)
     // Fires onComplete now if nothing parked; a delayed/staggered cast defers it to the scheduler.
     SpellScheduler.signalIfIdle(rc)
-    return done(metrics, outcome, rc, maxMana, tick)
+    return done(outcome, rc, maxMana, tick)
   }
 
   private fun done(
-      metrics: SpellMetrics.Metrics,
       runtime: SigilRuntime.CastResult,
       ctx: SpellContext,
       maxMana: Double,
       tick: Int,
   ) =
       Report.Done(
-          metrics = metrics,
           runtime = runtime,
           manaSpent = ctx.meter.total,
           manaLeft = ctx.source.currentMana(tick),

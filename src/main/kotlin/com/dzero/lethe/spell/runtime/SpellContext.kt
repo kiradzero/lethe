@@ -4,6 +4,7 @@ import com.dzero.lethe.spell.compiler.BindingId
 import com.dzero.lethe.spell.compiler.Expr
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.Entity
+import net.minecraft.world.phys.Vec3
 
 // Whole-cast ceiling on total generated list elements (cube positions). 25³ — a safety bound on the
 // server-trusted IR (it runs the full IR it is given), not a balance lever; mana/budget keep real
@@ -27,14 +28,10 @@ data class SpellContext(
     // Remaining list elements this cast may still generate, shared across every effect and delayed
     // segment (a 1-element array so copy() keeps the same holder, like [cache]).
     val listBudget: IntArray = intArrayOf(MAX_LIST_ELEMENTS),
-    // Interruption pressure for a multi-tick cast (rev 2 §2): accumulates with damage taken, decays
-    // while undamaged. Shared across copy()/delays like [cache]/[listBudget] so the whole cast uses one
-    // accumulator (a mutable holder, since copy() keeps the same reference).
-    val interrupt: InterruptState = InterruptState(),
     // μ/s metering (rev 2 step 3): accumulates the mana charged within the current server tick's
     // synchronous burst; flushed (compared to the μ/s cap, may trigger OverdrawDebuff) at the end of
-    // each burst. Shared across copy()/delays like [interrupt] so a staggered cast meters each tick's
-    // element separately under one holder.
+    // each burst. Shared across copy()/delays so a staggered cast meters each tick's element separately
+    // under one holder.
     val meter: MeterState = MeterState(),
     // Debug feedback delivery. [feedback] is the caller's sink (e.g. send a chat line); [onComplete] is
     // set by SpellCaster to build+push the final readout. Both fire once, when the WHOLE cast finishes
@@ -48,6 +45,11 @@ data class SpellContext(
     // lets a per-target value arg reference the iterated entity (e.g. get_entity_velocity(each)). Null
     // outside an effect's per-target evaluation.
     var currentTarget: Entity? = null,
+    // The current position a `for_each` over a LIST_VEC3 source is acting on, bound per element by the
+    // runtime and read by the `each` selector when it is consumed in a VEC3 slot (Targets.EACH is ⊤, so
+    // the same glyph reads currentTarget in an entity slot and currentPos in a vec3 slot). Null outside
+    // a position loop. See docs/for-each.md §6.
+    var currentPos: Vec3? = null,
 ) {
   /** The server level the cast runs in — always the source's level. */
   val level: ServerLevel
@@ -68,8 +70,3 @@ class MeterState(
     var drifts: Int = 0,
     var done: Boolean = false,
 )
-
-// pressure = accumulated disruption (0..1); lastHealth = caster health at the previous sample (NaN
-// until first set). Damage adds to pressure, an undamaged span decays it; healing/absolute HP are
-// irrelevant — only damage taken and time-without-damage move it.
-class InterruptState(var pressure: Double = 0.0, var lastHealth: Float = Float.NaN)

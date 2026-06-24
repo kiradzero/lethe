@@ -22,6 +22,15 @@ data class CompiledEffect(
      * `CompiledEffect.id` now reaches the runtime; the VFX layer (future) keys triggers off it.
      */
     val id: Int? = null,
+    /**
+     * Precomputed functional (perCast) μ of this effect's target+arg trees
+     * ([com.dzero.lethe.spell.metrics.SpellMetrics.effectFunctionalCost]), baked by the compiler so the
+     * runtime charges it without re-walking the exprs per effect **per tick** (docs/cast-performance.md
+     * §L1). `NaN` on a hand-built effect (dev proofs) that never reaches the per-tick charge path. A
+     * drift-rescale preserves it via `copy` — structural cost is magnitude-independent, so a drifted
+     * effect keeps the original price (and an interruption resume no longer inflates it).
+     */
+    val functionalCost: Double = Double.NaN,
 )
 
 /**
@@ -40,7 +49,7 @@ sealed interface Step {
    * at this point in cast order) and applies no behaviour. Its purpose is to put a value on the
    * unconditional main path so a gambit can reuse it.
    */
-  data class Hold(val value: Expr) : Step
+  data class Hold(val value: Expr, val functionalCost: Double = Double.NaN) : Step
 
   /**
    * Spreads one [body] effect's resolved targets over time: its target/condition set is snapshotted

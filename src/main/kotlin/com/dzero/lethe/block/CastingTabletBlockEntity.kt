@@ -43,6 +43,7 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
   var channel: Int = 0
     set(value) {
       field = value
+      cachedCorePos = null // a retuned tablet must re-resolve its governing core
       setChanged()
     }
 
@@ -59,10 +60,24 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
   private var compiled: CompiledSigil? = null
   private var compiledDirty = true
 
+  // Cached governing core position (transient): resolved by the O(r³) sweep only on a cache miss, then
+  // revalidated in O(1) each fire (still loaded, same channel, still in range). Invalidated on retune /
+  // re-slot is unnecessary (the core binding is independent of the spell), but a channel change clears
+  // it above. See docs/cast-performance.md §L2.
+  private var cachedCorePos: BlockPos? = null
+
+  // Cached lexicon gate (transient): firstLocked is re-walked only when the spell recompiles
+  // (gateDirty) or the lexicon changed (epoch moved), not every fire. gateLocked = the first locked
+  // glyph id, or null when the spell is fully unlocked.
+  private var gateDirty = true
+  private var gateEpoch = -1
+  private var gateLocked: String? = null
+
   /** Inserts [stack] (a copy of one focus) and invalidates the compiled cache. */
   fun setSlotted(stack: ItemStack) {
     slotted = stack
     compiledDirty = true
+    gateDirty = true
     setChanged()
   }
 
@@ -72,6 +87,7 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
     slotted = ItemStack.EMPTY
     compiled = null
     compiledDirty = true
+    gateDirty = true
     setChanged()
     return out
   }
@@ -97,9 +113,15 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
     if (level.gameTime % LetheTunables.tabletCastInterval.coerceAtLeast(1).toLong() != 0L) return
     if (!level.hasNeighborSignal(pos)) return // redstone-gated: off without a signal
     val spell = compiledSpell() ?: run { lastOutcome = "no/invalid spell"; return }
-    val root = slotted.get(ModDataComponents.SIGIL)?.root ?: run { lastOutcome = "no spell"; return }
-    // The lexicon may have changed since inscribing — re-gate, silently skip if any glyph is locked.
-    if (Lexicon.of(level.server).firstLocked(root) != null) {
+    // The lexicon may have changed since inscribing — re-gate, but only re-walk the spell tree when the
+    // spell recompiled or the lexicon actually moved (epoch); otherwise reuse the cached result.
+    val lexicon = Lexicon.of(level.server)
+    if (gateDirty || gateEpoch != lexicon.epoch) {
+      gateLocked = slotted.get(ModDataComponents.SIGIL)?.root?.let { lexicon.firstLocked(it) }
+      gateEpoch = lexicon.epoch
+      gateDirty = false
+    }
+    if (gateLocked != null) {
       lastOutcome = "glyph locked"
       return
     }
@@ -112,9 +134,28 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
         else "cast %.1f μ".format(report.manaSpent)
   }
 
-  /** The nearest same-channel [AltarCoreBlockEntity] whose tier radius covers this tablet, or null.
-   *  Live per fire for now; a cache lands in subtask 4c alongside the core's subsystem cache. */
+  /** The same-channel [AltarCoreBlockEntity] governing this tablet, or null. A cached binding is
+   *  revalidated in O(1) (still loaded, same channel, still in range); only a miss runs the O(r³)
+   *  sweep. Stays bound to its current core while valid rather than greedily switching to a newly-placed
+   *  nearer one — the registration model in 4c (§L4) replaces the sweep outright. */
   private fun governingCore(level: Level, pos: BlockPos): AltarCoreBlockEntity? {
+    cachedCorePos?.let { cp ->
+      val be = level.getBlockEntity(cp) as? AltarCoreBlockEntity
+      if (be != null && coreGoverns(be, cp, pos)) return be
+      cachedCorePos = null // stale: removed, retuned, or out of range
+    }
+    return resolveGoverningCore(level, pos)?.also { cachedCorePos = it.blockPos }
+  }
+
+  /** Whether [core] at [corePos] still governs a tablet at [pos]: same channel and within its reach. */
+  private fun coreGoverns(core: AltarCoreBlockEntity, corePos: BlockPos, pos: BlockPos): Boolean {
+    if (core.channel != channel) return false
+    val coreR = AltarTier.of(core.tier).radius
+    return corePos.distSqr(pos) <= (coreR * coreR).toDouble()
+  }
+
+  /** The nearest same-channel core whose tier radius covers this tablet — the O(r³) cache-miss path. */
+  private fun resolveGoverningCore(level: Level, pos: BlockPos): AltarCoreBlockEntity? {
     val r = AltarTier.maxRadius
     var best: AltarCoreBlockEntity? = null
     var bestDistSq = Int.MAX_VALUE
@@ -173,5 +214,6 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
     facing = Direction.from3DDataValue(input.getIntOr("facing", Direction.NORTH.get3DDataValue()))
     slotted = input.read("slotted", ItemStack.CODEC).orElse(ItemStack.EMPTY)
     compiledDirty = true
+    gateDirty = true
   }
 }
