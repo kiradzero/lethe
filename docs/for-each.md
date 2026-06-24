@@ -18,12 +18,17 @@ standalone `stagger`. Background + rejected patches: `spell-iteration-redesign` 
 > - **DONE — damage-pressure interruption CUT** (too punishing): no `Interruption`/`castScale`/
 >   `Drift.scaled`. External break KEPT (`SpellScheduler.casterValid` death/dimension + `.cancel`).
 >   (Supersedes §4a/§4b/§4c interruption text.)
-> - **NOT YET DONE (A2 remainder, next):** (1) lift `ForEachBodyTimeSpread` — the compiler still rejects
->   `timer`/nested `for_each` in a body even though the VM runs them; (2) `period`(ticks) → **batch size
->   (elements/iteration)**, all time-spreading via `timer` in body; (3) DELETE `Stagger`. Then editor
->   (phase 4 — the for_each body is NOT yet an editable effect-ring container; only castable via
->   `/lethe cast`), L4, L5. Docs below (§4a/§4b/§4c/§6/§10) predate this checkpoint — trust this box on
->   conflict.
+> - **A2-tail DONE (2026-06-24):** (1) `ForEachBodyTimeSpread` lifted — a body `timer` (→`Step.Delay`) and
+>   a nested `for_each` now compile (the VM already ran them). (2) **`period` DELETED entirely** — NOT a
+>   batch size; the periodic VM path (`Frame.Gap`) is gone, loops are pure depth-first, and time-spreading
+>   is a body `timer` (`effect; timer(p)` reproduces a stagger). `for_each` takes exactly one LIST value-
+>   child (NUMBER → TypeMismatch). (3) **`Stagger` DELETED** (glyph, `Step.Stagger`, `compileStagger`,
+>   `Frame.StaggerTail`, all tests/dev cmd). Plus: `SpellContext.currentIndex` plumbed (write-only, for a
+>   future `index` glyph). **A trailing `delay` now parks** (was a no-op) = the repeating-cast cooldown.
+>   346 JUnit green. **Next:** the altar core-driven/perf work (see `altar-core-driven-l4` memory +
+>   `docs/cast-performance.md`), THEN editor phase 4 (the for_each body is not yet an editable effect-ring
+>   container; only castable via `/lethe cast`), THEN deferred `index`/`current` glyphs. Docs below
+>   (§4a/§4b/§4c/§6/§10) predate this checkpoint — trust this box on conflict.
 
 ## 1. Problem
 

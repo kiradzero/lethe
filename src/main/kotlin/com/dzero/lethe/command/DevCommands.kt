@@ -33,7 +33,6 @@ object DevCommands {
   fun attach(root: LiteralCommandBuilder<CommandSourceStack>) {
     root.apply {
       literal("gambittest") { runs { gambitTest(source) } }
-      literal("staggertest") { runs { staggerTest(source) } }
       literal("foreachtest") { runs { forEachTest(source) } }
       literal("resisttest") { runs { resistTest(source) } }
       literal("altar") { runs { altarInspect(source) } }
@@ -59,11 +58,12 @@ object DevCommands {
   // parking: ignite now, wait 20 ticks (timer), then heal — exercises the delay-park continuation.
   private const val CAST_TIMER =
       "(spell (effect_ignite self (number val_2)) (timer (number val_2 val_0)) (effect_heal self (number val_5)))"
-  // periodic position loop: break the patch one block every 5 ticks (visible staggering + each_pos park).
+  // sequential position loop: break the patch one block at a time, 5 ticks apart — the body `timer`
+  // parks each element before the next (visible staggering + each_pos park + mid-body delay).
   private const val CAST_PERIODIC =
       "(spell (for_each (cube (get_entity_feet self) " +
           "(plus (get_entity_feet self) (make_vec3 (number val_2) (number val_0) (number val_2)))) " +
-          "(number val_5) (effect_break_block each)))"
+          "(effect_break_block each) (timer (number val_5))))"
 
   // Compiles [src] and casts it as the player through the full runtime, streaming the cast report to
   // chat (immediate for synchronous, deferred for parked/periodic). A dev harness — no lexicon gate, no
@@ -115,24 +115,6 @@ object DevCommands {
             text(label)
             newLine()
           }
-        }
-    source.sendSuccess({ msg }, false)
-  }
-
-  // Task-E proof. The pure stagger compiler checks moved to SigilCompilerTest; only the runtime
-  // staggerThunks cardinality proof stays here — it needs a player + world.
-  private fun staggerTest(source: CommandSourceStack) {
-    val player = source.player
-    val msg =
-        literalText("") {
-          text("Stagger runtime") { color = GOLD }
-          newLine()
-          if (player == null) text("  (run as a player)") { color = RED }
-          else
-              text(
-                  "  " +
-                      SigilRuntime.staggerProof(SpellContext(EntityCastSource(player, source.level)))
-                          .replace("\n", "\n  "))
         }
     source.sendSuccess({ msg }, false)
   }
@@ -192,7 +174,12 @@ object DevCommands {
             be is AltarCoreBlockEntity -> {
               val t = AltarTier.of(be.tier)
               val sub = be.subsystem(source.level)
+              val activeCore = be.isActive(source.level)
               text("Altar core") { color = GOLD }
+              newLine()
+              text("  ${if (activeCore) "ACTIVE" else "INACTIVE (another core owns this channel in range)"}") {
+                color = if (activeCore) GREEN else RED
+              }
               newLine()
               text("  channel ${be.channel}, tier ${be.tier} (radius ${t.radius}, max ${t.maxStructures})")
               newLine()

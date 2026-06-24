@@ -74,7 +74,7 @@ object SigilRuntime {
 
   // One resolved effect for a tick: [functionalCost] (its branch's calc cost, charged once when the tick
   // fires) and one [TargetFire] per resolved target. [cost] is the target's perTarget μ (×resist),
-  // evaluated lazily so a stagger element reads its live magnitude at fire time; [apply] fires it with
+  // evaluated lazily so a deferred element reads its live magnitude at fire time; [apply] fires it with
   // the tick's drift [factor] folded into the effect's direct magnitude. [preferredAspect] selects the
   // §5 EFFECT ladder this perTarget cost resolves down (docs/mana-economy.md) — its source glyph's aspect.
   private class TargetFire(
@@ -90,36 +90,36 @@ object SigilRuntime {
 
   // ── Continuation-frame VM (docs/for-each.md §4c) ─────────────────────────────
   // The sole cast engine: ONE driver over an ArrayDeque<Frame> continuation. The root cast and every
-  // for_each body are Frame.Ring (one code path); Frame.Loop is the only iteration-aware frame;
-  // Frame.Gap is a periodic element boundary; Frame.StaggerTail hosts the (being-removed) Stagger.
-  // Supports mid-body delay (a timer between body steps) and nested for_each — the continuation handles
-  // both for free. Reuses planEffect/fireTick/staggerElements.
+  // for_each body are Frame.Ring (one code path); Frame.Loop is the only iteration-aware frame. Supports
+  // mid-body delay (a timer between body steps) and nested for_each — the continuation handles both for
+  // free. Time-spreading inside a loop is a body `timer` parking its body Ring. Reuses planEffect/fireTick.
   private sealed interface Frame {
     // A cursor into a step list — root cast AND every loop body (one code path). [element] (loop bodies
     // in in-place mode) is re-asserted as the current target/pos on each visit, so innermost `each`
     // survives a park or a nested inner loop clobbering the shared ctx; null for the root ring and
     // copy-mode bodies (whose ctx already carries the element).
-    class Ring(val steps: List<Step>, var index: Int, val ctx: SpellContext, val element: Any?) : Frame
+    // [elementIndex] is the loop cursor of [element] (−1 for the root ring / copy-mode bodies); it is
+    // re-asserted as ctx.currentIndex alongside the element on each visit (in-place mode).
+    class Ring(
+        val steps: List<Step>,
+        var index: Int,
+        val ctx: SpellContext,
+        val element: Any?,
+        val elementIndex: Int,
+    ) : Frame
 
-    // The one iteration-aware frame: spawns a body Ring per element; restores currentTarget/Pos on pop.
+    // The one iteration-aware frame: spawns a body Ring per element; restores currentTarget/Pos/Index on
+    // pop (the pre-loop values, so an enclosing loop's element survives this loop running on a shared ctx).
     class Loop(
         val elements: List<Any>,
         var cursor: Int,
         val body: List<Step>,
         val ctx: SpellContext,
-        val period: Long,
         val needsPerElementCtx: Boolean,
         val savedTarget: Entity?,
         val savedPos: Vec3?,
+        val savedIndex: Int,
     ) : Frame
-
-    // A periodic element boundary: flush the open tick at span = period, then optionally park.
-    class Gap(val period: Long, val park: Boolean) : Frame
-
-    // The legacy Step.Stagger as a VM frame: one pre-resolved TargetFire fired per period. Element 0
-    // fires inline at the Step.Stagger site; this parks the rest. Deleted in phase 3 once Stagger lowers
-    // to a position for_each.
-    class StaggerTail(val elements: List<TargetFire>, var cursor: Int, val period: Long) : Frame
   }
 
   // The captured continuation: the deque plus cross-segment flags. ONLY this survives a park — the open
@@ -131,16 +131,16 @@ object SigilRuntime {
 
   private fun executeVm(sigil: CompiledSigil, ctx: SpellContext): CastResult {
     val st = DriveState(ArrayDeque(), ctx)
-    st.cont.addLast(Frame.Ring(sigil.steps, 0, ctx, null))
+    st.cont.addLast(Frame.Ring(sigil.steps, 0, ctx, null, -1))
     drive(st)
     return if (st.parked || st.anyTarget) CastResult.Cast
     else CastResult.Suppressed("no valid targets in range")
   }
 
   // The single driver. Walks the top frame, accumulating into a drive-local tick; flushes + schedules at
-  // every park (Delay, periodic Gap, stagger tail) where the deque IS the saved continuation. A `break`
-  // (AbortCast) unwinds to the one catch → drop the whole continuation. `continue` stays local (caught in
-  // planEffect / fireTick, never reaching here). span is decided at the flush site (Gap = period, else 1).
+  // every park (a Delay) where the deque IS the saved continuation. A `break` (AbortCast) unwinds to the
+  // one catch → drop the whole continuation. `continue` stays local (caught in planEffect / fireTick,
+  // never reaching here). span is decided at the flush site (always 1 now that the period path is gone).
   private fun drive(st: DriveState) {
     val cont = st.cont
     val ctx = st.ctx
@@ -150,7 +150,7 @@ object SigilRuntime {
       while (cont.isNotEmpty()) {
         when (val f = cont.last()) {
           is Frame.Ring -> {
-            if (f.element != null) bindElement(f.ctx, f.element)
+            if (f.element != null) bindElement(f.ctx, f.element, f.elementIndex)
             if (f.index >= f.steps.size) {
               cont.removeLast()
               continue
@@ -167,42 +167,24 @@ object SigilRuntime {
                 tick += TickUnit(step.functionalCost, emptyList())
                 forceValue(step.value, f.ctx)
               }
-              is Step.ForEach -> pushLoop(step, f.ctx, cont, tick)
-              is Step.Stagger -> if (pushStagger(step, f.ctx, cont, tick, st)) return
-              is Step.Delay ->
-                  if (hasMoreWork(cont)) {
-                    fireTick(tick, 1L, ctx)
-                    tick.clear()
-                    val ticks = evalNumber(step.ticks, f.ctx).toLong().coerceAtLeast(0L)
-                    park(st, ticks)
-                    return
-                  }
+              is Step.ForEach -> pushLoop(step, f.ctx, cont)
+              is Step.Delay -> {
+                val ticks = evalNumber(step.ticks, f.ctx).toLong().coerceAtLeast(0L)
+                // Park on any positive delay — INCLUDING a trailing one (nothing after it): for a
+                // repeating caster (an altar tablet) the trailing delay is the inter-cast cooldown, and
+                // the parked cast blocks re-fire until it elapses. A 0-tick delay only parks mid-spell
+                // (to keep its burst-split there); a trailing 0-tick delay is a true no-op.
+                if (ticks > 0L || hasMoreWork(cont)) {
+                  fireTick(tick, 1L, ctx)
+                  tick.clear()
+                  park(st, ticks)
+                  return
+                }
+              }
               is Step.Record -> {}
             }
           }
           is Frame.Loop -> stepLoop(f, cont)
-          is Frame.Gap -> {
-            fireTick(tick, f.period, ctx)
-            tick.clear()
-            cont.removeLast()
-            if (f.park) {
-              park(st, f.period)
-              return
-            }
-          }
-          is Frame.StaggerTail -> {
-            fireTick(listOf(TickUnit(0.0, listOf(f.elements[f.cursor]))), f.period, ctx)
-            if (!ctx.source.alive) {
-              cont.clear()
-              return
-            }
-            f.cursor++
-            if (f.cursor < f.elements.size) {
-              park(st, f.period)
-              return
-            }
-            cont.removeLast()
-          }
         }
       }
       fireTick(tick, 1L, ctx)
@@ -212,25 +194,19 @@ object SigilRuntime {
     }
   }
 
-  // A Delay only parks when something would still run (a trailing delay is a no-op, as in flat).
+  // Whether anything would still run after the current step — gates only the 0-tick delay (a positive
+  // delay always parks, even trailing, as the repeating-cast cooldown).
   private fun hasMoreWork(cont: ArrayDeque<Frame>): Boolean =
       cont.any { f ->
         when (f) {
           is Frame.Ring -> f.index < f.steps.size
           is Frame.Loop -> f.cursor < f.elements.size
-          is Frame.Gap -> true
-          is Frame.StaggerTail -> f.cursor < f.elements.size
         }
       }
 
-  // Pushes a Frame.Loop for a for_each. A periodic loop (period > 0, > 1 element) first flushes the open
-  // tick at span 1, closing the prior instant steps — the flat phase-2a behaviour, now a frame.
-  private fun pushLoop(
-      step: Step.ForEach,
-      ctx: SpellContext,
-      cont: ArrayDeque<Frame>,
-      tick: ArrayList<TickUnit>,
-  ) {
+  // Pushes a Frame.Loop for a for_each: resolves the source list, then the loop spawns one body Ring per
+  // element. Time-spreading is a body `timer` (parks the body Ring), not a loop parameter.
+  private fun pushLoop(step: Step.ForEach, ctx: SpellContext, cont: ArrayDeque<Frame>) {
     val elements: List<Any> =
         try {
           if (step.source.type == ValueType.LIST_VEC3) evalVec3List(step.source, ctx)
@@ -238,81 +214,36 @@ object SigilRuntime {
         } catch (_: SkipEffect) {
           emptyList()
         }
-    val period =
-        step.period?.let {
-          try {
-            evalNumber(it, ctx).toLong()
-          } catch (_: SkipEffect) {
-            0L
-          }
-        } ?: 0L
-    val periodic = period > 0L && elements.size > 1
-    if (periodic) {
-      fireTick(tick, 1L, ctx)
-      tick.clear()
-    }
     cont.addLast(
         Frame.Loop(
             elements,
             0,
             step.body,
             ctx,
-            if (periodic) period else 0L,
             step.needsPerElementCtx,
             ctx.currentTarget,
             ctx.currentPos,
+            ctx.currentIndex,
         ))
   }
 
-  // Advances a Frame.Loop by one element (spawning its body Ring) or pops it when exhausted. A periodic
-  // loop pushes a trailing Frame.Gap after the body Ring (park = not-last) — the gap flushes that
-  // element's tick at span = period and parks before the next, reproducing the flat cascade.
+  // Advances a Frame.Loop by one element (spawning its body Ring) or pops it when exhausted (restoring
+  // the pre-loop currentTarget/Pos). Elements run sequentially: the loop advances only when a body Ring
+  // pops, so a body `timer` parks element i before element i+1 begins.
   private fun stepLoop(f: Frame.Loop, cont: ArrayDeque<Frame>) {
     if (f.cursor >= f.elements.size) {
       f.ctx.currentTarget = f.savedTarget
       f.ctx.currentPos = f.savedPos
+      f.ctx.currentIndex = f.savedIndex
       cont.removeLast()
       return
     }
-    val el = f.elements[f.cursor]
-    val last = f.cursor == f.elements.size - 1
+    val idx = f.cursor
+    val el = f.elements[idx]
     f.cursor++
-    val bodyCtx = if (f.needsPerElementCtx) f.ctx.copyForElement(el) else f.ctx
+    val bodyCtx = if (f.needsPerElementCtx) f.ctx.copyForElement(el, idx) else f.ctx
     val element = if (f.needsPerElementCtx) null else el
-    if (f.period > 0L) cont.addLast(Frame.Gap(f.period, park = !last))
-    cont.addLast(Frame.Ring(f.body, 0, bodyCtx, element))
-  }
-
-  // The legacy Step.Stagger in the VM: charges the body's calc cost, fires element 0 inline this tick,
-  // and (periodic, > 1 element) flushes + parks the rest on a Frame.StaggerTail. Returns true if it
-  // parked (the caller then returns from drive). Mirrors the flat runStepsFrom Stagger branch.
-  private fun pushStagger(
-      step: Step.Stagger,
-      ctx: SpellContext,
-      cont: ArrayDeque<Frame>,
-      tick: ArrayList<TickUnit>,
-      st: DriveState,
-  ): Boolean {
-    val elements = staggerElements(step.body, ctx)
-    tick += TickUnit(step.body.functionalCost, emptyList())
-    if (elements.isEmpty()) return false
-    st.anyTarget = true
-    val period =
-        try {
-          evalNumber(step.period, ctx).toLong()
-        } catch (_: SkipEffect) {
-          0L
-        }
-    if (period > 0L && elements.size > 1) {
-      fireTick(tick, 1L, ctx)
-      tick.clear()
-      fireTick(listOf(TickUnit(0.0, listOf(elements[0]))), period, ctx)
-      cont.addLast(Frame.StaggerTail(elements, 1, period))
-      park(st, period)
-      return true
-    }
-    tick += TickUnit(0.0, elements)
-    return false
+    cont.addLast(Frame.Ring(f.body, 0, bodyCtx, element, if (f.needsPerElementCtx) -1 else idx))
   }
 
   // Parks the continuation: marks parked + schedules a resume after [ticks] (skipped if the source died,
@@ -373,16 +304,21 @@ object SigilRuntime {
     }
   }
 
-  // Fires one tick: sums its throughput (each functional cost once + each live perTarget), derives
-  // pressure (throughput/span ÷ cap), rolls drift ONCE for the whole tick, and folds magnitude +
-  // status-effect consequences from that single curve, then charges + applies each unit. A `continue` in
-  // a target's live magnitude drops just that target; a `break` propagates (AbortCast); a lethal blood
-  // cost ends the tick.
-  private fun fireTick(units: List<TickUnit>, span: Long, ctx: SpellContext) {
-    if (units.isEmpty()) return
-    // Resolve each target's pre-drift cost once (live magnitude read here); a `continue` drops that
-    // target from the tick entirely (no throughput, no charge, no fire).
-    val plan = ArrayList<Pair<Double, List<Pair<Double, (Double) -> Unit>>>>(units.size)
+  // The resolved, ready-to-commit result of planning one tick (docs/cast-performance.md §L4): the
+  // post-ladder drained cost of each hit paired with its apply closure (grouped per unit with that
+  // unit's functional drained), plus the tick's total [throughput] μ. Nothing has been charged or
+  // applied yet — that is [commitTick]. The altar core sums member [throughput]s to budget a tick before
+  // committing any of them; the entity/VM path plans then immediately commits ([fireTick]).
+  private class TickPlan(
+      val throughput: Double,
+      val units: List<Pair<Double, List<Pair<Double, (Double) -> Unit>>>>,
+  )
+
+  // Phase A — resolve every target's pre-commit cost (live magnitude + the §5 fallback ladder) and sum
+  // the tick's throughput. World-side-effect-free: it only reads (and rebinds ctx.currentTarget inside
+  // each cost closure) — no charge, no apply. A `continue` in a magnitude drops that one target.
+  private fun planTick(units: List<TickUnit>, ctx: SpellContext): TickPlan {
+    val out = ArrayList<Pair<Double, List<Pair<Double, (Double) -> Unit>>>>(units.size)
     var throughput = 0.0
     for (u in units) {
       val hits = ArrayList<Pair<Double, (Double) -> Unit>>(u.targets.size)
@@ -408,8 +344,25 @@ object SigilRuntime {
               SourceResolver.resolve(CostClass.FUNCTIONAL, null, u.functionalCost).totalDrained
           else u.functionalCost
       if (fcDrained.isFinite() && fcDrained > 0.0) throughput += fcDrained
-      plan += fcDrained to hits
+      out += fcDrained to hits
     }
+    return TickPlan(throughput, out)
+  }
+
+  // Phase A then Phase B back-to-back — unchanged behaviour. The VM and entity casts call this; the
+  // altar core (later) will [planTick] every member, budget the subsystem, then [commitTick] the survivors.
+  private fun fireTick(units: List<TickUnit>, span: Long, ctx: SpellContext) {
+    if (units.isEmpty()) return
+    commitTick(planTick(units, ctx), span, ctx)
+  }
+
+  // Phase B — derives pressure (throughput/span ÷ cap) from the planned [throughput], rolls drift ONCE
+  // for the whole tick, folds magnitude + status-effect consequences from that single curve, then
+  // charges + applies each unit. A `continue` deeper in a magnitude drops just that target; a `break`
+  // propagates (AbortCast); a lethal/stalled charge ends the tick.
+  private fun commitTick(tickPlan: TickPlan, span: Long, ctx: SpellContext) {
+    val plan = tickPlan.units
+    val throughput = tickPlan.throughput
 
     val cap = ctx.source.manaRate
     val perTick = throughput / span.coerceAtLeast(1L)
@@ -464,7 +417,7 @@ object SigilRuntime {
 
   // An effect's live mana per target: its glyph's cost evaluated at the first NUMBER arg's runtime
   // value (mirrors SpellMetrics.effectMagnitude but live). A `continue` here propagates out, abandoning
-  // the effect (entity/block branches) or just this element (stagger thunk) — same as magnitude eval.
+  // the effect (entity/block branches) or just this loop element — same as magnitude eval.
   private fun manaPerTarget(effect: CompiledEffect, ctx: SpellContext): Double {
     // add_entity_velocity has no scalar arg — its magnitude is the *length* of the velocity vector, so
     // a faster launch costs (super)linearly more. Everything else prices off its first NUMBER arg.
@@ -492,48 +445,25 @@ object SigilRuntime {
           else listOf(evalVec3(target, ctx)))
           .filter { it != Vec3.ZERO }
 
-  // ── Stagger (time-spreading) ───────────────────────────────────────────────
-  // Snapshots a body effect's resolved targets at cast order, returning one TargetFire per element. The
-  // target *set* is frozen here (and its resistance), but magnitudes stay live — read when the element
-  // fires, so each element can drift on its own tick's pressure. A whole-set `continue` yields no
-  // elements. The body's calc cost is charged once by the caller, not per element.
-  private fun staggerElements(effect: CompiledEffect, ctx: SpellContext): List<TargetFire> =
-      try {
-        val t = effect.target.type
-        if (t == ValueType.ENTITY || t == ValueType.LIST_ENTITY)
-            evalEntities(effect.target, ctx).map { entity ->
-              val resist = MagicResist.entity(entity, ctx.source.entity)
-              TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
-                applyEffect(Drift.scaleEffect(effect, f), entity, ctx)
-              }
-            }
-        else
-            resolvePositions(effect.target, ctx).map { pos ->
-              val resist = blockResist(effect, ctx, pos)
-              TargetFire({ manaPerTarget(effect, ctx) * resist }, effect.glyph.preferredAspect) { f ->
-                applyBlockEffect(Drift.scaleEffect(effect, f), pos, ctx)
-              }
-            }
-      } catch (_: SkipEffect) {
-        emptyList()
-      }
-
   // Binds one for_each element onto [ctx] for the body's evaluation: an entity → currentTarget, a
-  // position → currentPos. `each` (⊤) reads whichever the consuming slot needs (docs/for-each.md §6).
-  private fun bindElement(ctx: SpellContext, el: Any) {
+  // position → currentPos, plus its loop [index] → currentIndex (domain-free). `each` (⊤) reads
+  // whichever the consuming slot needs (docs/for-each.md §6).
+  private fun bindElement(ctx: SpellContext, el: Any, index: Int) {
     when (el) {
       is Entity -> ctx.currentTarget = el
       is Vec3 -> ctx.currentPos = el
     }
+    ctx.currentIndex = index
   }
 
   // A per-element ctx copy with a FRESH loopCache (isolated loop-local memo) and the element bound —
-  // entity → currentTarget, position → currentPos. Other holders (cache/listBudget/meter/…) stay shared.
-  private fun SpellContext.copyForElement(el: Any): SpellContext =
+  // entity → currentTarget, position → currentPos, plus its loop [index] → currentIndex. Other holders
+  // (cache/listBudget/meter/…) stay shared.
+  private fun SpellContext.copyForElement(el: Any, index: Int): SpellContext =
       when (el) {
-        is Entity -> copy(currentTarget = el, loopCache = mutableMapOf())
-        is Vec3 -> copy(currentPos = el, loopCache = mutableMapOf())
-        else -> copy(loopCache = mutableMapOf())
+        is Entity -> copy(currentTarget = el, currentIndex = index, loopCache = mutableMapOf())
+        is Vec3 -> copy(currentPos = el, currentIndex = index, loopCache = mutableMapOf())
+        else -> copy(currentIndex = index, loopCache = mutableMapOf())
       }
 
   // Forces a held value to evaluate (so a Gambit snapshots at this step), discarding the result. A
@@ -568,14 +498,16 @@ object SigilRuntime {
               Expr.TargetKind.AREA -> {
                 val r = (expr.radius?.let { evalNumber(it, ctx) } ?: 0.0).coerceIn(1.0, 32.0)
                 val pos = expr.center?.let { evalVec3(it, ctx) } ?: ctx.source.position
+                val box = AABB(pos.x - r, pos.y - r, pos.z - r, pos.x + r, pos.y + r, pos.z + r)
+                val src = ctx.source
                 // All entities in range (not just living): a velocity barrier must catch arrows and
                 // other projectiles too. Living-only effects (slow/heal/…) already null-degrade on a
-                // non-living target — they just pay its per-target cost for no result.
-                ctx.level.getEntitiesOfClass(
-                    Entity::class.java,
-                    AABB(pos.x - r, pos.y - r, pos.z - r, pos.x + r, pos.y + r, pos.z + r),
-                ) {
-                  it !== ctx.source.entity
+                // non-living target — they just pay its per-target cost for no result. A shared scan (an
+                // altar tablet's core) returns the full box; exclude the caster after — a no-op for a
+                // tablet (null entity), so its shared list is returned untouched (read-only).
+                when (val shared = src.sharedAreaScan(box)) {
+                  null -> src.level.getEntitiesOfClass(Entity::class.java, box) { it !== src.entity }
+                  else -> if (src.entity == null) shared else shared.filter { it !== src.entity }
                 }
               }
             }
@@ -940,31 +872,6 @@ object SigilRuntime {
   // An accessor's subject is any ENTITY expr; we read the first entity it yields (null if empty).
   private fun subject(s: Expr, ctx: SpellContext): Entity? = evalEntities(s, ctx).firstOrNull()
 
-  // Task-E proof (/lethe staggertest): the runtime half of stagger — staggerElements snapshots a body
-  // effect's resolved targets into one TargetFire per element. Elements are built but NOT fired (no world
-  // mutation), so it asserts only cardinality: a vec3 cube body yields one element per block position,
-  // a single ENTITY (self) yields one. The blocking timing itself rides on SpellScheduler (proven by
-  // timer) and needs live server ticks, so it is verified in-game, not here.
-  fun staggerProof(ctx: SpellContext): String {
-    fun vec(x: Double, y: Double, z: Double) = Expr.MakeVec3(Expr.Num(x), Expr.Num(y), Expr.Num(z))
-    val breakDef = GlyphRegistry.getById("lethe:effect_break_block")!!
-    val igniteDef = GlyphRegistry.getById("lethe:effect_ignite")!!
-
-    // vec3 path: a 1×1×3 cube → 3 block positions, snapshotted (count only, never fired).
-    val cubeBody = CompiledEffect(breakDef, Expr.Cube(vec(0.0, 0.0, 0.0), vec(0.0, 0.0, 2.0)))
-    val cubeN = staggerElements(cubeBody, ctx).size
-
-    // entity path: a single self target → exactly one element.
-    val selfBody =
-        CompiledEffect(igniteDef, Expr.Targets(Expr.TargetKind.SELF), listOf(Expr.Num(1.0)))
-    val selfN = staggerElements(selfBody, ctx).size
-
-    fun mark(ok: Boolean) = if (ok) "OK" else "FAIL"
-    return buildString {
-      appendLine("[stagger] vec3 cube 1×1×3 -> $cubeN elements -> ${mark(cubeN == 3)} (one per block)")
-      append("[stagger] single self     -> $selfN element  -> ${mark(selfN == 1)} (one element)")
-    }
-  }
 
   // Subtask-1 proof (/lethe gambittest): demonstrates Gambit memoization + snapshot-at-source-time.
   // Binds health(self) and references it through two gambits: read #1, mutate the caster's health by

@@ -6,7 +6,9 @@ import com.dzero.lethe.spell.runtime.ManaPool
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.util.RandomSource
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 
 /**
@@ -47,4 +49,7 @@ class TabletCastSource(
       core.chargeReserve(amount, nowTick)
 
   override fun currentMana(nowTick: Int): Double = core.currentReserve(nowTick)
+
+  // Share the area scan across all same-core tablets firing this tick (docs/cast-performance.md §L4).
+  override fun sharedAreaScan(box: AABB): List<Entity> = core.sharedAreaScan(level, box)
 }

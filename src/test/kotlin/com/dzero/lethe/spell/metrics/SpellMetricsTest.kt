@@ -29,8 +29,8 @@ class SpellMetricsTest {
   private val healSelf = metricsOf("(spell (effect_heal self (number val_5)))")
   private val igniteArea =
       metricsOf("(spell (effect_ignite (area (number val_1) (get_entity_feet self)) (number val_1)))")
-  private val staggered =
-      metricsOf("(spell (stagger (number val_2 val_0) (effect_break_block (cube $VEC0 $VEC9))))")
+  private val iterated =
+      metricsOf("(spell (for_each (cube $VEC0 $VEC9) (effect_break_block each)))")
 
   @Test
   fun manaHasNoCardinalityMultiply() {
@@ -53,9 +53,11 @@ class SpellMetricsTest {
     assertTrue((single?.mana?.perTarget ?: 0.0) > 0.0)
   }
 
+  // Wrapping an effect in a for_each loop prices the body once — its perTarget cost is the same as
+  // the bare effect (the iteration count is a runtime unknown, not a per-target multiplier).
   @Test
-  fun staggerLeavesPerTargetCostUnchanged() {
-    assertTrue(eq(staggered?.mana?.perTarget, cube1000?.mana?.perTarget))
+  fun iterationLeavesPerTargetCostUnchanged() {
+    assertTrue(eq(iterated?.mana?.perTarget, cube1000?.mana?.perTarget))
   }
 
   // Throughput model: control-flow/value glyphs (number/operator) now carry a small functional cost in

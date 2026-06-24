@@ -22,8 +22,8 @@ object ModAttributes {
       )
 
   // μ/tick cap — mana the caster can spend per tick without strain. A burst's amortised rate above
-  // this (instant = spend/1 tick; a staggered element = cost/period) triggers OverdrawDebuff; the
-  // effect still fires (no throttle). Default a placeholder that lets a 1-tick stagger of cheap blocks
+  // this (instant = spend/1 tick; a time-spread element = cost on its own tick) triggers OverdrawDebuff;
+  // the effect still fires (no throttle). Default a placeholder that lets a 1-tick burst of cheap blocks
   // pass but punishes instant area dumps. Tuned in playtest.
   val MANA_RATE: Holder<Attribute> =
       register(

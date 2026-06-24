@@ -50,10 +50,35 @@ data class SpellContext(
     // the same glyph reads currentTarget in an entity slot and currentPos in a vec3 slot). Null outside
     // a position loop. See docs/for-each.md §6.
     var currentPos: Vec3? = null,
+    // The 0-based index of the element the current for_each iteration is acting on (domain-free — it is
+    // the loop cursor, independent of whether the element is an entity or a position). Bound per element
+    // by the runtime alongside currentTarget/currentPos and restored when the loop pops. -1 outside any
+    // loop. No glyph reads it yet — forward plumbing for a future `each_index` (a NUMBER `each`-leaf that
+    // lets the body branch on position, e.g. an if_else on `index % n` for in-language batching).
+    var currentIndex: Int = -1,
 ) {
   /** The server level the cast runs in — always the source's level. */
   val level: ServerLevel
     get() = source.level
+
+  /**
+   * Resets the per-cast runtime state so this context can be **reused** for the next fire
+   * (docs/cast-performance.md §L3) — a casting tablet recasts the same sigil from the same source every
+   * interval, so resetting beats allocating a fresh context + its maps each time. Keeps the immutable
+   * [source]/[bindings]/[loopLocal]; clears the memo caches, restores the list budget, resets the meter,
+   * and drops the per-element holders. **Only safe when no parked segment still references this context**
+   * (gate on [com.dzero.lethe.spell.runtime.SpellScheduler.hasPending]); a parked cast owns its context
+   * until it drains.
+   */
+  fun resetForReuse() {
+    cache.clear()
+    loopCache.clear()
+    listBudget[0] = MAX_LIST_ELEMENTS
+    meter.reset()
+    currentTarget = null
+    currentPos = null
+    currentIndex = -1
+  }
 }
 
 // total = cumulative mana charged across the whole cast (never reset) — reported as manaSpent.
@@ -69,4 +94,15 @@ class MeterState(
     var strains: Int = 0,
     var drifts: Int = 0,
     var done: Boolean = false,
-)
+) {
+  /** Zeroes every field so the owning context can be reused for the next cast (see [SpellContext.resetForReuse]). */
+  fun reset() {
+    total = 0.0
+    peakRate = 0.0
+    peakPressure = 0.0
+    blood = 0.0
+    strains = 0
+    drifts = 0
+    done = false
+  }
+}

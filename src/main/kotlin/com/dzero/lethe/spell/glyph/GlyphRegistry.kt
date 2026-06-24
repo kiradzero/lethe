@@ -360,29 +360,6 @@ object GlyphRegistry {
               description = "Pastes the subtree recorded on a held Runic Tablet into this slot",
           )
       )
-  // Spreads an effect's resolved targets over time: the target set is snapshotted at cast order and
-  // one element fires every `period` ticks (blocking — later steps resume after the last element).
-  // Surface form (G2 lift): a VALUE node drawn into an effect's *iterable* slot, wrapping the list —
-  // `break_block(stagger(cube(a,b), 20))`; the compiler lifts it to the IR's `Step.Stagger` wrapper
-  // (the `(stagger period (effect …))` text form also still compiles). Never a real value: `returns`
-  // NONE, and outside an iterable effect slot it errors (StaggerBadSlot).
-  val STAGGER =
-      register(
-          GlyphDef(
-              id = id("stagger"),
-              form = GlyphForm.parse("0c0c0c"),
-              type = GlyphType.TECHNICAL,
-              role = GlyphRole.VALUE,
-              returns = ValueType.NONE,
-              inputs =
-                  listOf(
-                      InputSlot(ValueType.ANY, "values"),
-                      InputSlot(ValueType.NUMBER, "period"),
-                  ),
-              description = "Spreads an effect over its list, one element per period of ticks",
-          )
-      )
-
   // Explicit iteration: runs its body of effects once per element of a list (`area`), with `each`
   // bound to the current element. Text/editor form `(for_each <list> <effect>…)`: the one value child
   // is the list, the effect children are the body. An inner-ring step (role EFFECT, drag-reorderable);

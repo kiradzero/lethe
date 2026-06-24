@@ -101,30 +101,12 @@ sealed class CompileError {
     override fun toString() = "embed accepts only one activation glyph"
   }
 
-  object StaggerNeedsEffect : CompileError() {
-    override fun toString() = "stagger must wrap exactly one effect (the body to spread over time)"
-  }
-
-  object StaggerTooManyEffects : CompileError() {
-    override fun toString() = "stagger accepts only one effect body"
-  }
-
-  object StaggerBadSlot : CompileError() {
-    override fun toString() =
-        "stagger only wraps an effect's list-capable argument (its target/position slot)"
-  }
-
   object ForEachNeedsList : CompileError() {
     override fun toString() = "for_each needs exactly one list to iterate (e.g. an `area`)"
   }
 
   object ForEachNeedsEffect : CompileError() {
     override fun toString() = "for_each needs at least one effect in its body"
-  }
-
-  object ForEachBodyTimeSpread : CompileError() {
-    override fun toString() =
-        "for_each body is effects only for now — no timer/stagger/nested for_each inside the loop"
   }
 
   object GambitReferencesEach : CompileError() {

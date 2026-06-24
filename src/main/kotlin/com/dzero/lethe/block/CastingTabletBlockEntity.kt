@@ -2,13 +2,13 @@ package com.dzero.lethe.block
 
 import com.dzero.lethe.block.altar.AltarTier
 import com.dzero.lethe.block.altar.TabletCastSource
-import com.dzero.lethe.config.LetheTunables
 import com.dzero.lethe.item.ModDataComponents
 import com.dzero.lethe.spell.compiler.CompiledSigil
 import com.dzero.lethe.spell.compiler.SigilCompiler
 import com.dzero.lethe.spell.lexicon.Lexicon
 import com.dzero.lethe.spell.runtime.SpellCaster
 import com.dzero.lethe.spell.runtime.SpellContext
+import com.dzero.lethe.spell.runtime.SpellScheduler
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
@@ -73,6 +73,21 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
   private var gateEpoch = -1
   private var gateLocked: String? = null
 
+  // Reused [TabletCastSource] (transient): the source wraps only stable data (level, the tablet's own
+  // center, the view vector) plus the governing core *reference* — its mana caps are read live off the
+  // core, so a tier/capacity change needs no rebuild. Rebuilt only when the resolved core object or the
+  // facing actually changes (the identity/equality check below catches both — no setter invalidation
+  // needed). See docs/cast-performance.md §L3.
+  private var castSource: TabletCastSource? = null
+  private var castSourceCore: AltarCoreBlockEntity? = null
+  private var castSourceFacing: Direction? = null
+
+  // Reused run context (transient): built once with the slotted spell's bindings/loopLocal, then reset
+  // per fire instead of allocating a fresh SpellContext (+ its maps/meter) each interval. Rebuilt when
+  // the source object or the compiled spell changes. See docs/cast-performance.md §L3.
+  private var runCtx: SpellContext? = null
+  private var runCtxSpell: CompiledSigil? = null
+
   /** Inserts [stack] (a copy of one focus) and invalidates the compiled cache. */
   fun setSlotted(stack: ItemStack) {
     slotted = stack
@@ -109,9 +124,16 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
   var lastOutcome: String = "idle"
     private set
 
-  fun serverTick(level: ServerLevel, pos: BlockPos) {
-    if (level.gameTime % LetheTunables.tabletCastInterval.coerceAtLeast(1).toLong() != 0L) return
+  /**
+   * Fires one interval, **driven by [core]** — the centralized altar tick (subtask 4c). The core has
+   * already gated the interval (all its members fire on one tick → shared scan + future overdraw budget
+   * batch them); this gates redstone + the governing-core dedup, then casts via the reused L3 scaffold.
+   * Only the tablet's GOVERNING (nearest same-channel covering) core may drive it, so overlapping
+   * same-channel cores that both list it as a member don't double-cast it.
+   */
+  fun fireFor(core: AltarCoreBlockEntity, level: ServerLevel, pos: BlockPos) {
     if (!level.hasNeighborSignal(pos)) return // redstone-gated: off without a signal
+    if (governingCore(level, pos)?.blockPos != core.blockPos) return // not my core → my own drives me
     val spell = compiledSpell() ?: run { lastOutcome = "no/invalid spell"; return }
     // The lexicon may have changed since inscribing — re-gate, but only re-walk the spell tree when the
     // spell recompiled or the lexicon actually moved (epoch); otherwise reuse the cached result.
@@ -125,13 +147,43 @@ class CastingTabletBlockEntity(pos: BlockPos, state: BlockState) :
       lastOutcome = "glyph locked"
       return
     }
-    val core = governingCore(level, pos) ?: run { lastOutcome = "no core"; return }
-    val src = TabletCastSource(level, Vec3.atCenterOf(pos), facing, core)
-    val report = SpellCaster.cast(spell, SpellContext(src)) as SpellCaster.Report.Done
+    val src = castSourceFor(level, pos, core)
+    // Reuse the run context across fires. A context whose source + spell are unchanged is reset and
+    // recast; but if its previous (time-spread) cast is still draining, skip this fire rather than pile
+    // overlapping continuations onto the same context. A changed source/spell builds a fresh context
+    // (the old one, if still parked, drains on its own — the scheduler holds it).
+    val reusable = runCtx?.takeIf { it.source === src && runCtxSpell === spell }
+    if (reusable != null && SpellScheduler.hasPending(reusable)) {
+      lastOutcome = "casting (draining)"
+      return
+    }
+    val rc = reusable?.also { it.resetForReuse() } ?: newRunContext(src, spell)
+    val spent = SpellCaster.castReused(spell, rc)
     lastOutcome =
-        if (report.manaSpent < 1e-6)
-            "STALLED — needs > %.1f μ (reserve max)".format(src.manaMax)
-        else "cast %.1f μ".format(report.manaSpent)
+        if (spent < 1e-6) "STALLED — needs > %.1f μ (reserve max)".format(src.manaMax)
+        else "cast %.1f μ".format(spent)
+  }
+
+  /** A fresh run context carrying the spell's gambit bindings, cached for reuse across fires. */
+  private fun newRunContext(src: TabletCastSource, spell: CompiledSigil): SpellContext =
+      SpellContext(src, bindings = spell.bindings, loopLocal = spell.loopLocal).also {
+        runCtx = it
+        runCtxSpell = spell
+      }
+
+  /** The reusable [TabletCastSource] for [core], rebuilt only when the core reference or facing changes
+   *  (caps are read live off the core, so capacity/tier shifts need no rebuild). */
+  private fun castSourceFor(
+      level: ServerLevel,
+      pos: BlockPos,
+      core: AltarCoreBlockEntity,
+  ): TabletCastSource {
+    castSource?.let { if (castSourceCore === core && castSourceFacing == facing) return it }
+    return TabletCastSource(level, Vec3.atCenterOf(pos), facing, core).also {
+      castSource = it
+      castSourceCore = core
+      castSourceFacing = facing
+    }
   }
 
   /** The same-channel [AltarCoreBlockEntity] governing this tablet, or null. A cached binding is

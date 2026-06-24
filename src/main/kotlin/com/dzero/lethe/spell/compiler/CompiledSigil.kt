@@ -52,14 +52,6 @@ sealed interface Step {
   data class Hold(val value: Expr, val functionalCost: Double = Double.NaN) : Step
 
   /**
-   * Spreads one [body] effect's resolved targets over time: its target/condition set is snapshotted
-   * at this point in cast order, then one element is applied every [period] ticks (a NUMBER-typed
-   * expr). Execution is **blocking** — the steps after the stagger resume only once its last element
-   * has fired (the delay-window discount of §2). A non-list body collapses to a single emission.
-   */
-  data class Stagger(val body: CompiledEffect, val period: Expr) : Step
-
-  /**
    * The `write_runic_tablet` directive: records [value]'s subtree onto a held Runic Tablet. The write
    * itself is performed at submission (where the raw [com.dzero.lethe.spell.ir.SigilNode] is available)
    * and short-circuits the cast, so this step never reaches the runtime; it exists so the spell compiles
@@ -68,16 +60,16 @@ sealed interface Step {
   data class Record(val value: Expr) : Step
 
   /**
-   * Explicit iteration (`for_each`): runs [body] once per element of [source] (a `LIST_ENTITY`),
-   * with `each` bound to the current element for that iteration. The sole iteration construct going
-   * forward (supersedes implicit per-effect iteration + [Stagger]); see docs/for-each.md.
+   * Explicit iteration (`for_each`): runs [body] once per element of [source] (a `LIST_ENTITY` or
+   * `LIST_VEC3`), with `each` bound to the current element for that iteration. The sole iteration
+   * construct (supersedes implicit per-effect iteration and the former stagger step); see
+   * docs/for-each.md.
    *
-   * [period] (NUMBER ticks, optional) spreads the iteration over time: when > 0 and the list has > 1
-   * element, one element's [body] fires every [period] ticks and later steps block until the loop
-   * drains — the body-level generalisation of [Stagger] (phase 2a). Null / ≤ 0 / a single element runs
-   * the whole loop synchronously into the current tick. [body] is effects + `no_effect` only; a
-   * `delay` *between* body steps (arbitrary mid-body time-spreading) is the phase-2b continuation VM,
-   * still rejected by the compiler.
+   * Elements run sequentially (depth-first): one element's whole [body] completes before the next
+   * begins. Time-spreading is expressed *inside* the body — a `timer` (→ [Delay]) between body steps
+   * parks that element before the next, so `for_each(list){ effect(each); timer(p) }` reproduces a
+   * stagger of period `p`; a nested `for_each` iterates a sub-list. [body] is effects, `no_effect`,
+   * `timer`, and nested `for_each`.
    *
    * [needsPerElementCtx] is a compile-time tag (set by `SigilCompiler`, default conservatively `true`):
    * does this body reference a loop-local binding (one in [CompiledSigil.loopLocal])? Only then does the
@@ -88,7 +80,6 @@ sealed interface Step {
   data class ForEach(
       val source: Expr,
       val body: List<Step>,
-      val period: Expr? = null,
       val needsPerElementCtx: Boolean = true,
   ) : Step
 }
@@ -110,14 +101,12 @@ data class CompiledSigil(
      */
     val loopLocal: Set<BindingId> = emptySet(),
 ) {
-  /** Effects only, in order — a stagger's wrapped body included, so μ/ξ price it like any effect.
-   * Metrics/describe read this — delays are uncounted (free, v1). */
+  /** Effects only, in order. Metrics/describe read this — delays are uncounted (free, v1). */
   val effects: List<CompiledEffect>
     get() =
         steps.flatMap {
           when (it) {
             is Step.Effect -> listOf(it.effect)
-            is Step.Stagger -> listOf(it.body)
             // A for_each body's effects are priced once each (a per-element estimate, like `area`).
             is Step.ForEach -> it.body.filterIsInstance<Step.Effect>().map { e -> e.effect }
             is Step.Delay,
@@ -134,12 +123,6 @@ data class CompiledSigil(
               is Step.Delay -> appendLine("delay: ${step.ticks.describe()} ticks")
               is Step.Hold -> appendLine("hold: ${step.value.describe()}")
               is Step.Record -> appendLine("record: ${step.value.describe()}")
-              is Step.Stagger -> {
-                val e = step.body
-                append("stagger every ${step.period.describe()}: ${e.glyph.id} @ ${e.target.describe()}")
-                if (e.args.isNotEmpty()) append(" (${e.args.joinToString { it.describe() }})")
-                appendLine()
-              }
               is Step.Effect -> {
                 val e = step.effect
                 append("effect: ${e.glyph.id} @ ${e.target.describe()}")
@@ -147,8 +130,7 @@ data class CompiledSigil(
                 appendLine()
               }
               is Step.ForEach -> {
-                val every = step.period?.let { " every ${it.describe()}" } ?: ""
-                appendLine("for_each ${step.source.describe()}$every:")
+                appendLine("for_each ${step.source.describe()}:")
                 for (b in step.body) when (b) {
                   is Step.Effect -> {
                     val e = b.effect

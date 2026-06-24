@@ -141,8 +141,6 @@ object SpellMetrics {
     }
     for (step in sigil.steps) if (step is Step.Hold) perCast += functionalCost(step.value, b)
     for (step in sigil.steps) if (step is Step.Record) perCast += functionalCost(step.value, b)
-    // The stagger wrapper itself is free (default Const(0)); its period expr prices its glyphs.
-    for (step in sigil.steps) if (step is Step.Stagger) perCast += functionalCost(step.period, b)
 
     val scope =
         if (sigil.effects.isNotEmpty() && sigil.effects.all { selfTargeted(it.target, sigil.bindings) })

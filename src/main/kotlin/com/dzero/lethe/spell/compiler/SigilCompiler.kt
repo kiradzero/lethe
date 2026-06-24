@@ -130,23 +130,15 @@ object SigilCompiler {
         compileInputs(cd, child.args, diag)?.firstOrNull()?.let { steps += Step.Record(it) } ?: run { ok = false }
         return@at
       }
-      // stagger wraps a child effect plus a period value — a mixed child set neither the effect nor
-      // value dispatch handles, so (like timer) it is special-cased ahead of the type dispatch.
-      if (cd.id == GlyphRegistry.STAGGER.id) {
-        compileStagger(child, cd, diag)?.let { steps += it } ?: run { ok = false }
-        return@at
-      }
-      // for_each is the same shape (one list child + effect-body children) — special-cased like
-      // stagger ahead of the type dispatch.
+      // for_each is a mixed child set (one list child + effect-body children) that neither the effect
+      // nor value dispatch handles, so (like timer) it is special-cased ahead of the type dispatch.
       if (cd.id == GlyphRegistry.FOR_EACH.id) {
         compileForEach(child, cd, diag)?.let { steps += it } ?: run { ok = false }
         return@at
       }
       when (cd.type) {
         GlyphType.EFFECT ->
-            compileEffect(child, cd, diag)?.let { (effect, period) ->
-              steps += if (period != null) Step.Stagger(effect, period) else Step.Effect(effect)
-            } ?: run { ok = false }
+            compileEffect(child, cd, diag)?.let { steps += Step.Effect(it) } ?: run { ok = false }
         GlyphType.TECHNICAL -> {
           diag.report(CompileError.UnexpectedChildType(node.glyph, child.glyph, cd.type))
           ok = false
@@ -155,8 +147,8 @@ object SigilCompiler {
     }
 
     // A spell needs at least one real effect; a body of only delays (or empty) is meaningless. A
-    // stagger or for_each carries an effect body, so it counts.
-    if (steps.none { it is Step.Effect || it is Step.Stagger || it is Step.Record || it is Step.ForEach }) {
+    // for_each carries an effect body, so it counts.
+    if (steps.none { it is Step.Effect || it is Step.Record || it is Step.ForEach }) {
       diag.report(CompileError.NoEffect)
       ok = false
     }
@@ -185,12 +177,11 @@ object SigilCompiler {
 
   // Recursively stamps the compile-time functional cost onto every effect/hold step (a for_each body
   // included). Pure over the IR + bindings — the live `× resist` and runtime magnitude stay
-  // runtime-unknown (SpellMetrics.uncertainties names them). The for_each source/period and the stagger
-  // period carry no per-tick functional charge in the runtime, so they are left unpriced here.
+  // runtime-unknown (SpellMetrics.uncertainties names them). The for_each source carries no per-tick
+  // functional charge in the runtime, so it is left unpriced here.
   private fun priceStep(step: Step, bindings: Map<BindingId, Expr>): Step =
       when (step) {
         is Step.Effect -> Step.Effect(priceEffect(step.effect, bindings))
-        is Step.Stagger -> step.copy(body = priceEffect(step.body, bindings))
         is Step.ForEach -> step.copy(body = step.body.map { priceStep(it, bindings) })
         is Step.Hold -> step.copy(functionalCost = SpellMetrics.functionalCost(step.value, bindings))
         is Step.Delay,
@@ -200,8 +191,11 @@ object SigilCompiler {
   private fun priceEffect(e: CompiledEffect, bindings: Map<BindingId, Expr>): CompiledEffect =
       e.copy(functionalCost = SpellMetrics.effectFunctionalCost(e, bindings))
 
-  // Sets [Step.ForEach.needsPerElementCtx] = "this body references a loop-local binding". Recurses into
-  // a nested for_each body (none today — the body rejects nested loops — but future-proof + free).
+  // Sets [Step.ForEach.needsPerElementCtx] = "this body references a loop-local binding". A nested
+  // for_each's *source* is evaluated in the outer element's ctx (it is "outside" the inner loop, like
+  // outsideExprs), so a loop-local binding read there is an outer-loop-local read → it must force the
+  // outer loop's per-element ctx. The inner body's own each-reads are inner-local (single-level `each`)
+  // and handled by the recursive tag on the inner ForEach.
   private fun tagForEach(step: Step, loopLocal: Set<BindingId>): Step =
       when (step) {
         is Step.ForEach -> {
@@ -212,6 +206,7 @@ object SigilCompiler {
               b.effect.args.forEach { collectGambitIds(it, refs) }
             }
             is Step.Hold -> collectGambitIds(b.value, refs)
+            is Step.ForEach -> collectGambitIds(b.source, refs)
             else -> {}
           }
           step.copy(
@@ -223,18 +218,16 @@ object SigilCompiler {
       }
 
   // ── for_each (explicit iteration) ────────────────────────────────────────────
-  // `(for_each <list> [<period>] <effect>…)`: partitions children like compileStagger. The EFFECT
-  // children are the body (each acting on `each`); `no_effect` is a body step (a loop-local `let`
-  // anchor). The remaining value children are classified by type — the one `LIST_ENTITY` is the list
-  // to iterate, an optional `NUMBER` is the stagger period (phase 2a). Phase 2b: a `delay` *between*
-  // body steps (arbitrary mid-body time-spreading) is still rejected.
+  // `(for_each <list> <effect>…)`: the EFFECT children (plus `no_effect`/`timer`/nested `for_each`)
+  // form the body, each acting on `each`; the one `LIST_ENTITY`/`LIST_VEC3` value child is the list to
+  // iterate. Time-spreading is a body `timer` (no period parameter) — see Step.ForEach.
   private fun compileForEach(node: SigilNode, def: GlyphDef, diag: Diag): Step.ForEach? {
     val valueChildren = mutableListOf<SigilNode>()
     val body = mutableListOf<Step>()
     var ok = true
 
     for (child in node.args) {
-      // HOLE / GAMBIT are always value slots → list or period (classified by type below).
+      // HOLE / GAMBIT are always value slots → the list to iterate (classified by type below).
       if (child.glyph == SigilNode.HOLE || child.glyph == SigilNode.GAMBIT) {
         valueChildren += child
         continue
@@ -246,32 +239,30 @@ object SigilCompiler {
       }
       when (cd.type) {
         GlyphType.EFFECT ->
-            diag.at(child) { compileEffect(child, cd, diag, allowStagger = false) }
-                ?.let { body += Step.Effect(it.effect) } ?: run { ok = false }
-        GlyphType.TECHNICAL -> {
-          // A control-flow technical (timer/stagger/for_each) in the body is the deferred mid-body
-          // time-spread case (2b). no_effect is a body step (Step.Hold) — the clean home for a
-          // loop-local `let` anchor. Everything else (number/accessor/area/…) is a value child.
-          if (cd.id == GlyphRegistry.TIMER.id ||
-              cd.id == GlyphRegistry.STAGGER.id ||
-              cd.id == GlyphRegistry.FOR_EACH.id) {
-            diag.at(child) { diag.report(CompileError.ForEachBodyTimeSpread) }
-            ok = false
-          } else if (cd.id == GlyphRegistry.NO_EFFECT.id) {
-            diag.at(child) { compileNoEffect(child, cd, diag) }?.let { body += it } ?: run { ok = false }
-          } else {
-            valueChildren += child
-          }
-        }
+            diag.at(child) { compileEffect(child, cd, diag) }
+                ?.let { body += Step.Effect(it) } ?: run { ok = false }
+        GlyphType.TECHNICAL ->
+            when (cd.id) {
+              // Mid-body time-spreading + nesting (the 2b VM runs both): a body `timer` parks its own
+              // body Ring mid-list, a nested `for_each` pushes another Frame.Loop. no_effect is a body
+              // step (Step.Hold) — the clean home for a loop-local `let` anchor.
+              GlyphRegistry.TIMER.id ->
+                  diag.at(child) { compileDelay(child, cd, diag) }?.let { body += it } ?: run { ok = false }
+              GlyphRegistry.FOR_EACH.id ->
+                  diag.at(child) { compileForEach(child, cd, diag) }?.let { body += it } ?: run { ok = false }
+              GlyphRegistry.NO_EFFECT.id ->
+                  diag.at(child) { compileNoEffect(child, cd, diag) }?.let { body += it } ?: run { ok = false }
+              // Everything else (accessor/area/cube/…) is a value child — the list to iterate.
+              else -> valueChildren += child
+            }
       }
     }
 
-    // Classify the value children: a LIST_ENTITY or LIST_VEC3 is the list to iterate (entity loop vs
-    // position loop — `each` is ⊤, so one body shape serves both); a NUMBER is the (optional) period.
+    // The one LIST_ENTITY / LIST_VEC3 value child is the list to iterate (entity loop vs position loop
+    // — `each` is ⊤, so one body shape serves both); no other value child is valid (time-spreading is a
+    // body `timer`, not a period parameter).
     var source: Expr? = null
     var listCount = 0
-    var period: Expr? = null
-    var periodCount = 0
     for (v in valueChildren) {
       if (v.glyph == SigilNode.HOLE) {
         // An empty value slot — treat as the (missing) list so its slot badges MissingValue.
@@ -285,7 +276,6 @@ object SigilCompiler {
       } else when (e.type) {
         ValueType.LIST_ENTITY,
         ValueType.LIST_VEC3 -> { listCount++; if (source == null) source = e }
-        ValueType.NUMBER -> { periodCount++; if (period == null) period = e }
         else -> {
           diag.at(v) { diag.report(CompileError.TypeMismatch(v.glyph, ValueType.LIST_ENTITY, e.type)) }
           ok = false
@@ -297,16 +287,14 @@ object SigilCompiler {
       diag.report(CompileError.ForEachNeedsList)
       ok = false
     }
-    if (periodCount > 1) {
-      diag.report(CompileError.WrongArity(def.id, 1, periodCount))
-      ok = false
-    }
-    if (body.isEmpty()) {
+    // A body needs something that acts: an Effect or a nested ForEach (whose own body has an effect).
+    // A body of only delays/holds is a meaningless idle loop — mirrors the root spell's effect check.
+    if (body.none { it is Step.Effect || it is Step.ForEach }) {
       diag.report(CompileError.ForEachNeedsEffect)
       ok = false
     }
     if (!ok || source == null) return null
-    return Step.ForEach(source, body, period)
+    return Step.ForEach(source, body)
   }
 
   // The bindings that read `each` directly, or transitively via another such binding — loop-local
@@ -368,8 +356,7 @@ object SigilCompiler {
       is Step.Hold -> add(s.value)
       is Step.Record -> add(s.value)
       is Step.Delay -> add(s.ticks)
-      is Step.Stagger -> { add(s.period); add(s.body.target); addAll(s.body.args) }
-      is Step.ForEach -> { add(s.source); s.period?.let { add(it) } } // body is INSIDE — not collected
+      is Step.ForEach -> add(s.source) // body is INSIDE — not collected
     }
   }
 
@@ -410,60 +397,6 @@ object SigilCompiler {
     val inputs = compileInputs(def, node.args, diag) ?: return null
     val value = inputs.firstOrNull() ?: return null
     return Step.Hold(value)
-  }
-
-  // ── Stagger (time-spreading wrapper) ─────────────────────────────────────────
-  // A mixed-child inner-ring step: exactly one EFFECT child is the body (compiled like any effect);
-  // the remaining value children fill the `period` NUMBER slot. CONDITION children are rejected —
-  // conditions belong on the body effect, not the wrapper. Mirrors compileEmbed's partition + count.
-  private fun compileStagger(node: SigilNode, def: GlyphDef, diag: Diag): Step.Stagger? {
-    var body: CompiledEffect? = null
-    var bodyCount = 0
-    val values = mutableListOf<SigilNode>()
-    var ok = true
-
-    for (child in node.args) {
-      // HOLE / GAMBIT are always value slots → the period (resolved in compileInputs/compileExpr).
-      if (child.glyph == SigilNode.HOLE || child.glyph == SigilNode.GAMBIT) {
-        values += child
-        continue
-      }
-      val cd = diag.at(child) { lookup(child.glyph, diag) }
-      if (cd == null) {
-        ok = false
-        continue
-      }
-      when (cd.type) {
-        GlyphType.EFFECT -> {
-          bodyCount++
-          diag.at(child) { compileEffect(child, cd, diag, allowStagger = false) }?.let {
-            if (body == null) body = it.effect
-          } ?: run { ok = false }
-        }
-        // A value child (number/accessor/…) for the period slot; a misplaced technical step gets a
-        // "not a value expression" error downstream in compileInputs.
-        GlyphType.TECHNICAL -> values += child
-      }
-    }
-
-    // The wrapper text form carries exactly one value child — the period. (def.inputs describes the
-    // nested editor form `stagger(values, period)`, so it is not consulted here.) The period is
-    // validated even when the body is missing, so both badge.
-    if (values.size != 1) {
-      diag.report(CompileError.WrongArity(def.id, 1, values.size))
-      ok = false
-    }
-    val period = values.firstOrNull()?.let { compileExpr(it, ValueType.NUMBER, diag) }
-    if (bodyCount == 0) {
-      diag.report(CompileError.StaggerNeedsEffect)
-      ok = false
-    }
-    if (bodyCount > 1) {
-      diag.report(CompileError.StaggerTooManyEffects)
-      ok = false
-    }
-    if (!ok || body == null || period == null) return null
-    return Step.Stagger(body, period)
   }
 
   // ── Embed (meta root) ──────────────────────────────────────────────────────
@@ -529,16 +462,7 @@ object SigilCompiler {
   // ── Effect ───────────────────────────────────────────────────────────────
   // Input slot 0 is the ENTITY target; the rest are the effect's value args.
 
-  /** One compiled effect child plus, when its iterable slot held a `stagger(values, period)` node,
-   * the lifted period — the nested surface form of [Step.Stagger] (stability-system G2). */
-  private data class EffectStep(val effect: CompiledEffect, val staggerPeriod: Expr? = null)
-
-  private fun compileEffect(
-      node: SigilNode,
-      def: GlyphDef,
-      diag: Diag,
-      allowStagger: Boolean = true,
-  ): EffectStep? {
+  private fun compileEffect(node: SigilNode, def: GlyphDef, diag: Diag): CompiledEffect? {
     val values = mutableListOf<SigilNode>()
     var ok = true
 
@@ -553,33 +477,10 @@ object SigilCompiler {
       values += child
     }
 
-    // The nested stagger form (G2 lift): `stagger(values, period)` drawn into an *iterable* slot
-    // lifts out — its list child takes the slot (typed there by compileInputs) and the period turns
-    // the whole step into a Step.Stagger. Anywhere else — a non-iterable slot, a wrapper-form body
-    // (allowStagger = false), or deep in a value tree (inferExpr) — stagger is an error.
-    var period: Expr? = null
-    for (i in values.indices) {
-      val v = values[i]
-      if (fullId(v.glyph) != GlyphRegistry.STAGGER.id) continue
-      diag.at(v) {
-        val slot = def.inputs.getOrNull(i)
-        if (!allowStagger || slot?.iterable != true || period != null) {
-          diag.report(CompileError.StaggerBadSlot)
-          ok = false
-        } else if (v.args.size != 2) {
-          diag.report(CompileError.WrongArity(v.glyph, 2, v.args.size))
-          ok = false
-        } else {
-          period = compileExpr(v.args[1], ValueType.NUMBER, diag) ?: run { ok = false; null }
-          values[i] = v.args[0] // the list child takes the slot
-        }
-      }
-    }
-
     val inputs = compileInputs(def, values, diag)
     if (inputs == null) return null
     val target = inputs.firstOrNull() ?: return null // slot 0 is always the target by metadata
-    return if (ok) EffectStep(CompiledEffect(def, target, inputs.drop(1), node.id), period) else null
+    return if (ok) CompiledEffect(def, target, inputs.drop(1), node.id) else null
   }
 
   // ── Input slots → typed exprs ─────────────────────────────────────────────
@@ -689,12 +590,6 @@ object SigilCompiler {
       GlyphRegistry.SELF.id -> targets(node, Expr.TargetKind.SELF, diag)
       GlyphRegistry.EACH.id -> targets(node, Expr.TargetKind.EACH, diag)
       GlyphRegistry.AREA.id -> area(node, diag)
-      // A stagger reached as a plain value (deep in an expr tree) is misplaced — it only lifts from
-      // an effect's iterable slot (compileEffect) or wraps a body in the (stagger period effect) form.
-      GlyphRegistry.STAGGER.id -> {
-        diag.report(CompileError.StaggerBadSlot)
-        null
-      }
       else ->
           when {
             isAccessor(def.id) -> accessor(node, def, diag)

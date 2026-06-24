@@ -11,8 +11,6 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.EntityBlock
 import net.minecraft.world.level.block.entity.BlockEntity
-import net.minecraft.world.level.block.entity.BlockEntityTicker
-import net.minecraft.world.level.block.entity.BlockEntityType
 import net.minecraft.world.level.block.state.BlockBehaviour
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.storage.loot.LootParams
@@ -47,18 +45,10 @@ class CastingTabletBlock(properties: BlockBehaviour.Properties) : Block(properti
     (level.getBlockEntity(pos) as? CastingTabletBlockEntity)?.facing = dir
   }
 
-  @Suppress("UNCHECKED_CAST")
-  override fun <T : BlockEntity> getTicker(
-      level: Level,
-      state: BlockState,
-      type: BlockEntityType<T>,
-  ): BlockEntityTicker<T>? {
-    if (level.isClientSide) return null // server-authoritative casting only
-    if (type != ModBlocks.CASTING_TABLET_BE) return null
-    return BlockEntityTicker<CastingTabletBlockEntity> { l, p, _, be ->
-      if (l is net.minecraft.server.level.ServerLevel) be.serverTick(l, p)
-    } as BlockEntityTicker<T>
-  }
+  // No ticker: the tablet does not self-tick. Its governing altar core drives it via the centralized
+  // cast tick (CastingTabletBlockEntity.fireFor / AltarCoreBlockEntity.serverTick, subtask 4c) — so a
+  // tablet fires only while the CORE's chunk is loaded (decision D1), and all members of a core fire on
+  // one synchronized interval.
 
   // RMB holding an item: slot an inscribed focus into an empty tablet. Anything else falls through.
   override fun useItemOn(

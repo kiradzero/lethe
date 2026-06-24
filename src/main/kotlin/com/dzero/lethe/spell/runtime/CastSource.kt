@@ -3,7 +3,9 @@ package com.dzero.lethe.spell.runtime
 import com.dzero.lethe.spell.attribute.ModAttributes
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.util.RandomSource
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 
 /**
@@ -43,6 +45,16 @@ interface CastSource {
 
   /** Current mana in the reserve at [nowTick]. */
   fun currentMana(nowTick: Int): Double
+
+  /**
+   * A *shared* `area` entity scan for the volume [box]: every entity inside it (no source-exclusion —
+   * the runtime applies that). Lets co-located casters that fire in the same tick (altar casting tablets
+   * on one core) reuse a single `getEntitiesOfClass` instead of each scanning the same box
+   * (docs/cast-performance.md §L4). Returns **null** when there is no sharing facility (an entity
+   * caster), so the runtime falls back to its own private scan. The returned list is shared/read-only —
+   * the runtime must not mutate it.
+   */
+  fun sharedAreaScan(box: AABB): List<Entity>? = null
 }
 
 /**

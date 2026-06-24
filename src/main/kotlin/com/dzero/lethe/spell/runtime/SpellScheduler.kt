@@ -47,6 +47,11 @@ object SpellScheduler {
     pending.removeAll { it.ctx === ctx }
   }
 
+  /** True while a parked segment for [ctx] is still scheduled. A reused context (a casting tablet's)
+   *  must not be reset/recast until this is false — a parked cast owns its context until it drains
+   *  (docs/cast-performance.md §L3). */
+  fun hasPending(ctx: SpellContext): Boolean = pending.any { it.ctx === ctx }
+
   /** Fire [SpellContext.onComplete] once, when no parked segment remains for [ctx]. */
   fun signalIfIdle(ctx: SpellContext) {
     if (ctx.meter.done || pending.any { it.ctx === ctx }) return

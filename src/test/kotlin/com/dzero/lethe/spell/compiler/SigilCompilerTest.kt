@@ -16,8 +16,8 @@ import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 
 /**
- * Ported from the pure compiler `checks` blocks of DevCommands.staggerTest + gambitTest. The runtime
- * staggerProof/gambitProof tails (which need a player + world) stay as `/lethe stagger|gambittest`.
+ * Ported from the pure compiler `checks` blocks of the dev commands. The runtime gambitProof tail
+ * (which needs a player + world) stays as `/lethe gambittest`.
  */
 class SigilCompilerTest {
 
@@ -29,85 +29,6 @@ class SigilCompilerTest {
 
   private inline fun <reified E : CompileError> hasError(r: SigilCompiler.Result): Boolean =
       r is SigilCompiler.Result.Err && r.errors.any { it is E }
-
-  @Nested
-  inner class Stagger {
-
-    // A valid stagger lowers to a Step.Stagger carrying the body effect + the period literal.
-    @Test
-    fun compilesToSingleStaggerStep() {
-      val ok = compile("(spell (stagger (number val_5) (effect_ignite self (number val_2))))")
-      assertTrue(ok is SigilCompiler.Result.Ok)
-      ok as SigilCompiler.Result.Ok
-      assertEquals(1, ok.sigil.steps.size)
-      val st = ok.sigil.steps.filterIsInstance<Step.Stagger>().firstOrNull()
-      assertTrue(st != null)
-      assertEquals("lethe:effect_ignite", st!!.body.glyph.id)
-      assertEquals(Expr.TargetKind.SELF, (st.body.target as? Expr.Targets)?.kind)
-      assertEquals(5.0, (st.period as? Expr.Num)?.value)
-    }
-
-    // A stagger is the spell's only step yet still satisfies the "needs an effect" guard.
-    @Test
-    fun loneStaggerSatisfiesEffectGuard() {
-      assertTrue(
-          compile("(spell (stagger (number val_1) (effect_ignite self (number val_2))))")
-              is SigilCompiler.Result.Ok)
-    }
-
-    // Each malformed stagger reports its dedicated error.
-    @Test
-    fun malformedStaggerErrors() {
-      assertTrue(
-          hasError<CompileError.StaggerNeedsEffect>(compile("(spell (stagger (number val_5)))")))
-      assertTrue(
-          hasError<CompileError.StaggerTooManyEffects>(
-              compile(
-                  "(spell (stagger (number val_5) (effect_ignite self (number val_1)) (effect_heal self (number val_1))))")))
-      assertTrue(
-          hasError<CompileError.WrongArity>(
-              compile("(spell (stagger (effect_ignite self (number val_1))))")))
-    }
-
-    // The nested surface form (G2 lift): stagger(values, period) in an effect's iterable slot.
-    @Test
-    fun nestedFormLifts() {
-      val nested = compile("(spell (effect_break_block (stagger (cube $VEC0 $VEC2) (number val_5))))")
-      assertTrue(
-          nested is SigilCompiler.Result.Ok &&
-              (nested.sigil.steps.singleOrNull() as? Step.Stagger)?.let { st ->
-                st.body.glyph.id == "lethe:effect_break_block" &&
-                    st.body.target is Expr.Cube &&
-                    (st.period as? Expr.Num)?.value == 5.0
-              } == true)
-      assertTrue(
-          compile(
-                  "(spell (effect_ignite (stagger (area (number val_3) (get_entity_feet self)) (number val_5)) (number val_2)))")
-              .let { it is SigilCompiler.Result.Ok && it.sigil.steps.singleOrNull() is Step.Stagger })
-    }
-
-    @Test
-    fun nestedBadSlotRejected() {
-      assertTrue(
-          hasError<CompileError.StaggerBadSlot>(
-              compile("(spell (effect_ignite self (stagger (number val_1) (number val_5))))")))
-      assertTrue(
-          hasError<CompileError.StaggerBadSlot>(
-              compile(
-                  "(spell (effect_ignite self (plus (stagger (number val_1) (number val_2)) (number val_1))))")))
-      assertTrue(
-          hasError<CompileError.StaggerBadSlot>(
-              compile(
-                  "(spell (stagger (number val_5) (effect_break_block (stagger (cube $VEC0 $VEC2) (number val_5)))))")))
-    }
-
-    @Test
-    fun nestedMissingPeriodErrors() {
-      assertTrue(
-          hasError<CompileError.WrongArity>(
-              compile("(spell (effect_break_block (stagger (cube $VEC0 $VEC2))))")))
-    }
-  }
 
   @Nested
   inner class EachSelector {
@@ -221,35 +142,26 @@ class SigilCompilerTest {
       assertTrue(hasError<CompileError.ForEachNeedsEffect>(compile("(spell (for_each $area))")))
     }
 
-    // Phase 2a: an extra NUMBER value child is the stagger period (a body-level stagger). Classified
-    // by type, so list/period order is free.
+    // ST2: there is no period parameter. A stray NUMBER value child is a type error (the only valid
+    // value child is the LIST to iterate); time-spreading is a body `timer` instead.
     @Test
-    fun periodLifts() {
+    fun numberValueChildErrors() {
+      assertTrue(
+          hasError<CompileError.TypeMismatch>(
+              compile("(spell (for_each $area (number val_5) (effect_ignite each (number val_2))))")))
+    }
+
+    // Stagger of period p is expressed as a body `timer` (depth-first sequencing parks each element
+    // before the next) — lowers to a body ending in a Step.Delay.
+    @Test
+    fun staggerExpressedAsBodyTimer() {
       val ok =
           compile(
-              "(spell (for_each $area (number val_5) (effect_ignite each (number val_2))))")
+              "(spell (for_each $area (effect_ignite each (number val_2)) (timer (number val_5))))")
       assertTrue(ok is SigilCompiler.Result.Ok)
       ok as SigilCompiler.Result.Ok
-      val fe = ok.sigil.steps.single() as Step.ForEach
-      assertEquals(5.0, (fe.period as? Expr.Num)?.value)
-      assertEquals(Expr.TargetKind.AREA, (fe.source as? Expr.Targets)?.kind)
-    }
-
-    // A no-period for_each leaves the period null (synchronous expansion).
-    @Test
-    fun noPeriodIsNull() {
-      val ok = compile("(spell (for_each $area (effect_ignite each (number val_2))))")
-      assertTrue(ok is SigilCompiler.Result.Ok)
-      assertTrue(((ok as SigilCompiler.Result.Ok).sigil.steps.single() as Step.ForEach).period == null)
-    }
-
-    // Two periods (two NUMBER value children) is ambiguous.
-    @Test
-    fun twoPeriodsErrors() {
-      assertTrue(
-          hasError<CompileError.WrongArity>(
-              compile(
-                  "(spell (for_each $area (number val_5) (number val_3) (effect_ignite each (number val_2))))")))
+      val loop = ok.sigil.steps.single() as Step.ForEach
+      assertEquals(listOf(Step.Effect::class, Step.Delay::class), loop.body.map { it::class })
     }
 
     @Test
@@ -264,22 +176,40 @@ class SigilCompilerTest {
               compile("(spell (for_each $area $area (effect_ignite each (number val_2))))")))
     }
 
-    // Phase 1a: time-spreading / nested control inside the body is not yet supported (the
-    // continuation-VM work). timer, stagger, and a nested for_each all badge.
+    // ST1 (2b VM): a `timer` between body steps and a nested `for_each` now compile (the VM runs
+    // both — a body delay parks its own body Ring, a nested for_each pushes another Frame.Loop).
     @Test
-    fun timeSpreadInBodyRejected() {
-      assertTrue(
-          hasError<CompileError.ForEachBodyTimeSpread>(
-              compile("(spell (for_each $area (timer (number val_5))))")))
-      assertTrue(
-          hasError<CompileError.ForEachBodyTimeSpread>(
-              compile(
-                  "(spell (for_each $area (stagger (number val_5) (effect_ignite each (number val_2)))))")))
-      assertTrue(
-          hasError<CompileError.ForEachBodyTimeSpread>(
-              compile(
-                  "(spell (for_each $area (for_each $area (effect_ignite each (number val_2)))))")))
+    fun timerBetweenBodyStepsCompiles() {
+      val ok =
+          compile(
+              "(spell (for_each $area (effect_ignite each (number val_2)) (timer (number val_5)) " +
+                  "(effect_heal each (number val_3))))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      ok as SigilCompiler.Result.Ok
+      val loop = ok.sigil.steps.single() as Step.ForEach
+      assertEquals(
+          listOf(Step.Effect::class, Step.Delay::class, Step.Effect::class),
+          loop.body.map { it::class })
     }
+
+    @Test
+    fun nestedForEachCompiles() {
+      val ok =
+          compile("(spell (for_each $area (for_each $area (effect_ignite each (number val_2)))))")
+      assertTrue(ok is SigilCompiler.Result.Ok)
+      ok as SigilCompiler.Result.Ok
+      val outer = ok.sigil.steps.single() as Step.ForEach
+      assertTrue(outer.body.single() is Step.ForEach)
+    }
+
+    // A body of only delays/holds (no effect, no nested loop) is a meaningless idle loop.
+    @Test
+    fun effectlessBodyRejected() {
+      assertTrue(
+          hasError<CompileError.ForEachNeedsEffect>(
+              compile("(spell (for_each $area (timer (number val_5))))")))
+    }
+
 
     // A gambit reading `each` referenced OUTSIDE a for_each is still the latent memoize bug —
     // forbidden (the per-element value would be computed once and reused for the whole cast).
@@ -640,12 +570,6 @@ class SigilCompilerTest {
       assertEquals(SpellMetrics.effectFunctionalCost(body, s.bindings), body.functionalCost)
     }
 
-    @Test
-    fun staggerBodyIsPriced() {
-      val st = ok("(spell (stagger (number val_5) (effect_ignite self (number val_2))))")
-          .steps.filterIsInstance<Step.Stagger>().single()
-      assertEquals(SpellMetrics.effectFunctionalCost(st.body, emptyMap()), st.body.functionalCost)
-    }
   }
 
   companion object {

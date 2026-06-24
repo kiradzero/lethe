@@ -58,7 +58,7 @@ collision-freedom **and** drawability for every form at load (`formOf`/`all`/`ma
 
 `Expr` = typed runtime-evaluated value expr (`Num`/`Arith`/`Read`/`Targets`/`Compare`/`If`/`Skip`/
 `Cube`/`SummonArrow`). `Arith.Op` += `POW`; `Read.Property` += `VELOCITY`; `Skip(abort)` (abort ⇒
-`break` throws `AbortCast`, caught in `runFrom` → `SpellScheduler.cancel(ctx)` drops the parked tail). **Lists (stability-system §7):** `ValueType.LIST_ENTITY`/`LIST_VEC3` (one level deep, no
+`break` throws `AbortCast`, caught in the VM driver → `SpellScheduler.cancel(ctx)` drops the continuation). **Lists (stability-system §7):** `ValueType.LIST_ENTITY`/`LIST_VEC3` (one level deep, no
 nesting; helpers `isList`/`element`/`asList`), `InputSlot.iterable` slots also accept
 `type.asList` and the effect maps over the elements; `area` returns LIST_ENTITY, `cube(a,b)` →
 LIST_VEC3 (`Expr.Cube`).
@@ -70,14 +70,14 @@ in `SigilRuntime.applyStep`) to abandon the enclosing effect — **mana not refu
 way to "no value" a position/target slot, e.g. `if_else(cond, ray_block, continue)`).
 
 IR (1.1): root is a synthetic `lethe:spell` head over an ordered list; `CompiledSigil(steps,
-bindings)` where `Step = Effect(CompiledEffect) | Delay(ticks:Expr) | Hold(value) | Record(value) |
-Stagger(body:CompiledEffect, period:Expr)` — the inner-ring order is the cast order, so a `Delay`
-(the `timer` glyph) sits exactly between the effects it separates. **Stagger surface form (G2
-lift):** the `stagger(values, period)` VALUE node drawn into an effect's *iterable* slot is lifted
-by `compileEffect` into `Step.Stagger` (its list child takes the slot); the `(stagger period
-(effect …))` text form also compiles (`compileStagger`); anywhere else → `StaggerBadSlot`.
-`CompiledSigil.effects` is a computed getter (effects only, **stagger bodies included**) so
-metrics/describe/drift read it; **delays are uncounted in μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args)`
+bindings, loopLocal)` where `Step = Effect(CompiledEffect) | Delay(ticks:Expr) | Hold(value) |
+Record(value) | ForEach(source, body, needsPerElementCtx)` — the inner-ring order is the cast order, so a
+`Delay` (the `timer` glyph) sits exactly between the effects it separates. **`Stagger` is deleted** — the
+sole iteration construct is **`for_each`** (`docs/for-each.md`): runs `body` once per `source` element
+(`area`→entities, `cube`→positions; `each` is ⊤-typed), time-spreading via a body `timer` (no period
+parameter). `CompiledEffect.functionalCost` is precomputed by the compiler (L1). `CompiledSigil.effects`
+is a computed getter (effects only, a for_each body's effects included) for metrics/describe;
+**delays are uncounted in μ (free, v1)**. `CompiledEffect(glyph, target:Expr, args, id, functionalCost)`
 — each effect owns its target (set-valued ENTITY expr: `Expr.Targets` self/area, or `Expr.RayEntity`). `Num`
 literals are folded from a `number(val_…)` digit sequence (3.0). Arithmetic polymorphic (vec3
 inferred). `SigilRuntime` evals per cast.
@@ -146,31 +146,30 @@ JUnit suite runs headless. `effect_bonemeal` grows a `BonemealableBlock` at a VE
 strings (the `val_$d` digit family stays computed). Accessors/control-flow remain in the typed `Expr`
 IR by design.
 
-**Delayed execution (timer glyph):** `SigilRuntime.execute` checks root gates once then `runFrom`
-walks `steps` — effects apply inline; a `Delay` with steps after it evaluates `ticks`, parks the
-remainder via `SpellScheduler.schedule { runFrom(next) }`, and returns `Cast` (spell underway even
-if the inline segment hit nothing). Consecutive delays sum; a trailing delay is a no-op.
-`SpellScheduler` = in-memory pending list on
-`ServerTickEvents.END_SERVER_TICK` (registered in `Lethe.onInitialize`), keyed to
-`server.tickCount`; **transient** (a restart drops pending delays, like `ManaPool`) and **aborts** a
-parked segment if the caster died/despawned/changed dimension. `Drift`
-scales magnitudes only (each effect's direct children; stagger bodies included), leaving `Delay` steps
-and periods untouched.
+**Execution (continuation-frame VM):** `SigilRuntime.execute`→`executeVm` drives an `ArrayDeque<Frame>`
+continuation — the **sole engine** (the old flat `runFrom`/`runStepsFrom` + stagger tails are deleted).
+`Frame.Ring` = a cursor into a `List<Step>` (the root cast AND every `for_each` body — one code path);
+`Frame.Loop` = the only iteration-aware frame (spawns a body Ring per element, binds `currentTarget`/
+`currentPos`/`currentIndex` per element; nested loops + mid-body delay fall out for free). A `Delay`
+(timer) flushes the open tick and parks the whole continuation via `SpellScheduler.schedule { drive() }`;
+**any positive delay parks — including a trailing one** (the inter-cast cooldown for a repeating altar
+tablet), a 0-tick trailing delay is a no-op. `break` (`AbortCast`) clears the deque + `SpellScheduler
+.cancel`; `continue` (`SkipEffect`) stays local. `SpellScheduler` = transient pending list on
+END_SERVER_TICK, aborts a parked segment if the caster died/despawned/changed dimension. **Damage-driven
+interruption was cut** (no `castScale`/`Interruption`); `Drift` scales magnitudes only.
 
-**Tick model (throughput, plan-then-fire):** `runStepsFrom` accumulates every synchronous
-Effect/Hold/instant-stagger into **one tick** (`TickUnit`s; targets resolved **once** so `listBudget`
-is spent once), then `fireTick` sums the whole tick's throughput (pre-drift), derives
-`pressure = throughput/cap`, rolls drift **once for the tick** (the cost-neutral magnitude factor
-bends each effect's direct children — drift can amplify >1, and the caster pays for the *pre*-drift
-magnitude), escalates `OverdrawDebuff`, then charges + applies each unit. A `Delay`/spread-`stagger`
-closes the current tick and parks the rest — **each parked element fires as its own metered tick**
-(span=period, so cost/period μ/tick) with its own pressure + drift roll (staggered elements now drift,
-which they couldn't before). An effect/stagger whose target tree resolves to **nothing** still pays its
-functional (calc) cost — the accessors/selectors + world query already ran, so the empty branch carries
-a target-less `TickUnit(fc, [])` rather than vanishing (charged per-execution, not per-existence; this
-is what makes an abandoned cyclic farm-altar self-bleed). **List budget:** `SpellContext.listBudget` (1-elem IntArray holder,
-survives `copy()`/delays) caps *total* generated list elements per cast at `MAX_LIST_ELEMENTS = 25³`;
-only `cube` draws from it.
+**Tick model (plan / commit):** `fireTick = commitTick(planTick(units))`. **`planTick`** resolves every
+target's pre-commit cost (live magnitude + the §5 fallback ladder) and sums the tick's throughput into a
+`TickPlan` **without** charging or applying (targets resolved **once** → `listBudget` spent once).
+**`commitTick`** derives `pressure = throughput/span ÷ cap`, rolls drift **once for the tick** (cost-
+neutral magnitude factor; caster pays the *pre*-drift μ), escalates `OverdrawDebuff` (entity casts only —
+a tablet has no entity, its overload is the altar A3 budget), then charges + applies each unit. The split
+is the seam the altar core's per-tick subsystem budget (A3) plugs into (plan all members → decide → commit).
+**Iteration:** `for_each` is the SOLE construct (`Stagger` **deleted**) — its body runs per element; time-
+spreading is a body `timer` (depth-first sequential, so `effect; timer(p)` reproduces a stagger). An effect
+whose targets resolve to nothing still pays its functional cost (target-less `TickUnit(fc, [])` — charged
+per-execution, the abandoned-altar self-bleed). **List budget** `SpellContext.listBudget` (1-elem IntArray,
+survives `copy()`/delays) caps total generated list elements per cast at `MAX_LIST_ELEMENTS = 25³` (only `cube`).
 
 **μ metering + blood:** `ManaPool.charge` drains the reserve then pays any shortfall from HP
 (`MANA_PER_HP`, via `setHealth` not `hurt`; creative waived; non-finite waived); an unaffordable charge
@@ -388,10 +387,15 @@ requirement-based components; **membership = core-anchored radius + channel id, 
 frame/flood-fill**, see decision 12). **Built so far:** the blocks + the storage-component scanner
 (subtask 1) + the heart BE with channel + role inference (subtask 2) + core subsystem aggregation
 (subtask 3) + the casting tablet (subtask 4: `CastSource` seam + `TabletCastSource` + the
-`casting_tablet` block). **Pending:** 4c centralized core tick (shared per-tick budget across tablets,
-per-subsystem rate meter, `subsystem()` cache); tier-upgrade ritual, visuals, tuning item. The per-tick
-cast hot-path cost inventory + optimization layers (compile-time hoist, per-tablet caches, ctx reuse,
-shared entity scan) are in `docs/cast-performance.md`.
+`casting_tablet` block) + **4c core-driven tick (in progress)**: the core now drives its member tablets
+(below). **Cast performance** (`docs/cast-performance.md`) L1+L2 (compile-time functional-cost hoist;
+per-tablet core-ref + lexicon-epoch caches) + L3 (reused `TabletCastSource`/`SpellContext` via
+`castReused`) + L4.1 (shared per-tick entity scan) + R1 (`fireTick` split into `planTick`/`commitTick`)
+are **done**. **Pending (4c):** R2 = parked tablet segments resuming through the core; A3 = per-tick
+subsystem **overdraw budget** (plan all members → halt / penalize the heaviest, two-state: all-run or
+halt); then tier-upgrade ritual, visuals, tuning item, visual inactive marker. v1 tablet spells forbid
+`summon` (it side-effects during target resolution; lifts when summon→commit-effect lands). See the
+`altar-core-driven-l4` memory.
 
 - `ModBlocks` — vanilla-registry helper mirroring `ModItems`: registers a `Block` + its `BlockItem`
   under one path and appends it to `ModCreativeTab.entries`. Blocks (tier I only for now):
@@ -414,22 +418,32 @@ shared entity scan) are in `docs/cast-performance.md`.
 - `block/altar/AltarAggregate` — **pure, JUnit-proven** (`AltarAggregateTest`, 4 cases): from a core's
   channel + in-range `HeartInfo`s, keeps same-channel members, drops the farthest past `maxStructures`
   (closest-first), sums capacity → `Subsystem(channel, capacity, memberCount, throughput=tier base)`.
-- `AltarCoreBlockEntity` — now holds `channel`/`tier` (persisted); `subsystem(level)` scans the cube
-  within `tier.radius` for member hearts and runs `AltarAggregate`. On-demand (no cache yet). Also owns
-  the subsystem's live `SubsystemReserve` (transient): `chargeReserve`/`currentReserve`/`reserveCaps`
-  feed a tablet's `TabletCastSource`, caps (μ capacity, μ/tick refill) recomputed from `subsystem()`.
+- `AltarCoreBlockEntity` — holds `channel`/`tier` (persisted). **One radius walk** (`scanRadius`) yields
+  both the heart aggregate AND the same-channel member tablets in range; `subsystem(level)`=`.first`,
+  `members()`=the tablet positions. Per-tick memo (`ensureScan`, keyed `gameTime`) caches both (L2).
+  Owns the subsystem's live `SubsystemReserve` (transient): `chargeReserve`/`currentReserve`/`reserveCaps`
+  feed a tablet's `TabletCastSource`. **`serverTick` (core-driven 4c):** the core (via `AltarCoreBlock`'s
+  ticker) gates the interval, gates `active`, then drives each `members()` tablet (`fireFor`) — so all of
+  a core's tablets fire on one synchronized tick (and only while the CORE's chunk is loaded, decision D1).
+  **`active`/`refreshActive`:** two same-channel cores in range conflict; the one with the lowest packed
+  pos stays active, others go **inactive** (deterministic, reload-stable, self-healing) and drive nothing.
+  **`sharedAreaScan(level, box)`:** per-tick `getEntitiesOfClass` memo so co-located AoE tablets share one
+  scan (L4.1; routed via `CastSource.sharedAreaScan`).
 - `spell/runtime/SubsystemReserve` — **pure, JUnit-proven** (`SubsystemReserveTest`, 5 cases): a
   lazily-regenerating mana pool (seeds full, refills at the throughput rate, clamps to capacity);
   `tryCharge` is all-or-nothing → `ManaPool.Charged.stalled` when it can't cover the cost.
 - `CastingTabletBlockEntity` — slots one focus (`slotted: ItemStack`, persisted), a `channel`, a
-  `facing` (set from the placer's look in `setPlacedBy`, feeds `viewDirection`), and a lazily-compiled
-  `CompiledSigil` cache; server-ticks every `LetheTunables.tabletCastInterval`, and only while
-  `hasNeighborSignal` (redstone-gated), finds the nearest same-channel core covering it, re-gates the
-  lexicon, and casts via `TabletCastSource`. `CastingTabletBlock` handles slot (`useItemOn`) / retrieve
-  (`useWithoutItem`) / break-drop (`getDrops` reads the loot `BLOCK_ENTITY`). `diagnostics()` backs the
-  `/lethe altar` tablet branch (spell loaded? powered? core found? reserve level).
-- Debug: `/lethe altar` (`DevCommands.altarInspect`) branches — a **core** prints its channel/tier/
-  radius + aggregated capacity/members/throughput; a **heart** prints its channel + scanned capacity/axis.
+  `facing` (placer's look, feeds `viewDirection`), a lazily-compiled `CompiledSigil` cache, and the L3
+  reuse scaffold (`castSource`/`runCtx`, rebuilt only on core/facing/spell change). **No ticker** — the
+  governing core drives it via `fireFor(core, level, pos)`: redstone gate + governing-core dedup (only
+  the nearest covering same-channel core may drive it, so overlapping cores don't double-cast) +
+  lexicon-epoch gate, then `SpellCaster.castReused` on the reused ctx. The **`hasPending` gate** skips a
+  re-fire while a previous (time-spread) cast is still draining — a synchronous spell re-fires every tick,
+  a parked one waits until it completes (a **trailing `delay` now parks** = the inter-cast cooldown).
+  `CastingTabletBlock` handles slot (`useItemOn`) / retrieve (`useWithoutItem`) / break-drop. `diagnostics()`
+  backs the `/lethe altar` tablet branch.
+- Debug: `/lethe altar` (`DevCommands.altarInspect`) branches — a **core** prints ACTIVE/INACTIVE +
+  channel/tier/radius + aggregated capacity/members/throughput; a **heart** prints its channel + capacity/axis.
 - `ModCreativeTab` — the mod's own tab `lethe`. `entries: MutableList<ItemLike>` is auto-collected by
   the `register` helpers in both `ModItems` and `ModBlocks` (declaration order); `displayItems`
   iterates it, so items/blocks are listed **once**, not duplicated.
