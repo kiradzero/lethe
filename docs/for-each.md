@@ -25,9 +25,11 @@ standalone `stagger`. Background + rejected patches: `spell-iteration-redesign` 
 >   child (NUMBER → TypeMismatch). (3) **`Stagger` DELETED** (glyph, `Step.Stagger`, `compileStagger`,
 >   `Frame.StaggerTail`, all tests/dev cmd). Plus: `SpellContext.currentIndex` plumbed (write-only, for a
 >   future `index` glyph). **A trailing `delay` now parks** (was a no-op) = the repeating-cast cooldown.
->   346 JUnit green. **Next:** the altar core-driven/perf work (see `altar-core-driven-l4` memory +
->   `docs/cast-performance.md`), THEN editor phase 4 (the for_each body is not yet an editable effect-ring
->   container; only castable via `/lethe cast`), THEN deferred `index`/`current` glyphs. Docs below
+>   346 JUnit green. **The altar core-driven/perf work is now DONE** (R1/A1/A2 + R2 stage-through-core +
+>   A3 overdraw budget; see `altar-core-driven-l4` memory + `docs/cast-performance.md`; build + 354 JUnit
+>   green). **Next:** a manual halt re-trigger + raise base altar throughput for testing, THEN editor phase 4
+>   (the for_each body is not yet an editable effect-ring container; only castable via `/lethe cast`), THEN
+>   deferred `index`/`current` glyphs. Docs below
 >   (§4a/§4b/§4c/§6/§10) predate this checkpoint — trust this box on conflict.
 
 ## 1. Problem

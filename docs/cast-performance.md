@@ -1,8 +1,8 @@
 # Per-tick cast performance (design)
 
-Status (2026-06-24, working tree): **L1 + L2 + L3 + L4.1 SHIPPED; R1/A1/A2 of the core-driven 4c work
-SHIPPED; R2 + A3 (the subsystem overdraw budget) remain — see §6 + the `altar-core-driven-l4` memory.**
-L5 stays deferred behind profiling. The binding constraint for casting tablets (and the
+Status (2026-06-24, working tree): **L1 + L2 + L3 + L4.1 SHIPPED; the full core-driven 4c work
+(R1/A1/A2 + R2 + A3, the subsystem overdraw budget) SHIPPED — see §6 + the `altar-core-driven-l4` memory.**
+Build + 354 JUnit green; in-game proofs pending. L5 stays deferred behind profiling. The binding constraint for casting tablets (and the
 future centralized altar tick, subtask 4c) is **many spells cast every tick must be cheap** — low CPU
 and low allocation per fire. This doc inventories the current hot path (grounded in the code) and lays
 out the optimization layers in priority order. It is the perf lens for the `for_each` work
@@ -131,8 +131,8 @@ Only after L1–L4, and only if a profile says the interpreter shows up:
 1. **L1 DONE** (precompute `CompiledEffect.functionalCost`; `SpellMetrics.compute` dropped from the cast).
 2. **L2 DONE** (per-tablet core-ref cache + `Lexicon.epoch` gate; per-tick `subsystem()` aggregate memo).
 3. **each_pos + 2b VM DONE** (the iteration holes; committed a17292f).
-4. **L4** = the core-driven 4c work, in progress — see §6. **DONE:** L4.1 shared scan, R1 plan/commit
-   split, A1 membership, A2 core-driven tick + inactive-state. **REMAIN:** R2, A3.
+4. **L4** = the core-driven 4c work, **DONE** — see §6: L4.1 shared scan, R1 plan/commit split, A1
+   membership, A2 core-driven tick + inactive-state, R2 stage-through-core, A3 overdraw budget.
 5. **L5** deferred (profiling-gated).
 
 ## 6. 4c as-built + remaining (core-driven tick + subsystem overdraw)
@@ -140,29 +140,42 @@ The full design + reasoning is the `altar-core-driven-l4` memory; the short of i
 
 **Shipped.** The altar core drives its tablets (was: tablets self-tick). `AltarCoreBlock` has a ticker →
 `AltarCoreBlockEntity.serverTick`: interval gate on the core (members fire on one synchronized tick) →
-`active` gate → drive each member via `CastingTabletBlockEntity.fireFor(core,…)`. **Membership** = same-
+`active` gate → stage each member via `CastingTabletBlockEntity.stageFor(core,…)`. **Membership** = same-
 channel tablets in range, collected **piggybacked on the core's radius heart-scan** (`scanRadius`, one
 walk → hearts + members), per-tick cached; core-pull, self-healing (a gone/unloaded/retuned tablet just
 isn't found). **Decision D1:** the core's chunk being loaded gates the whole subsystem's casting. **Dedup:**
 a tablet only casts if its governing (nearest covering same-channel) core is the one driving it. **Inactive-
 state:** two same-channel cores in range conflict → the lowest-packed-pos one stays active, others go
-inactive (deterministic, reload-stable; `/lethe altar` shows it; visual marker later). **R1 plan/commit
-split:** `fireTick = commitTick(planTick(units))` — `planTick` resolves cost + sums throughput with no
-charge/apply; the seam A3 plugs into. **Tablet re-fire** is gated by `hasPending` (no overlap of a still-
+inactive (deterministic, reload-stable; `/lethe altar` shows it; visual marker later). **plan/commit
+split:** the engine splits into `stageTick` (walk + `planTick`, no spend) + `commitStaged` (spend); the
+core stages every member, sums the planned μ, then commits all-or-none (A3, below). **Tablet re-fire** is gated by `hasPending` (no overlap of a still-
 draining time-spread cast); a **trailing `delay` parks** = the inter-cast cooldown.
 
-**R2 (remaining)** — parked tablet segments must resume **through the core's tick** (one shared
-`SpellScheduler` + a pull-API: the core takes its due segments in its tick), not independently, so their
-this-tick μ enters the A3 budget. Entity casts keep auto-resuming. Halt defers a parked segment past
-`haltUntil`. Makes the budget delay-agnostic (per-tick μ, not whole-cast).
+**R2 (SHIPPED)** — parked tablet segments resume **through the core's tick**, not independently: a
+`CastSource.coreDriven` segment is skipped by the END_SERVER_TICK auto-resume and **pulled + staged** by
+its core (`SpellScheduler.takeDueStaged` → `SigilRuntime.stageResume`), so its this-tick μ enters the A3
+budget. The scheduler stores the `DriveState` directly (no resume closure); entity casts auto-resume via
+`castInline`. Termination on core-off is by **owner identity** — `cancelForOwner(core)`, a pure in-memory
+queue walk — NOT a world scan. **GOTCHA (crashed on world save):** the first cut scanned the world in the
+core's `setRemoved` (`members()`→`getBlockEntity`); `setRemoved` fires on chunk/world UNLOAD where touching
+the world hangs the server thread (client-shutdown watchdog). **Never scan the world from a BlockEntity
+lifecycle callback** — cancel by owner instead.
 
-**A3 (remaining)** — the per-tick subsystem **overdraw budget** (the fairness/penalty model, measure-then-
-react — exact μ from `planTick`, no estimate). Per core tick: plan every active member's this-tick μ →
-`total`, `μ_max`. **TWO states (no load-shedding):** (1) `reserve.current < total` → **HALT** (commit
-nothing — not a subset). (2) else `pressure = total/reserveRate`: `> T_halt` → HALT; `1 < pressure ≤
-T_halt` → **all still cast**, escalating penalty on the heaviest tablet (visual → AoE negative effects:
-lightning / negative mana cloud); `≤ 1` → all cast clean. Commit = all or none. Thresholds/halt-duration/
-penalty content → `LetheTunables`. A headless `vmtest` is worth adding here (the decision logic is pure).
+**A3 (SHIPPED)** — the per-tick subsystem **overdraw budget**, measure-then-react, exact μ from the plan
+(no estimate). Pure `OverdrawBudget.decide(memberDraws, reserveCurrent, reserveRate, T_halt)` →
+`{CLEAN | PENALIZE | HALT, heaviestIndex, proximity}` (`OverdrawBudgetTest`, 8 headless cases). The cast
+engine split into `stageTick` (walk + `planTick`, no spend) + `commitStaged` (spend) lets the core stage
+every member (`stageFor`→`StagedCast`), sum the planned μ, then decide. **TWO states (no load-shedding):**
+(1) `reserveCurrent < total` → **HALT**. (2) else `pressure = total/reserveRate`: `> T_halt` → HALT;
+`1 < pressure ≤ T_halt` → **all still cast**, the heaviest tablet's transient `overdrawLevel` climbs
+(0..`overdrawMaxLevel`, debug/`/lethe altar` only — **VFX/AoE deferred**, the level lives on the tablet so
+it attaches later); `≤ 1` → all cast clean. Commit = **all-or-none** (`StagedCast.commit`/`discard`). HALT
+wipes members' in-flight casts (electronics analogy: emergency stop erases "RAM"; the stored spell restarts
+later) and opens a `haltUntil = now + overdrawHaltDurationTicks` window. Tunables (`LetheTunables`):
+`overdrawHaltThreshold=1.5`, `overdrawHaltDurationTicks=40`, `overdrawMaxLevel=5`. **Halt self-clears for
+now; a manual player re-trigger replaces the auto-clear next.** **Testing caveat:** `AltarTier
+.baseThroughput=10` μ/t, so a single normal spell (>15 μ/t) HALTs instantly — raise base throughput (and/or
+the threshold) for playtest.
 
 **v1 constraint:** tablet spells forbid `summon` (it side-effects during target resolution → would fire in
 the plan phase for halted/penalized members). Lifts when summon becomes a commit-phase effect returning a

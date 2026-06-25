@@ -57,22 +57,6 @@ object SpellCaster {
     return done(outcome, rc, maxMana, tick)
   }
 
-  /**
-   * Lightweight cast for a reused context (docs/cast-performance.md §L3): [ctx] already carries the
-   * spell's bindings/loopLocal and is reset+reused across fires by the caller (a casting tablet), so
-   * there is **no** per-fire context copy, no `onComplete` lambda, and no [Report] — it returns the μ
-   * spent straight from the live meter. The caller must ensure no parked segment still references [ctx]
-   * ([SpellScheduler.hasPending]) before reusing it. Drift/overdraw/blood are still metered per tick
-   * inside the runtime exactly as in [cast]; only the report scaffolding is skipped.
-   */
-  fun castReused(sigil: CompiledSigil, ctx: SpellContext): Double {
-    SigilRuntime.execute(sigil, ctx)
-    // Marks the cast done when nothing parked (a synchronous tablet cast); a time-spread one defers to
-    // the scheduler. onComplete is null on a tablet ctx, so this only flips the done flag.
-    SpellScheduler.signalIfIdle(ctx)
-    return ctx.meter.total
-  }
-
   private fun done(
       runtime: SigilRuntime.CastResult,
       ctx: SpellContext,

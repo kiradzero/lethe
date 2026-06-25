@@ -150,21 +150,30 @@ IR by design.
 continuation — the **sole engine** (the old flat `runFrom`/`runStepsFrom` + stagger tails are deleted).
 `Frame.Ring` = a cursor into a `List<Step>` (the root cast AND every `for_each` body — one code path);
 `Frame.Loop` = the only iteration-aware frame (spawns a body Ring per element, binds `currentTarget`/
-`currentPos`/`currentIndex` per element; nested loops + mid-body delay fall out for free). A `Delay`
-(timer) flushes the open tick and parks the whole continuation via `SpellScheduler.schedule { drive() }`;
-**any positive delay parks — including a trailing one** (the inter-cast cooldown for a repeating altar
+`currentPos`/`currentIndex` per element; nested loops + mid-body delay fall out for free). The driver is
+**split** (A3): `stageTick(st)` walks one tick and PLANS it (`planTick`) without spending → a `StagedTick`;
+`commitStaged` charges/applies it then parks the next segment; `castInline` (entity path + scheduler
+auto-resume) calls both back-to-back. A `Delay` (timer) ends the tick and parks the whole continuation —
+the `DriveState` **is** the saved continuation, stored directly in `SpellScheduler` (no resume closure).
+**Any positive delay parks — including a trailing one** (the inter-cast cooldown for a repeating altar
 tablet), a 0-tick trailing delay is a no-op. `break` (`AbortCast`) clears the deque + `SpellScheduler
 .cancel`; `continue` (`SkipEffect`) stays local. `SpellScheduler` = transient pending list on
-END_SERVER_TICK, aborts a parked segment if the caster died/despawned/changed dimension. **Damage-driven
-interruption was cut** (no `castScale`/`Interruption`); `Drift` scales magnitudes only.
+END_SERVER_TICK, aborts a parked segment if the caster died/despawned/changed dimension. **R2:** a
+core-driven (tablet) segment (`CastSource.coreDriven`) is **skipped** by the END_SERVER_TICK auto-resume
+and instead **pulled + staged by its altar core's tick** (`takeDueStaged`), so its μ enters the A3 budget;
+`cancelForOwner(core)` terminates a core's segments by owner identity (no world scan — safe from
+`setRemoved`/unload). **Damage-driven interruption was cut** (no `castScale`/`Interruption`); `Drift`
+scales magnitudes only.
 
-**Tick model (plan / commit):** `fireTick = commitTick(planTick(units))`. **`planTick`** resolves every
-target's pre-commit cost (live magnitude + the §5 fallback ladder) and sums the tick's throughput into a
+**Tick model (plan / commit):** `stageTick` builds the tick then calls **`planTick`** = resolve every
+target's pre-commit cost (live magnitude + the §5 fallback ladder) and sum the tick's throughput into a
 `TickPlan` **without** charging or applying (targets resolved **once** → `listBudget` spent once).
-**`commitTick`** derives `pressure = throughput/span ÷ cap`, rolls drift **once for the tick** (cost-
-neutral magnitude factor; caster pays the *pre*-drift μ), escalates `OverdrawDebuff` (entity casts only —
-a tablet has no entity, its overload is the altar A3 budget), then charges + applies each unit. The split
-is the seam the altar core's per-tick subsystem budget (A3) plugs into (plan all members → decide → commit).
+**`commitStaged`→`commitTick`** derives `pressure = throughput/span ÷ cap`, rolls drift **once for the
+tick** (cost-neutral magnitude factor; caster pays the *pre*-drift μ), escalates `OverdrawDebuff` (entity
+casts only — a tablet has no entity, its overload is the altar A3 budget), then charges + applies each
+unit. The stage/commit split is the seam the altar core's per-tick subsystem budget (A3, **implemented**)
+plugs into: the core stages every member (`StagedCast.throughput`), decides via `OverdrawBudget`, then
+commits all or discards all (`StagedCast.commit`/`discard`).
 **Iteration:** `for_each` is the SOLE construct (`Stagger` **deleted**) — its body runs per element; time-
 spreading is a body `timer` (depth-first sequential, so `effect; timer(p)` reproduces a stagger). An effect
 whose targets resolve to nothing still pays its functional cost (target-less `TickUnit(fc, [])` — charged
@@ -175,7 +184,7 @@ survives `copy()`/delays) caps total generated list elements per cast at `MAX_LI
 (`MANA_PER_HP`, via `setHealth` not `hurt`; creative waived; non-finite waived); an unaffordable charge
 is **lethal** (caster killed, charge doesn't fire). `chargeMetered` folds each charge into
 `SpellContext.meter` (`MeterState`: total/peakRate/**peakPressure**/**blood**/**strains**/**drifts**,
-shared across `copy()`/delays like `listBudget`); `fireTick` owns the per-tick rate→pressure→drift+
+shared across `copy()`/delays like `listBudget`); `commitTick` owns the per-tick rate→pressure→drift+
 `OverdrawDebuff` (wither at heavy overage, no instant kill). **Cast-lifecycle hook:** `SpellCaster.cast`
 runs on the bindings-context (the copy moved here from `execute`, so completion keys off the scheduling
 ctx) and sets `ctx.onComplete`; `SpellScheduler.signalIfIdle(ctx)` fires it **once**, when no parked
@@ -387,15 +396,25 @@ requirement-based components; **membership = core-anchored radius + channel id, 
 frame/flood-fill**, see decision 12). **Built so far:** the blocks + the storage-component scanner
 (subtask 1) + the heart BE with channel + role inference (subtask 2) + core subsystem aggregation
 (subtask 3) + the casting tablet (subtask 4: `CastSource` seam + `TabletCastSource` + the
-`casting_tablet` block) + **4c core-driven tick (in progress)**: the core now drives its member tablets
+`casting_tablet` block) + **4c core-driven tick (done)**: the core drives its member tablets each tick
 (below). **Cast performance** (`docs/cast-performance.md`) L1+L2 (compile-time functional-cost hoist;
-per-tablet core-ref + lexicon-epoch caches) + L3 (reused `TabletCastSource`/`SpellContext` via
-`castReused`) + L4.1 (shared per-tick entity scan) + R1 (`fireTick` split into `planTick`/`commitTick`)
-are **done**. **Pending (4c):** R2 = parked tablet segments resuming through the core; A3 = per-tick
-subsystem **overdraw budget** (plan all members → halt / penalize the heaviest, two-state: all-run or
-halt); then tier-upgrade ritual, visuals, tuning item, visual inactive marker. v1 tablet spells forbid
-`summon` (it side-effects during target resolution; lifts when summon→commit-effect lands). See the
-`altar-core-driven-l4` memory.
+per-tablet core-ref + lexicon-epoch caches) + L3 (reused `TabletCastSource`/`SpellContext`) + L4.1 (shared
+per-tick entity scan) + R1 (`planTick`/`commitTick`) + **R2** (parked tablet segments pulled + staged
+through the core; `coreDriven`/`takeDueStaged`/`cancelForOwner`) + **A3** (per-tick subsystem **overdraw
+budget**) are **done**. **A3:** the pure `OverdrawBudget.decide(memberDraws, reserveCurrent, reserveRate,
+T_halt)` → `{CLEAN | PENALIZE | HALT, heaviestIndex, proximity}` (8 headless tests). Per core tick:
+stage every member (`stageFor`→`StagedCast`), sum the planned μ, decide — total > stored reserve **or**
+`draw/rate > T_halt` ⇒ **HALT** (commit nobody, wipe members' in-flight casts via `cancelForOwner`, open a
+`haltUntil = now + overdrawHaltDurationTicks` window — self-clears for now, **manual player re-trigger
+later**); `1 < pressure ≤ T_halt` ⇒ all cast + the heaviest tablet's transient `overdrawLevel` climbs
+(0..`overdrawMaxLevel`, debug/`/lethe altar` only — **VFX deferred**, kept on the tablet so it attaches
+later); else all cast clean. Commit is **all-or-none**. Tunables: `overdrawHaltThreshold=1.5`,
+`overdrawHaltDurationTicks=40`, `overdrawMaxLevel=5`. **Testing caveat:** base throughput is
+`AltarTier.baseThroughput=10` μ/t, so a single normal spell (>15 μ/t) HALTs instantly — raise it (and/or
+the threshold) for playtest. **Pending:** manual halt re-trigger, then tier-upgrade ritual, visuals (the
+`overdrawLevel`/inactive markers), tuning item. v1 tablet spells forbid `summon` (it side-effects during
+target resolution → would fire in the plan phase for halted members; lifts when summon→commit-effect
+lands, R3). See the `altar-core-driven-l4` memory.
 
 - `ModBlocks` — vanilla-registry helper mirroring `ModItems`: registers a `Block` + its `BlockItem`
   under one path and appends it to `ModCreativeTab.entries`. Blocks (tier I only for now):
@@ -423,8 +442,12 @@ halt); then tier-upgrade ritual, visuals, tuning item, visual inactive marker. v
   `members()`=the tablet positions. Per-tick memo (`ensureScan`, keyed `gameTime`) caches both (L2).
   Owns the subsystem's live `SubsystemReserve` (transient): `chargeReserve`/`currentReserve`/`reserveCaps`
   feed a tablet's `TabletCastSource`. **`serverTick` (core-driven 4c):** the core (via `AltarCoreBlock`'s
-  ticker) gates the interval, gates `active`, then drives each `members()` tablet (`fireFor`) — so all of
-  a core's tablets fire on one synchronized tick (and only while the CORE's chunk is loaded, decision D1).
+  ticker) gates the interval + `active` + the `haltUntil` window, then **stages** every `members()` tablet
+  (`stageFor`→`StagedCast`), runs the **A3 overdraw budget** (`OverdrawBudget.decide` over the planned μ),
+  and commits all-or-none — so a core's tablets fire on one synchronized, budgeted tick (and only while the
+  CORE's chunk is loaded, decision D1). On HALT it wipes members' in-flight casts (`cancelForOwner`, owner-
+  keyed — no world scan) and opens a halt window; in the near-halt band the heaviest tablet's `overdrawLevel`
+  climbs.
   **`active`/`refreshActive`:** two same-channel cores in range conflict; the one with the lowest packed
   pos stays active, others go **inactive** (deterministic, reload-stable, self-healing) and drive nothing.
   **`sharedAreaScan(level, box)`:** per-tick `getEntitiesOfClass` memo so co-located AoE tablets share one
@@ -435,15 +458,18 @@ halt); then tier-upgrade ritual, visuals, tuning item, visual inactive marker. v
 - `CastingTabletBlockEntity` — slots one focus (`slotted: ItemStack`, persisted), a `channel`, a
   `facing` (placer's look, feeds `viewDirection`), a lazily-compiled `CompiledSigil` cache, and the L3
   reuse scaffold (`castSource`/`runCtx`, rebuilt only on core/facing/spell change). **No ticker** — the
-  governing core drives it via `fireFor(core, level, pos)`: redstone gate + governing-core dedup (only
-  the nearest covering same-channel core may drive it, so overlapping cores don't double-cast) +
-  lexicon-epoch gate, then `SpellCaster.castReused` on the reused ctx. The **`hasPending` gate** skips a
-  re-fire while a previous (time-spread) cast is still draining — a synchronous spell re-fires every tick,
-  a parked one waits until it completes (a **trailing `delay` now parks** = the inter-cast cooldown).
-  `CastingTabletBlock` handles slot (`useItemOn`) / retrieve (`useWithoutItem`) / break-drop. `diagnostics()`
-  backs the `/lethe altar` tablet branch.
+  governing core **stages** it via `stageFor(core, level, pos): StagedCast?`: redstone gate + governing-core
+  dedup (only the nearest covering same-channel core may stage it, so overlapping cores don't double-cast) +
+  lexicon-epoch gate, then either `SigilRuntime.stageFresh` on the reused ctx OR — if a previous time-spread
+  cast is still parked (`hasPending`) — `SpellScheduler.takeDueStaged` to stage its due segment (R2); a
+  not-yet-due parked cast returns null (still cooling, blocks re-fire; a **trailing `delay` parks** = the
+  inter-cast cooldown). The core then calls back `afterCommit`/`afterHalt` (readout) and raises/decays the
+  transient `overdrawLevel` (A3). `cancelParked()` — and `setRemoved`/`takeSlotted`/channel-change — drop its
+  parked continuation, **in-memory only (no world scan)**. `CastingTabletBlock` handles slot (`useItemOn`) /
+  retrieve (`useWithoutItem`) / break-drop. `diagnostics()` backs the `/lethe altar` tablet branch.
 - Debug: `/lethe altar` (`DevCommands.altarInspect`) branches — a **core** prints ACTIVE/INACTIVE +
-  channel/tier/radius + aggregated capacity/members/throughput; a **heart** prints its channel + capacity/axis.
+  channel/tier/radius + aggregated capacity/members/throughput + **overdraw ok/HALTED**; a **heart** prints
+  its channel + capacity/axis; a **tablet** also prints its **overdraw level**.
 - `ModCreativeTab` — the mod's own tab `lethe`. `entries: MutableList<ItemLike>` is auto-collected by
   the `register` helpers in both `ModItems` and `ModBlocks` (declaration order); `displayItems`
   iterates it, so items/blocks are listed **once**, not duplicated.

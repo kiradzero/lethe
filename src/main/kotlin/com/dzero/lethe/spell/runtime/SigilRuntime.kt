@@ -93,7 +93,7 @@ object SigilRuntime {
   // for_each body are Frame.Ring (one code path); Frame.Loop is the only iteration-aware frame. Supports
   // mid-body delay (a timer between body steps) and nested for_each — the continuation handles both for
   // free. Time-spreading inside a loop is a body `timer` parking its body Ring. Reuses planEffect/fireTick.
-  private sealed interface Frame {
+  internal sealed interface Frame {
     // A cursor into a step list — root cast AND every loop body (one code path). [element] (loop bodies
     // in in-place mode) is re-asserted as the current target/pos on each visit, so innermost `each`
     // survives a park or a nested inner loop clobbering the shared ctx; null for the root ring and
@@ -124,24 +124,77 @@ object SigilRuntime {
 
   // The captured continuation: the deque plus cross-segment flags. ONLY this survives a park — the open
   // tick is local to each drive() call (flushed at every park, so each resume starts with an empty one).
-  private class DriveState(val cont: ArrayDeque<Frame>, val ctx: SpellContext) {
+  internal class DriveState(val cont: ArrayDeque<Frame>, val ctx: SpellContext) {
     var anyTarget = false
     var parked = false
   }
 
+  // One staged tick: planned (R1 planTick) but NOT yet charged/applied. [parkTicks] non-null ⇒ after the
+  // commit, park that many ticks for the next segment; null ⇒ the cast drained (no more work). The altar
+  // core stages every member, sums [TickPlan.throughput], decides the overdraw budget, then commits the
+  // survivors or discards them on halt — measure-then-spend, all-or-none (docs/cast-performance.md §A3).
+  internal class StagedTick(val plan: TickPlan, val span: Long, val parkTicks: Long?)
+
+  /**
+   * A member tablet's staged cast tick handed to the altar core (A3): its [throughput] feeds the per-tick
+   * overdraw budget; [commit] charges + applies it (and parks the next segment), [discard] drops it
+   * unspent — a halt wiped this tick, so the in-flight "RAM" is lost and the stored spell restarts later.
+   */
+  class StagedCast internal constructor(private val st: DriveState, private val staged: StagedTick?) {
+    /** This tick's planned μ (0 if the cast produced no tick). */
+    val throughput: Double
+      get() = staged?.plan?.throughput ?: 0.0
+
+    /** Whether the cast resolved at least one target — drives the tablet's idle/STALLED readout. */
+    val producedTargets: Boolean
+      get() = st.anyTarget
+
+    /** μ accumulated on the cast's meter (read after [commit] for the readout). */
+    val spent: Double
+      get() = st.ctx.meter.total
+
+    fun commit() {
+      staged?.let { commitStaged(st, it) }
+      SpellScheduler.signalIfIdle(st.ctx)
+    }
+
+    fun discard() {
+      // Halt: drop the planned tick unspent and wipe any still-parked continuation of this ctx (RAM lost).
+      SpellScheduler.cancel(st.ctx)
+    }
+  }
+
   private fun executeVm(sigil: CompiledSigil, ctx: SpellContext): CastResult {
-    val st = DriveState(ArrayDeque(), ctx)
-    st.cont.addLast(Frame.Ring(sigil.steps, 0, ctx, null, -1))
-    drive(st)
+    val st = newDrive(sigil, ctx)
+    castInline(st)
     return if (st.parked || st.anyTarget) CastResult.Cast
     else CastResult.Suppressed("no valid targets in range")
   }
 
-  // The single driver. Walks the top frame, accumulating into a drive-local tick; flushes + schedules at
-  // every park (a Delay) where the deque IS the saved continuation. A `break` (AbortCast) unwinds to the
-  // one catch → drop the whole continuation. `continue` stays local (caught in planEffect / fireTick,
-  // never reaching here). span is decided at the flush site (always 1 now that the period path is gone).
-  private fun drive(st: DriveState) {
+  private fun newDrive(sigil: CompiledSigil, ctx: SpellContext): DriveState {
+    val st = DriveState(ArrayDeque(), ctx)
+    st.cont.addLast(Frame.Ring(sigil.steps, 0, ctx, null, -1))
+    return st
+  }
+
+  /** Stages one FRESH cast tick for an altar tablet (planned, not committed) — the core sums member
+   *  throughputs, decides the overdraw budget, then commits or discards (docs/cast-performance.md §A3). */
+  fun stageFresh(sigil: CompiledSigil, ctx: SpellContext): StagedCast {
+    val st = newDrive(sigil, ctx)
+    return StagedCast(st, stageTick(st))
+  }
+
+  /** Stages the next tick of an already-parked continuation (a tablet's time-spread segment, pulled from
+   *  the scheduler) — planned, not committed. */
+  internal fun stageResume(st: DriveState): StagedCast = StagedCast(st, stageTick(st))
+
+  // Walks the continuation to the next tick boundary (a parking Delay, or the deque draining), building
+  // and PLANNING (R1 planTick) that tick — but NOT charging/applying it. Returns the StagedTick to commit,
+  // or null when a `break` (AbortCast) aborted (the continuation is cleared + cancelled here). Splitting
+  // the old single-pass driver into stage (measure) + commitStaged (spend) is what lets the altar core
+  // budget a whole subsystem's tick before any member spends (§A3); the entity path (castInline) calls
+  // both back-to-back, unchanged. `continue` stays local; span is always 1 (the period path is gone).
+  private fun stageTick(st: DriveState): StagedTick? {
     val cont = st.cont
     val ctx = st.ctx
     st.parked = false
@@ -175,10 +228,8 @@ object SigilRuntime {
                 // the parked cast blocks re-fire until it elapses. A 0-tick delay only parks mid-spell
                 // (to keep its burst-split there); a trailing 0-tick delay is a true no-op.
                 if (ticks > 0L || hasMoreWork(cont)) {
-                  fireTick(tick, 1L, ctx)
-                  tick.clear()
-                  park(st, ticks)
-                  return
+                  st.parked = true
+                  return StagedTick(planTick(tick, ctx), 1L, ticks) // boundary: caller commits, then parks
                 }
               }
               is Step.Record -> {}
@@ -187,11 +238,26 @@ object SigilRuntime {
           is Frame.Loop -> stepLoop(f, cont)
         }
       }
-      fireTick(tick, 1L, ctx)
+      return StagedTick(planTick(tick, ctx), 1L, null) // drained: caller commits, then completes
     } catch (_: AbortCast) {
       cont.clear()
       SpellScheduler.cancel(ctx)
+      return null
     }
+  }
+
+  // Commits a staged tick: charge + apply (skipped when the tick is empty, matching the old fireTick
+  // early-out), then park the next segment if the boundary was a Delay.
+  private fun commitStaged(st: DriveState, staged: StagedTick) {
+    if (staged.plan.units.isNotEmpty()) commitTick(staged.plan, staged.span, st.ctx)
+    staged.parkTicks?.let { park(st, it) }
+  }
+
+  // The non-altar path (player/mob cast + the scheduler's auto-resume): stage one tick and commit it
+  // immediately, with no budget arbitration — identical to the old single-pass driver.
+  internal fun castInline(st: DriveState) {
+    val staged = stageTick(st) ?: return // a `break` aborted (continuation already cleared + cancelled)
+    commitStaged(st, staged)
   }
 
   // Whether anything would still run after the current step — gates only the 0-tick delay (a positive
@@ -246,16 +312,13 @@ object SigilRuntime {
     cont.addLast(Frame.Ring(f.body, 0, bodyCtx, element, if (f.needsPerElementCtx) -1 else idx))
   }
 
-  // Parks the continuation: marks parked + schedules a resume after [ticks] (skipped if the source died,
-  // exactly as the flat tails gate on alive). The deque (held by [st]) is the saved continuation.
+  // Parks the continuation for [ticks]: the DriveState (held by the scheduler) IS the saved continuation.
+  // Entity casts auto-resume in END_SERVER_TICK; a tablet's are pulled by its core's tick (R2/A3). Skipped
+  // if the source died, exactly as the flat tails gate on alive.
   private fun park(st: DriveState, ticks: Long) {
     st.parked = true
-    if (st.ctx.source.alive) SpellScheduler.schedule(st.ctx, ticks) { resumeDrive(st) }
+    if (st.ctx.source.alive) SpellScheduler.schedule(st, ticks)
   }
-
-  // Resumes a parked continuation by re-driving the saved deque. (SpellScheduler fires onComplete once
-  // nothing remains parked; it also drops the cast if the caster died / changed dimension.)
-  private fun resumeDrive(st: DriveState) = drive(st)
 
   // Resolves one effect's targets ONCE for the current tick (so the shared list budget is spent once),
   // returning a TickUnit of per-target fire closures. The functional (calc) cost is always carried —
@@ -309,7 +372,7 @@ object SigilRuntime {
   // unit's functional drained), plus the tick's total [throughput] μ. Nothing has been charged or
   // applied yet — that is [commitTick]. The altar core sums member [throughput]s to budget a tick before
   // committing any of them; the entity/VM path plans then immediately commits ([fireTick]).
-  private class TickPlan(
+  internal class TickPlan(
       val throughput: Double,
       val units: List<Pair<Double, List<Pair<Double, (Double) -> Unit>>>>,
   )
@@ -347,13 +410,6 @@ object SigilRuntime {
       out += fcDrained to hits
     }
     return TickPlan(throughput, out)
-  }
-
-  // Phase A then Phase B back-to-back — unchanged behaviour. The VM and entity casts call this; the
-  // altar core (later) will [planTick] every member, budget the subsystem, then [commitTick] the survivors.
-  private fun fireTick(units: List<TickUnit>, span: Long, ctx: SpellContext) {
-    if (units.isEmpty()) return
-    commitTick(planTick(units, ctx), span, ctx)
   }
 
   // Phase B — derives pressure (throughput/span ÷ cap) from the planned [throughput], rolls drift ONCE

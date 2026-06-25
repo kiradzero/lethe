@@ -37,6 +37,17 @@ object LetheTunables {
   // (a length-4 rod → 100 μ at the default). Capacity caps a single synchronous cast's spend.
   var storageCapacityPerBlock = 25.0
 
+  // ── Server: altar subsystem overdraw budget ([com.dzero.lethe.spell.runtime.OverdrawBudget], 4c/A3) ──
+  // Each core tick the core sums its tablets' planned μ for this tick. If that draw exceeds the rated
+  // throughput by more than overdrawHaltThreshold× (or exceeds the stored reserve), the subsystem HALTs:
+  // nothing casts and in-flight (time-spread) casts are wiped, for overdrawHaltDurationTicks ticks. Between
+  // 1× and the threshold, all still cast but the heaviest tablet's overdrawLevel climbs (0..overdrawMaxLevel)
+  // as a near-halt warning (debug/readout now; VFX later). The halt currently self-clears after the
+  // duration; a manual player re-trigger replaces the auto-clear later.
+  var overdrawHaltThreshold = 1.5
+  var overdrawHaltDurationTicks = 40L
+  var overdrawMaxLevel = 5
+
   // ── Server: mana lattice efficiency ([com.dzero.lethe.spell.mana.ManaLattice]) ──
   // Effect-glyph (perTarget) spend efficiency by purity tier (ν): drained = nominal / efficiency, so a
   // higher value spends further. Aspect is 1:1; Chaos is the premium floor (docs/mana-economy.md §5).

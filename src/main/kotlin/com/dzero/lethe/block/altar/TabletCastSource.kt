@@ -52,4 +52,11 @@ class TabletCastSource(
 
   // Share the area scan across all same-core tablets firing this tick (docs/cast-performance.md §L4).
   override fun sharedAreaScan(box: AABB): List<Entity> = core.sharedAreaScan(level, box)
+
+  // Parked segments are pulled by the governing core's tick (R2), not auto-resumed by the scheduler, so
+  // their μ is budgeted with the rest of the core's batch.
+  override val coreDriven: Boolean = true
+
+  // The governing core owns this tablet's parked segments — it terminates them when removed / on a halt.
+  override val scheduleOwner: Any = core
 }

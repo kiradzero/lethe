@@ -186,6 +186,11 @@ object DevCommands {
               text("  subsystem: capacity ${sub.capacity}, ${sub.memberCount} structures, throughput ${sub.throughput}/t") {
                 color = GREEN
               }
+              newLine()
+              val halted = be.isHalted(source.level)
+              text("  overdraw: ${if (halted) "HALTED (window)" else "ok"}") {
+                color = if (halted) RED else GREEN
+              }
             }
             be is StructureHeartBlockEntity -> {
               text("Altar heart") { color = GOLD }
@@ -221,6 +226,10 @@ object DevCommands {
               }
               newLine()
               text("  last cast: ${d.lastOutcome}")
+              newLine()
+              text("  overdraw level: ${d.overdrawLevel}") {
+                color = if (d.overdrawLevel > 0) RED else GREEN
+              }
             }
             else -> {
               text("Altar") { color = GOLD }

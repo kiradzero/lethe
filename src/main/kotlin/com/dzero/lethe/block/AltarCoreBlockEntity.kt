@@ -4,6 +4,9 @@ import com.dzero.lethe.block.altar.AltarAggregate
 import com.dzero.lethe.block.altar.AltarTier
 import com.dzero.lethe.config.LetheTunables
 import com.dzero.lethe.spell.runtime.ManaPool
+import com.dzero.lethe.spell.runtime.OverdrawBudget
+import com.dzero.lethe.spell.runtime.SigilRuntime
+import com.dzero.lethe.spell.runtime.SpellScheduler
 import com.dzero.lethe.spell.runtime.SubsystemReserve
 import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
@@ -105,11 +108,69 @@ class AltarCoreBlockEntity(pos: BlockPos, state: BlockState) :
   fun serverTick(level: ServerLevel, pos: BlockPos) {
     if (level.gameTime % LetheTunables.tabletCastInterval.coerceAtLeast(1).toLong() != 0L) return
     refreshActive(level)
+    if (wasActive && !active) cancelMembersParked() // lost the channel → terminate in-flight casts (R2)
+    wasActive = active
     if (!active) return // a higher-priority same-channel core in range owns this frequency
-    // A3 will gate the whole batch here on a halt state + run the overdraw ladder; for now drive all.
+    if (level.gameTime < haltUntil) return // overdraw halt window: every member deferred (A3)
+
+    // 1. Stage every member's this-tick cast (fresh, or its due parked segment) — planned, not committed.
+    val staged = ArrayList<StagedMember>()
     for (tabletPos in members()) {
-      (level.getBlockEntity(tabletPos) as? CastingTabletBlockEntity)?.fireFor(this, level, tabletPos)
+      val be = level.getBlockEntity(tabletPos) as? CastingTabletBlockEntity ?: continue
+      be.stageFor(this, level, tabletPos)?.let { staged += StagedMember(be, it) }
     }
+    if (staged.isEmpty()) return
+
+    // 2. Decide the per-tick overdraw budget from the planned draws + the live reserve (A3).
+    val now = level.server.tickCount
+    val decision =
+        OverdrawBudget.decide(
+            staged.map { it.cast.throughput },
+            currentReserve(now),
+            reserveRate(),
+            LetheTunables.overdrawHaltThreshold,
+        )
+
+    // 3. Commit all or none.
+    when (decision.state) {
+      OverdrawBudget.State.HALT -> {
+        staged.forEach { it.cast.discard() } // nothing spends this tick
+        cancelMembersParked() // wipe every member's in-flight continuation (RAM lost; D1)
+        haltUntil = level.gameTime + LetheTunables.overdrawHaltDurationTicks
+        staged.forEach { it.tablet.decayOverdraw() }
+        decision.heaviestIndex.takeIf { it >= 0 }?.let {
+          staged[it].tablet.raiseOverdraw(1.0, LetheTunables.overdrawMaxLevel)
+          staged[it].tablet.afterHalt()
+        }
+      }
+      else -> {
+        staged.forEach {
+          it.cast.commit()
+          it.tablet.afterCommit(it.cast.spent, it.cast.producedTargets)
+          it.tablet.decayOverdraw()
+        }
+        if (decision.state == OverdrawBudget.State.PENALIZE) {
+          decision.heaviestIndex.takeIf { it >= 0 }?.let {
+            staged[it].tablet.raiseOverdraw(decision.proximity, LetheTunables.overdrawMaxLevel)
+          }
+        }
+      }
+    }
+  }
+
+  // Terminates this core's members' in-flight time-spread casts — used when the core stops driving them
+  // (it went inactive, was removed, or a halt wipes the subsystem). Cancels by OWNER identity, a pure
+  // in-memory walk of the scheduler queue (no getBlockEntity / world scan), so it is safe to call from
+  // setRemoved — which fires on chunk/world UNLOAD (ServerLevel.unload), where touching the world deadlocks
+  // the server thread. Core-driven segments don't auto-resume, so a tablet whose core disappears is cut
+  // here (else it freezes mid-cast in the scheduler; D1 — the core is the subsystem's keep-alive anchor).
+  private fun cancelMembersParked() {
+    SpellScheduler.cancelForOwner(this)
+  }
+
+  override fun setRemoved() {
+    cancelMembersParked()
+    super.setRemoved()
   }
 
   // ── Active / inactive (subtask 4c) ──────────────────────────────────────────
@@ -122,6 +183,23 @@ class AltarCoreBlockEntity(pos: BlockPos, state: BlockState) :
     private set
 
   private var activeTick: Long = Long.MIN_VALUE
+
+  // Tracks the active→inactive edge so members' in-flight casts are terminated exactly once on the
+  // transition (R2), not re-cancelled every tick while the core stays inactive.
+  private var wasActive: Boolean = true
+
+  // While gameTime < haltUntil the subsystem is in an overdraw HALT window (A3): the core drives nothing,
+  // so every member is deferred. Self-clears when the window elapses (a manual player re-trigger replaces
+  // the auto-clear later, per design). Transient.
+  private var haltUntil: Long = Long.MIN_VALUE
+
+  /** Whether the subsystem is currently in an overdraw halt window (for the /lethe altar readout). */
+  fun isHalted(level: ServerLevel): Boolean = level.gameTime < haltUntil
+
+  private class StagedMember(
+      val tablet: CastingTabletBlockEntity,
+      val cast: SigilRuntime.StagedCast,
+  )
 
   private fun refreshActive(level: ServerLevel) {
     val now = level.gameTime

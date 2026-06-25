@@ -55,6 +55,24 @@ interface CastSource {
    * the runtime must not mutate it.
    */
   fun sharedAreaScan(box: AABB): List<Entity>? = null
+
+  /**
+   * When true, this source's parked (time-spread) segments are resumed by an external per-tick driver —
+   * the altar core's tick (docs/cast-performance.md R2) — instead of auto-resuming in END_SERVER_TICK,
+   * so their this-tick μ can enter the core's per-tick subsystem budget. Entity sources auto-resume as
+   * before and return false.
+   */
+  val coreDriven: Boolean
+    get() = false
+
+  /**
+   * Identity of the external driver that owns this source's parked segments (the altar core for a tablet),
+   * or null. Lets that driver terminate exactly its own in-flight casts ([SpellScheduler.cancelForOwner])
+   * by a pure in-memory queue walk — no world scan — so it is safe from a block-entity lifecycle callback
+   * (setRemoved / chunk unload), where touching the world deadlocks the server thread.
+   */
+  val scheduleOwner: Any?
+    get() = null
 }
 
 /**
